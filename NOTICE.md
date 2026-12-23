@@ -18,6 +18,7 @@ commands that have not been renamed.
   remote connection until one is set (`shared/PasswordAuth.*`, `windows/host/`, `linux/src/`).
 - The viewer has a sign-in form for that password and a panel that sends shortcuts
   (`web/overlay.js`, `web/shortcuts.js`).
+- LAN mode (Direct Network), which does not ask for that password, is never turned on by itself.
 - The hosts no longer ask upstream's server for updates.
 - Translations are served by the host instead of upstream's CDN.
 - The viewer's name and icon were changed.

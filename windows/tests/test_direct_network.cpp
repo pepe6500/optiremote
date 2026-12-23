@@ -349,7 +349,7 @@ int main() {
     {
         auto emptyDoc = JsonDoc::parse("{}");
         auto unsetNoTS = parseDirectConfig(emptyDoc.root(), false);
-        CHECK(unsetNoTS.enabled);
+        CHECK(!unsetNoTS.enabled);
         CHECK(unsetNoTS.port == DirectConfig::kDefaultPort);
 
         auto unsetWithTS = parseDirectConfig(emptyDoc.root(), true);
@@ -357,7 +357,7 @@ int main() {
         CHECK(unsetWithTS.port == DirectConfig::kDefaultPort);
 
         auto missingBoolDoc = JsonDoc::parse(R"({"directNetwork":{"port":8444}})");
-        CHECK(parseDirectConfig(missingBoolDoc.root(), false).enabled);
+        CHECK(!parseDirectConfig(missingBoolDoc.root(), false).enabled);
         CHECK(!parseDirectConfig(missingBoolDoc.root(), true).enabled);
 
         auto explicitFalseDoc = JsonDoc::parse(R"({"directNetwork":{"enabled":false,"port":7444,"token":"A3K9M7"}})");

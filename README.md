@@ -52,7 +52,7 @@ tailremote status             # 비밀번호가 정해졌는지, 주소가 무�
 - 자동 업데이트를 껐습니다. 공식 업데이트가 설치되면 비밀번호 기능이 사라지기 때문입니다. 새 버전은 이 저장소에서 직접 받아야 합니다.
 - 설치 경로와 명령 이름은 아직 `TailRemote`, `tailremote`입니다. 공식 버전과 함께 설치할 수 없습니다.
 - TailRemote의 전용 앱(iPad, Android, Steam)은 비밀번호 단계를 모르므로 브라우저로 접속하세요.
-- LAN 모드(Direct Network)는 원본 그대로 6자리 접속 코드를 씁니다. 암호화되지 않은 HTTP이므로 믿을 수 있는 네트워크에서만 켜세요.
+- LAN 모드(Direct Network)는 이 비밀번호를 묻지 않고, 원본 그대로 6자리 접속 코드를 씁니다. 원본은 Tailscale이 없으면 이 모드를 저절로 켜지만 KeyTail은 직접 켜기 전에는 켜지 않습니다. 공식 버전을 쓰던 컴퓨터라면 `tailremote status`에 `Direct: enabled`가 나오는지 확인하고, 필요 없으면 `tailremote direct off`로 끄세요.
 
 비밀번호를 어떻게 저장하고 확인하는지는 [SECURITY.md](SECURITY.md), 원본과 달라진 점은 [NOTICE.md](NOTICE.md)에 있습니다.
 

@@ -153,11 +153,13 @@ bool constantTimeEqual(std::string_view a, std::string_view b) {
     return diff == 0;
 }
 
-DirectConfig parseDirectConfig(JsonVal root, bool tailscaleInstalled) {
+DirectConfig parseDirectConfig(JsonVal root, bool /*tailscaleInstalled*/) {
     DirectConfig cfg;
     auto sub = root["directNetwork"];
     if (!sub.isObject() || !sub["enabled"].isBool()) {
-        cfg.enabled = !tailscaleInstalled;
+        // Upstream turns LAN mode on by itself when Tailscale is missing. LAN mode does not ask
+        // for the remote password, so here it stays off until someone turns it on.
+        cfg.enabled = false;
         return cfg;
     }
     cfg.enabled = sub.boolean("enabled", false);

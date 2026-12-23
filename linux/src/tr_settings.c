@@ -332,7 +332,10 @@ bool tr_settings_resolve_direct_enabled(const tr_direct_settings_t *cfg, bool ta
     if (cfg && cfg->has_enabled) {
         return cfg->enabled;
     }
-    return !tailscale_installed;
+    /* Upstream turns LAN mode on by itself when Tailscale is missing. LAN mode does not ask
+     * for the remote password, so here it stays off until someone turns it on. */
+    (void)tailscale_installed;
+    return false;
 }
 
 bool tr_settings_save_direct(const tr_direct_settings_t *cfg) {
