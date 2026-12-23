@@ -1,5 +1,5 @@
 diff --git a/tailrtc/CMakeLists.txt b/tailrtc/CMakeLists.txt
-index 62e2a1f..483e96c 100644
+index a5b3888..1693e18 100644
 --- a/tailrtc/CMakeLists.txt
 +++ b/tailrtc/CMakeLists.txt
 @@ -100,6 +100,7 @@ target_include_directories(tailrtc
@@ -11,7 +11,7 @@ index 62e2a1f..483e96c 100644
      target_compile_definitions(tailrtc PUBLIC TAILRTC_CRYPTO_OPENSSL=1)
  else()
 diff --git a/tailrtc/src/tailrtc.c b/tailrtc/src/tailrtc.c
-index 5f601be..e921071 100644
+index 8a1fd7c..9c56b09 100644
 --- a/tailrtc/src/tailrtc.c
 +++ b/tailrtc/src/tailrtc.c
 @@ -263,7 +263,8 @@ tailrtc_t *tailrtc_create(const tailrtc_config_t *config)
@@ -34,7 +34,7 @@ index 5f601be..e921071 100644
          if (bind(rtc->sock, (struct sockaddr *)&bind4, sizeof(bind4)) != 0) {
              tailrtc_destroy(rtc);
 diff --git a/tailrtc/src/tailrtc_media.c b/tailrtc/src/tailrtc_media.c
-index 67281e1..5b3206e 100644
+index d8e622e..11be846 100644
 --- a/tailrtc/src/tailrtc_media.c
 +++ b/tailrtc/src/tailrtc_media.c
 @@ -1,4 +1,5 @@
@@ -61,7 +61,7 @@ index 67281e1..5b3206e 100644
          if (rtc->protected_slot_has_twcc) {
              tailrtc_bwe_on_packet_sent(&rtc->bwe,
 diff --git a/tailrtc/src/tailrtc_transport.c b/tailrtc/src/tailrtc_transport.c
-index ef8f863..1ebf95d 100644
+index 13a254e..c712ce4 100644
 --- a/tailrtc/src/tailrtc_transport.c
 +++ b/tailrtc/src/tailrtc_transport.c
 @@ -1,4 +1,5 @@
@@ -80,7 +80,7 @@ index ef8f863..1ebf95d 100644
                      tailrtc_handle_rtcp_packet(rtc, rx_buf, (size_t)n);
 diff --git a/tests/latency/trace/lat_trace.c b/tests/latency/trace/lat_trace.c
 new file mode 100644
-index 0000000..c84a999
+index 0000000..b08d034
 --- /dev/null
 +++ b/tests/latency/trace/lat_trace.c
 @@ -0,0 +1,60 @@
@@ -146,7 +146,7 @@ index 0000000..c84a999
 +}
 diff --git a/tests/latency/trace/lat_trace.h b/tests/latency/trace/lat_trace.h
 new file mode 100644
-index 0000000..e561b3c
+index 0000000..059a791
 --- /dev/null
 +++ b/tests/latency/trace/lat_trace.h
 @@ -0,0 +1,30 @@
@@ -167,8 +167,8 @@ index 0000000..e561b3c
 +    LM_CONVERT_END = 8,
 +    LM_FRAME = 9,         /* a=rtp ts b=bit0 changed, bit1 key: 인코더에 넘기기 직전 */
 +    LM_ENC_CREDIT = 10,   /* a=rtp ts: 인코더 입력 차례를 얻은 순간 */
-+    LM_ENC_SUBMIT = 11,   /* a=rtp ts: ProcessInput 반환 */
-+    LM_ENC_OUT = 12,      /* a=rtp ts b=바이트: ProcessOutput 반환 */
++    LM_ENC_SUBMIT = 11,   /* a=rtp ts: ProcessInput 또는 nvEncEncodePicture 반환 */
++    LM_ENC_OUT = 12,      /* a=rtp ts b=바이트: 비트스트림이 준비된 순간 */
 +    LM_PKT_BEGIN = 13,    /* a=rtp ts b=바이트 */
 +    LM_PKT_END = 14,      /* a=rtp ts b=패킷 수 */
 +    LM_SEND = 15,         /* a=rtp ts b=len | marker<<31: sendto 반환 */
@@ -181,7 +181,7 @@ index 0000000..e561b3c
 +}
 +#endif
 diff --git a/windows/CMakeLists.txt b/windows/CMakeLists.txt
-index 3dacf6f..f2a177e 100644
+index c6b2e91..14953ae 100644
 --- a/windows/CMakeLists.txt
 +++ b/windows/CMakeLists.txt
 @@ -56,6 +56,9 @@ if(MSVC)
@@ -194,15 +194,15 @@ index 3dacf6f..f2a177e 100644
  add_library(media STATIC
    host/media/SehGuard.c
    host/media/WgcTrayBridge.cpp
-@@ -69,6 +72,7 @@ add_library(media STATIC
+@@ -70,6 +73,7 @@ add_library(media STATIC
  )
  target_sources(media INTERFACE $<TARGET_OBJECTS:noeh_stubs>)
- target_include_directories(media PUBLIC host host/json)
+ target_include_directories(media PUBLIC host host/json third_party)
 +target_link_libraries(media PUBLIC lat_trace)
  target_compile_definitions(media PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
  if(MSVC)
    target_link_options(media PUBLIC $<$<NOT:$<CONFIG:Debug>>:/NODEFAULTLIB:libucrt.lib>)
-@@ -257,7 +261,7 @@ if(TAILREMOTE_BUILD_TESTS)
+@@ -264,7 +268,7 @@ if(TAILREMOTE_BUILD_TESTS)
    if(MSVC)
      target_link_options(test_input PRIVATE $<$<NOT:$<CONFIG:Debug>>:/NODEFAULTLIB:libucrt.lib>)
    endif()
@@ -212,7 +212,7 @@ index 3dacf6f..f2a177e 100644
  
    add_executable(test_tailnet_serve tests/test_tailnet_serve.cpp host/json/Json.cpp)
 diff --git a/windows/host/media/DesktopColor.cpp b/windows/host/media/DesktopColor.cpp
-index d82fdd1..6f1dc32 100644
+index 82e1d76..ea46fb3 100644
 --- a/windows/host/media/DesktopColor.cpp
 +++ b/windows/host/media/DesktopColor.cpp
 @@ -1,4 +1,5 @@
@@ -233,16 +233,17 @@ index d82fdd1..6f1dc32 100644
          return convertWithShader(texture, err);
      }
 diff --git a/windows/host/media/EncoderFrame.cpp b/windows/host/media/EncoderFrame.cpp
-index 084bedd..c1ddc8b 100644
+index 5c1e02b..fcbd73d 100644
 --- a/windows/host/media/EncoderFrame.cpp
 +++ b/windows/host/media/EncoderFrame.cpp
-@@ -1,4 +1,5 @@
+@@ -1,5 +1,6 @@
  #include "Encoder.h"
+ #include "NvencEncoder.h"
 +#include "lat_trace.h"
  #include <codecapi.h>
  #include <d3d11.h>
  #include <mfapi.h>
-@@ -296,6 +297,7 @@ bool Encoder::drainOutput(AsyncState& st, std::string* err, bool* producedOut) {
+@@ -299,6 +300,7 @@ bool Encoder::drainOutput(AsyncState& st, std::string* err, bool* producedOut) {
          }
      }
  
@@ -250,7 +251,7 @@ index 084bedd..c1ddc8b 100644
      ComPtr<IMFMediaBuffer> contig;
      if (!requireHr(sample->ConvertToContiguousBuffer(&contig), "ConvertToContiguousBuffer", err)) return false;
      BYTE* ptr = nullptr;
-@@ -575,12 +577,14 @@ bool Encoder::submitSample(IMFSample* sample, int64_t pts, bool key,
+@@ -592,12 +594,14 @@ bool Encoder::submitSample(IMFSample* sample, int64_t pts, bool key,
                  return false;
              }
              --st_->inputCredits;
@@ -266,7 +267,7 @@ index 084bedd..c1ddc8b 100644
          ++st_->pendingOutputs;
          return true;
 diff --git a/windows/host/media/GraphicsCapture.h b/windows/host/media/GraphicsCapture.h
-index 4db3599..9d7b990 100644
+index ee237c1..375fe86 100644
 --- a/windows/host/media/GraphicsCapture.h
 +++ b/windows/host/media/GraphicsCapture.h
 @@ -1,6 +1,7 @@
@@ -311,8 +312,42 @@ index 4db3599..9d7b990 100644
              convert(texture.Get(), contentSize);
              closeClosable(frame.Get());
              return true;
+diff --git a/windows/host/media/NvencEncoder.cpp b/windows/host/media/NvencEncoder.cpp
+index d7af018..1a7b313 100644
+--- a/windows/host/media/NvencEncoder.cpp
++++ b/windows/host/media/NvencEncoder.cpp
+@@ -1,4 +1,5 @@
+ #include "NvencEncoder.h"
++#include "lat_trace.h"
+ #include <d3d11.h>
+ #include <atomic>
+ #include <chrono>
+@@ -93,6 +94,7 @@ struct NvencEncoder::State {
+             if (err) *err = "Timed out waiting for NVENC output";
+             return false;
+         }
++        lat_mark(LM_ENC_OUT, static_cast<uint64_t>(slot.pts), 0);
+         NV_ENC_LOCK_BITSTREAM lock{NV_ENC_LOCK_BITSTREAM_VER};
+         lock.outputBitstream = slot.bitstream;
+         if (!nvencOk(api.nvEncLockBitstream(session, &lock), "Read NVENC output", err)) return false;
+@@ -345,6 +347,7 @@ bool NvencEncoder::submit(int64_t pts, bool key, std::string* err) {
+         slot = &st.slots[index % kMaxInFlight];
+         lastFrameQp = st.lastFrameQp;
+     }
++    lat_mark(LM_ENC_CREDIT, static_cast<uint64_t>(pts), 0);
+     const bool fast = preset_.next(key, lastFrameQp);
+     if ((fast != preset_.fast || targetBitrate_ != appliedBitrate_) && !reconfigure(targetBitrate_, fast, err)) return false;
+ 
+@@ -367,6 +370,7 @@ bool NvencEncoder::submit(int64_t pts, bool key, std::string* err) {
+     picture.frameIdx = static_cast<uint32_t>(index);
+     if (key) picture.encodePicFlags = NV_ENC_PIC_FLAG_FORCEIDR | NV_ENC_PIC_FLAG_OUTPUT_SPSPPS;
+     if (!nvencOk(st.api.nvEncEncodePicture(st.session, &picture), "Encode with NVENC", err)) return false;
++    lat_mark(LM_ENC_SUBMIT, static_cast<uint64_t>(pts), 0);
+     {
+         std::lock_guard lk(st.mutex);
+         ++st.submitted;
 diff --git a/windows/host/rtc/Input.cpp b/windows/host/rtc/Input.cpp
-index f98bd1d..e2aa546 100644
+index 84cc726..b2e5ad0 100644
 --- a/windows/host/rtc/Input.cpp
 +++ b/windows/host/rtc/Input.cpp
 @@ -1,4 +1,5 @@
@@ -335,7 +370,7 @@ index f98bd1d..e2aa546 100644
  void Input::mouse(DWORD flags, LONG x, LONG y, DWORD data) {
      INPUT e{};
 diff --git a/windows/host/rtc/RtcMedia.cpp b/windows/host/rtc/RtcMedia.cpp
-index f63f675..b0d6806 100644
+index dff6f62..647fb92 100644
 --- a/windows/host/rtc/RtcMedia.cpp
 +++ b/windows/host/rtc/RtcMedia.cpp
 @@ -1,4 +1,5 @@
@@ -366,7 +401,7 @@ index f63f675..b0d6806 100644
                                      switchRequested = true;
                                      break;
 diff --git a/windows/host/rtc/Session.cpp b/windows/host/rtc/Session.cpp
-index 4ba9154..c1d40eb 100644
+index df3d859..a89b899 100644
 --- a/windows/host/rtc/Session.cpp
 +++ b/windows/host/rtc/Session.cpp
 @@ -1,4 +1,5 @@
