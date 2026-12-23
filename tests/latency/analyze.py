@@ -135,9 +135,9 @@ def main():
         n = max(1, b["framesDecoded"] - a["framesDecoded"])
         e = max(1, b["jitterBufferEmittedCount"] - a["jitterBufferEmittedCount"])
         print(f"  평균: 디코딩 {(b['totalDecodeTime']-a['totalDecodeTime'])/n*1000:.2f} ms  지터 버퍼 {(b['jitterBufferDelay']-a['jitterBufferDelay'])/e*1000:.2f} ms  프레임 {n}  드롭 {b['framesDropped']-a['framesDropped']}")
-        g = [row for x in r for row in x.get("gpu", []) if len(row) == 3]
+        g = [row for x in r for row in x.get("gpu", []) if len(row) >= 3]
         if g:
-            print("  GPU/인코더/디코더 평균 사용률 " + " / ".join(f"{sum(c)/len(c):.0f}%" for c in zip(*g)))
+            print("  GPU/인코더/디코더 평균 사용률 " + " / ".join(f"{sum(c)/len(c):.0f}%" for c in list(zip(*g))[:3]))
         print(f"  시계 맞춤 왕복 {d['clock']['rtt']:.2f} ms, NavigationStart 차이 {d['clock']['navigationStartMs']-d['clock']['offset']:.3f} ms, 픽셀 읽기 중앙값 {st.median(d['page']['readMs']):.2f} ms")
         if not S:
             continue

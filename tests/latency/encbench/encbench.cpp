@@ -107,6 +107,8 @@ static DWORD WINAPI keepAwake(void* us) {
 
 int main(int argc, char** argv) {
     SetConsoleOutputCP(CP_UTF8);
+    // encbench keep <us>: 인코딩 없이 GPU 클럭만 붙잡아 둔다(run.mjs --warm). 부모가 끝낸다.
+    if (argc == 3 && !strcmp(argv[1], "keep")) { timeBeginPeriod(1); return int(keepAwake(reinterpret_cast<void*>(intptr_t(atoi(argv[2]))))); }
     if (argc < 7) return 2;
     const bool nv = !strcmp(argv[1], "nv"), hevc = !strcmp(argv[2], "hevc"), scroll = !strcmp(argv[6], "scroll");
     const int preset = atoi(argv[3]), fps = atoi(argv[4]), count = atoi(argv[5]);

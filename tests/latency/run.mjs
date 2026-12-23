@@ -232,10 +232,12 @@ async function main() {
     target.say('guard'); await target.expect('GUARD');
     const stats0 = await ev('__lat.stats()');
     await ev('void (__lat.on = true)');
-    const gpu = spawn('nvidia-smi', ['--query-gpu=utilization.gpu,utilization.encoder,utilization.decoder', '--format=csv,noheader,nounits', '-l', '3'], { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
+    const gpu = spawn('nvidia-smi', ['--query-gpu=utilization.gpu,utilization.encoder,utilization.decoder,clocks.sm,power.draw', '--format=csv,noheader,nounits', '-l', '3'], { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
     const gpuRows = [];
     gpu.on('error', () => {});
     gpu.stdout?.on('data', (d) => { for (const l of String(d).trim().split('\n')) gpuRows.push(l.split(',').map(Number)); });
+    const warm = opt.warm ? start(path.join(here, 'out/encbench/encbench.exe'), ['keep', opt.warm]) : null; // 실험: GPU 클럭 붙잡기
+    if (warm) await sleep(1200);
     const t0 = Date.now();
     const round = { idleMs: idle, startQpcMs: qpcMs(), sent: 0, missed: 0 };
     await sleep(mode === 'motion' ? 1200 : 300);
@@ -254,7 +256,7 @@ async function main() {
     await ev('void (__lat.on = false)');
     await hideViewer();
     target.say('restore'); await target.expect('RESTORED');
-    gpu.kill(); round.gpu = gpuRows;
+    gpu.kill(); warm?.kill(); round.gpu = gpuRows;
     round.endQpcMs = qpcMs(); round.userBack = userBack; round.cpuPct = cpuPct(cpu0, cpuSample());
     round.stats0 = stats0; round.stats1 = await ev('__lat.stats()');
     result.rounds.push(round);
