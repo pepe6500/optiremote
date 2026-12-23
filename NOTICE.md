@@ -22,6 +22,9 @@ commands that have not been renamed.
 - The hosts no longer ask upstream's server for updates.
 - Translations are served by the host instead of upstream's CDN.
 - The viewer's name and icon were changed.
+- Upstream's issue templates, translated READMEs and the workflow that closes pull requests were
+  removed, so that reports about this fork do not reach upstream and nobody is sent to the official
+  download by mistake.
 - The macOS host was not changed. It has no password step, so its install and release
   scripts stop with a message.
 

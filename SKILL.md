@@ -6,7 +6,8 @@ description: Autonomously install, configure networking, start, inspect, and tro
 > **KeyTail fork.** This file is upstream's guide. In this repository, do not download the official
 > release: it has no password step. Build this source (`windows/build.ps1`, or the "Build Windows
 > (Unsigned)" workflow), then have the user run `tailremote password` in their own terminal. Never ask
-> for the password or type it for them. Everything else below still applies.
+> for the password or type it for them. Do not follow section 5 either: problems with this fork go to
+> this repository, never to upstream's issue tracker. Everything else below still applies.
 
 # TailRemote Agent Skill
 
