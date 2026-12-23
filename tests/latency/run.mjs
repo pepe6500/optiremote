@@ -23,7 +23,8 @@ const maxCpu = Number(opt.maxcpu ?? 40);
 const maxWaitMs = Number(opt.maxwait ?? 900) * 1000;
 const chromeExe = opt.chrome ?? 'C:/Program Files/Google/Chrome/Application/chrome.exe';
 const targetExe = path.join(here, 'out', 'target', 'target.exe');
-const X = 40, Y = 40, SCREEN_W = Number(opt.screenw ?? 2560);
+const X = 40, Y = 40;
+let SCREEN_W = Number(opt.screenw ?? 0); // 안 주면 호스트의 주 모니터 너비를 쓴다.
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const log = (...a) => console.error(...a);
@@ -112,6 +113,8 @@ async function main() {
     res.on('data', (d) => { body += d; }).on('end', () => (res.statusCode === 200 ? resolve(JSON.parse(body)) : reject(new Error('status ' + res.statusCode))));
   }).on('error', reject));
   const display = device.displays.find((d) => d.primary);
+  SCREEN_W ||= display.pixelWidth || display.width;
+  if (opt.hz && Math.abs(display.refreshRate - Number(opt.hz)) > 2) throw new Error(`주 모니터가 ${display.refreshRate}Hz라 ${opt.hz}Hz 측정을 할 수 없다`);
   log('host', port, 'codecs', device.codecs, 'display', display.width ?? '', display.height ?? '', display.refreshRate);
 
   let relay;
@@ -250,7 +253,7 @@ async function main() {
       await S('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...key });
       await S('Input.dispatchKeyEvent', { type: 'keyUp', ...key });
       counter = next; round.sent++;
-      if (!(await found)) { round.missed++; log('놓침', next); if (keyLog.at(-1)?.counter !== next) break; }
+      if (!(await found)) { round.missed++; log('놓침', next); if (round.sent === 3 && round.missed === 3) throw new Error('화면 변화를 하나도 찾지 못했다. 해상도나 시험 창 위치를 확인한다'); if (keyLog.at(-1)?.counter !== next) break; }
       await sleep(mode === 'motion' ? 120 + Math.random() * 180 : 250 + Math.random() * 450);
     }
     await ev('void (__lat.on = false)');
