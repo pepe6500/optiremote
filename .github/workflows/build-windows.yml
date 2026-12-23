@@ -1,3 +1,4 @@
+# keytail 브랜치에서는 푸시해도 돌지 않는다. gh workflow run build-windows.yml --ref keytail 로 실행한다.
 name: Build Windows (Unsigned)
 
 on:
