@@ -18,6 +18,7 @@
 #define STUN_ATTR_USE_CANDIDATE            0x0025u
 #define STUN_ATTR_FINGERPRINT              0x8028u
 #define STUN_ATTR_ICE_CONTROLLED           0x8029u
+#define STUN_ATTR_ICE_CONTROLLING          0x802Au
 
 static void wr_be64(uint8_t *p, uint64_t v)
 {
@@ -535,6 +536,19 @@ int tailrtc_stun_build_binding_request(const char *remote_ufrag,
                                        uint8_t *out_buf,
                                        size_t out_cap)
 {
+    return tailrtc_stun_build_binding_request_as(0, remote_ufrag, local_ufrag, remote_pwd, tie_breaker,
+                                                 tx_id, out_buf, out_cap);
+}
+
+int tailrtc_stun_build_binding_request_as(int controlling,
+                                          const char *remote_ufrag,
+                                          const char *local_ufrag,
+                                          const char *remote_pwd,
+                                          uint64_t tie_breaker,
+                                          const uint8_t tx_id[12],
+                                          uint8_t *out_buf,
+                                          size_t out_cap)
+{
     if (!remote_ufrag || !local_ufrag || !remote_pwd || !tx_id || !out_buf) {
         return -1;
     }
@@ -551,8 +565,8 @@ int tailrtc_stun_build_binding_request(const char *remote_ufrag,
     size_t uname_len = rlen + 1u + llen;
     size_t uname_padded = (uname_len + 3u) & ~3u;
 
-    /* Header(20) + USERNAME(4+padded) + PRIORITY(8) + ICE-CONTROLLED(12) + MI(24) + FP(8) */
-    size_t mi_off = 20u + 4u + uname_padded + 8u + 12u;
+    /* Header(20) + USERNAME(4+padded) + PRIORITY(8) + ICE-CONTROLLED/-ING(12) [+ USE-CANDIDATE(4)] + MI(24) + FP(8) */
+    size_t mi_off = 20u + 4u + uname_padded + 8u + 12u + (controlling ? 4u : 0u);
     size_t fp_off = mi_off + 24u;
     size_t total = fp_off + 8u;
     if (total > out_cap) {
@@ -578,11 +592,15 @@ int tailrtc_stun_build_binding_request(const char *remote_ufrag,
     tailrtc_wr_be32(out_buf + pos + 4, 0x6E0001FFu);
     pos += 8;
 
-    /* ICE-CONTROLLED */
-    tailrtc_wr_be16(out_buf + pos, STUN_ATTR_ICE_CONTROLLED);
+    /* ICE-CONTROLLED, or ICE-CONTROLLING + USE-CANDIDATE from the side that made the offer */
+    tailrtc_wr_be16(out_buf + pos, controlling ? STUN_ATTR_ICE_CONTROLLING : STUN_ATTR_ICE_CONTROLLED);
     tailrtc_wr_be16(out_buf + pos + 2, 8);
     wr_be64(out_buf + pos + 4, tie_breaker);
     pos += 12;
+    if (controlling) {
+        tailrtc_wr_be16(out_buf + pos, STUN_ATTR_USE_CANDIDATE);
+        pos += 4;
+    }
 
     /* MESSAGE-INTEGRITY */
     uint8_t mi[20];

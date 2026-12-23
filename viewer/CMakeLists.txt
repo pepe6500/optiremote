@@ -18,3 +18,7 @@ if(OPTIREMOTE_VIEWER_BENCH)
   add_executable(displaybench bench/displaybench.cpp)
   target_link_libraries(displaybench PRIVATE viewer_windows media winmm user32 gdi32 powrprof)
 endif()
+
+if(TAILREMOTE_BUILD_TESTS)
+  tailrtc_add_viewer_test(test_viewer)
+endif()

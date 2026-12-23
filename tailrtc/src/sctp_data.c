@@ -201,6 +201,26 @@ int sctp_enqueue_chunks(tailrtc_sctp_t *sctp,
     return 0;
 }
 
+int tailrtc_sctp_send_unordered(tailrtc_sctp_t *sctp,
+                                uint16_t stream_id,
+                                uint32_t ppid,
+                                const uint8_t *data,
+                                size_t len,
+                                uint64_t now_ms)
+{
+    if (!sctp || sctp->state != SCTP_STATE_ESTABLISHED || !data || len == 0 || len > SCTP_MAX_CHUNK_PAYLOAD) {
+        return -1;
+    }
+    if (sctp->tx_head - sctp->tx_tail >= SCTP_TX_WINDOW) {
+        return -2;
+    }
+    sctp_tx_chunk_t *c = sctp_alloc_tx_chunk(sctp, stream_id, 0u, ppid, (uint16_t)len,
+                                             SCTP_DATA_FLAG_U | SCTP_DATA_FLAG_B | SCTP_DATA_FLAG_E);
+    memcpy(c->data, data, len);
+    sctp_flush_tx(sctp, now_ms);
+    return 0;
+}
+
 void sctp_drain_user_queue(tailrtc_sctp_t *sctp, uint64_t now_ms)
 {
     if (sctp->state != SCTP_STATE_ESTABLISHED) {
