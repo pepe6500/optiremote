@@ -2,6 +2,7 @@ import { api } from './api.js';
 import { displayModeControls, getDisplayModeVersion, resolveOfferMaxSize, sameOfferMaxSize, viewerMatchTarget, windowsDisplayModes } from './display-mode.js';
 import { localizeError, t } from './i18n.js';
 import { el, formatNetworkPath, renderStreamPanel, segmentedField } from './panel-stream.js';
+import { renderShortcutsPanel } from './shortcuts.js';
 
 export { formatNetworkPath };
 
@@ -508,6 +509,20 @@ export function installPanels({
     });
     syncDataSaverUi = streamPanel.syncDataSaverUi;
     disposeStream = streamPanel.dispose;
+  };
+
+  $('shortcutsButton').onclick = () => {
+    if (!openPanel(t('toolbar.shortcuts'), $('shortcutsButton'), 'shortcuts')) return;
+    renderShortcutsPanel({
+      content,
+      input,
+      getHost,
+      touchViewer,
+      enterFullscreen: () => {
+        closePanel();
+        $('full').click();
+      },
+    });
   };
 
   return { closePanel, openDisplayPanel, refreshUpdate, setDataSaver };
