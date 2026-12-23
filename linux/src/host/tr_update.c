@@ -468,7 +468,9 @@ bool tr_update_fetch(const char *current_version, const atomic_bool *stop_flag,
 
     const char *url = getenv("TAILREMOTE_UPDATE_URL");
     if (!url || !url[0]) {
-        url = TR_UPDATE_DEFAULT_URL;
+        /* Upstream's manifest only knows the official build. Installing it from here
+         * would replace this fork, and its password check, without anyone noticing. */
+        return false;
     }
     if (!tr_update_is_safe_url(url)) return false;
 

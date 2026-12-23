@@ -156,6 +156,14 @@ CheckResult checkForUpdates(const std::string& resolvedLang, bool manual,
     CheckResult res;
     res.currentVersion = currentVersion();
 
+    // Upstream's manifest only knows the official build. Installing it from here would
+    // replace this fork, and its password check, without anyone noticing.
+    if (manifestUrlOverride.empty()) {
+        res.ok = !manual;
+        if (manual) res.error = "This is a modified build. Get new versions from its own repository.";
+        return res;
+    }
+
     std::string body, err;
     const std::wstring url = manifestUrlOverride.empty() ? std::wstring(kManifestUrl) : manifestUrlOverride;
     if (!httpGetToString(url, body, err)) {
