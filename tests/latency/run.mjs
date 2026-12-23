@@ -115,7 +115,7 @@ async function main() {
   log('host', port, 'codecs', device.codecs, 'display', display.width ?? '', display.height ?? '', display.refreshRate);
 
   let relay;
-  if (relayMs > 0) relay = start(targetExe, ['relay', String(relayMs)]);
+  if (relayMs > 0) relay = start(targetExe, ['relay', String(relayMs), String(opt.jitter ?? 0), String(opt.loss ?? 0)]);
   const relayPort = relay ? Number((await relay.expect('RELAY')).split(' ')[1]) : 0;
 
   await waitIdle(); // 크롬 창이 뜨는 동안 앞 창이 바뀔 수 있어 이것도 쉬는 때에만 한다.
@@ -221,7 +221,7 @@ async function main() {
     else if (l.startsWith('U ')) userBack = l;
   });
   let counter = 0;
-  const result = { label: opt.label ?? path.basename(outFile, '.json'), hostExe: path.basename(path.dirname(hostExe)), codec, mode, relayOneWayMs: relayMs, chrome: version.product, bounds: bounds, display: { hz: display.refreshRate }, clock, freq, rounds: [], tracePath };
+  const result = { label: opt.label ?? path.basename(outFile, '.json'), hostExe: path.basename(path.dirname(hostExe)), codec, mode, relayOneWayMs: relayMs, jitterMs: Number(opt.jitter ?? 0), lossPct: Number(opt.loss ?? 0), inject: opt.inject ?? null, chrome: version.product, bounds: bounds, display: { hz: display.refreshRate }, clock, freq, rounds: [], tracePath };
   for (let r = 0; r < rounds; r++) {
     const idle = await waitIdle();
     userBack = null;

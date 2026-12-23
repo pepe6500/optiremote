@@ -1,4 +1,4 @@
-import { codecName, createHevcFallbackTracker, createJitterBufferController, hasMain10HEVC, isHevcDecodeFailure, setViewerOffer, sortVideoCodecs, supportsEfficientHEVC } from './codec.js';
+import { codecName, createHevcFallbackTracker, createJitterBufferController, fpsKeepingSize, hasMain10HEVC, isHevcDecodeFailure, setViewerOffer, sortVideoCodecs, supportsEfficientHEVC } from './codec.js';
 export { codecName, createHevcFallbackTracker, isHevcDecodeFailure };
 import { api, getClientId } from './api.js';
 import { resolveOfferMaxSize } from './display-mode.js';
@@ -600,10 +600,12 @@ export function initSession({
       const offerMeta = await setViewerOffer(pc, streamGeometry, prefs.fps, effectiveCodec, preferHdr);
       // The browser connects to the private UDP candidate in the host answer.
       if (generation !== version) return;
+      const fps = fpsKeepingSize(pc.localDescription.sdp, streamGeometry, prefs.fps, preferred);
+      if (fps < prefs.fps) session.maxFps = fps;
       const request = {
         sdp: pc.localDescription.sdp,
         displayID: display.id,
-        fps: prefs.fps,
+        fps,
         audio: prefs.audio,
         showCursor: false,
         clientId: getClientId(),

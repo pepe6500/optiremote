@@ -10,6 +10,7 @@ import { installInput } from './input.js';
 import { installTransfer } from './transfer.js';
 import { installMobileUI } from './mobile-ui.js';
 import { installPanels } from './panels.js';
+import { availableFps, refreshTier } from './stream-fps.js';
 import { $, initOverlay } from './overlay.js';
 import { codecName, initSession } from './session.js';
 
@@ -36,7 +37,7 @@ function measureViewerHz() {
       deltas.sort((a, b) => a - b);
       const median = deltas[Math.floor(deltas.length / 2)];
       const hz = median > 0 ? 1000 / median : 60;
-      finish(hz >= 110 ? 120 : hz >= 82 ? 90 : 60);
+      finish(refreshTier(hz));
     };
     requestAnimationFrame(step);
   });
@@ -101,15 +102,9 @@ function startViewer() {
   const getSelectionGeneration = () => selectionGeneration;
   const isSelectionCurrent = (generation) => generation === selectionGeneration;
 
-  function availableFps() {
-    const rawHost = Number(display?.refreshRate) || 60;
-    const hostHz = rawHost >= 110 ? 120 : rawHost >= 82 ? 90 : 60;
-    const cap = Math.min(hostHz, viewerHz);
-    return [30, 60, 90, 120].filter((f) => f <= cap);
-  }
   function streamMode(p = prefs) {
     const dataSaver = Boolean(p?.dataSaver);
-    const tiers = availableFps();
+    const tiers = availableFps(display, viewerHz, getCurrent()?.maxFps);
     return {
       fps: dataSaver ? 30 : tiers[tiers.length - 1] || 60,
       maxBitrateMbps: dataSaver ? 3 : null,

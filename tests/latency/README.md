@@ -41,6 +41,7 @@ py analyze.py out/a.json
 | `--codec=auto\|H264\|H265` | 접속 화면의 코덱 설정 |
 | `--mode=static\|motion` | static은 막대만 바뀐다. motion은 960x540 무늬가 매 vsync마다 움직인다 |
 | `--relay=<ms>` | 127.0.0.1 중계기로 한쪽마다 이만큼 늦춘다(왕복은 두 배) |
+| `--jitter=<ms>`, `--loss=<%>` | 중계기에 지연 흔들림(평균값)과 영상 쪽 패킷 손실을 더한다. `--relay`와 함께 쓴다 |
 | `--rounds`, `--seconds` | 횟수와 한 번의 길이(최대 18초) |
 | `--maxcpu` | 시작 전 CPU 사용률이 이보다 높으면 기다린다(기본 40) |
 | `--dda=DISPLAY2` | 호스트 모니터의 실제 합성 시각을 데스크톱 복제로 함께 잰다 |

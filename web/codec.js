@@ -301,6 +301,23 @@ export async function setAudioOffer(pc) {
   await applyOfferCandidates(pc, offer, [applyOpusStereo(offer.sdp), offer.sdp]);
 }
 
+// Returns fps, or 60 when streaming at 75 would not fit the offered decoder level at full size. The host would
+// shrink the picture in that case, and a sharp picture matters more than the shorter wait.
+export function fpsKeepingSize(sdp, display, fps, codec) {
+  if (fps !== 75) return fps;
+  const hevc = codec === 'H265';
+  const offered = hevc
+    ? [...sdp.matchAll(/^a=fmtp:\d+ .*\blevel-id=(\d+)/gim)].map((m) => Number(m[1]))
+    : [...sdp.matchAll(/profile-level-id=[0-9a-f]{4}([0-9a-f]{2})\b/gi)].map((m) => parseInt(m[1], 16));
+  const best = Math.max(0, ...offered);
+  const limits = (hevc ? hevcLevels : levels).filter(([level]) => level <= best).at(-1);
+  if (!limits) return 60;
+  const [, frame, second] = limits;
+  const [w, h] = fittedSize(display.pixelWidth, display.pixelHeight, fps, hevc ? 1 : 16, frame, second);
+  const [w60, h60] = fittedSize(display.pixelWidth, display.pixelHeight, 60, hevc ? 1 : 16, frame, second);
+  return w < w60 || h < h60 ? 60 : fps;
+}
+
 export async function setViewerOffer(pc, display, fps, codec, preferHdr = false) {
   const offer = await pc.createOffer();
   const normalizedCodec = String(codec || 'auto').toUpperCase();

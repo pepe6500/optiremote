@@ -80,7 +80,7 @@
     for (const r of report.values()) {
       if (r.type === 'inbound-rtp' && r.kind === 'video') {
         out.video = {};
-        for (const k of ['framesDecoded', 'framesDropped', 'framesReceived', 'keyFramesDecoded', 'bytesReceived', 'packetsReceived', 'packetsLost', 'totalDecodeTime', 'jitterBufferDelay', 'jitterBufferTargetDelay', 'jitterBufferMinimumDelay', 'jitterBufferEmittedCount', 'totalProcessingDelay', 'totalAssemblyTime', 'framesAssembledFromMultiplePackets', 'decoderImplementation', 'powerEfficientDecoder', 'frameWidth', 'frameHeight', 'freezeCount'])
+        for (const k of ['framesDecoded', 'framesDropped', 'framesReceived', 'keyFramesDecoded', 'bytesReceived', 'packetsReceived', 'packetsLost', 'totalDecodeTime', 'jitterBufferDelay', 'jitterBufferTargetDelay', 'jitterBufferMinimumDelay', 'jitterBufferEmittedCount', 'totalProcessingDelay', 'totalAssemblyTime', 'framesAssembledFromMultiplePackets', 'decoderImplementation', 'powerEfficientDecoder', 'frameWidth', 'frameHeight', 'freezeCount', 'totalFreezesDuration', 'jitter', 'nackCount'])
           out.video[k] = r[k];
         const c = codecs.get(r.codecId);
         out.codec = c && { mime: c.mimeType, fmtp: c.sdpFmtpLine };

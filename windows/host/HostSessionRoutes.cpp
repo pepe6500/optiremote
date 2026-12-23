@@ -23,7 +23,7 @@ bool generateId(std::string& out, std::string* err = nullptr) {
 bool parseFrameRate(JsonVal value, int& out, std::string* err = nullptr) {
     if (value.isInt()) {
         int64_t v = value.i64();
-        for (int fps : {30, 60, 90, 120}) if (v == fps) { out = fps; return true; }
+        for (int fps : {30, 60, 75, 90, 120}) if (v == fps) { out = fps; return true; }
     }
     if (err) *err = "Unsupported frame rate";
     return false;
