@@ -67,6 +67,7 @@ add_library(media STATIC
   host/media/EncoderFrame.cpp
   host/media/EncoderSelection.cpp
   host/media/NvencEncoder.cpp
+  host/media/GpuBoost.cpp
 )
 target_sources(media INTERFACE $<TARGET_OBJECTS:noeh_stubs>)
 target_include_directories(media PUBLIC host host/json third_party)

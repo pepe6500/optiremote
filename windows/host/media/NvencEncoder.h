@@ -1,5 +1,6 @@
 #pragma once
 #include "Encoder.h"
+#include "GpuBoost.h"
 #include "NvencSettings.h"
 #include <memory>
 #include <string>
@@ -36,6 +37,7 @@ private:
     static Loader loader_;
     std::shared_ptr<State> state_;
     std::thread worker_;
+    std::unique_ptr<GpuBoost> boost_;
     NV_ENC_CONFIG config_{};
     NV_ENC_INITIALIZE_PARAMS params_{};
     NvencPresetChoice preset_;

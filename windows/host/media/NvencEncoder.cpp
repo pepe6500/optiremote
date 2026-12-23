@@ -144,6 +144,7 @@ std::unique_ptr<NvencEncoder> NvencEncoder::open(ID3D11Device* device, const Nve
     std::unique_ptr<NvencEncoder> encoder(new NvencEncoder());
     if (!encoder->openSession(device, request, err)) return nullptr;
     encoder->worker_ = std::thread([state = encoder->state_] { run(state); });
+    encoder->boost_ = std::make_unique<GpuBoost>(device);
     return encoder;
 }
 

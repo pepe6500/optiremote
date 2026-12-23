@@ -2,6 +2,7 @@
 // The last part encodes on a real NVIDIA GPU and is skipped, with the reason, when there is none.
 #include "../host/media/CaptureFit.h"
 #include "../host/media/Encoder.h"
+#include "../host/media/GpuBoost.h"
 #include "../host/media/NvencEncoder.h"
 
 #include <d3d11.h>
@@ -39,6 +40,13 @@ struct NvencTestAccess {
         NvencEncoder::loader_ = loader ? loader : &NvencEncoder::loadDriver;
     }
     static bool switchingAllowed(const NvencEncoder& encoder) { return encoder.preset_.allowed; }
+};
+struct GpuBoostTestAccess {
+    static void use(bool (*change)(ID3D11Device*, bool), unsigned holdMs, bool anyGpu) {
+        GpuBoost::switch_ = change ? change : &GpuBoost::setBoost;
+        GpuBoost::holdMs_ = holdMs;
+        GpuBoost::anyGpu_ = anyGpu;
+    }
 };
 struct EncoderTestAccess {
     static void setInputTimeout(Encoder& encoder, unsigned ms) { encoder.inputTimeoutMs_ = ms; }
@@ -423,6 +431,49 @@ static void testHungDriver(ID3D11Device* device, ID3D11Texture2D* frame) {
     CHECK(packets.items.empty());
 }
 
+// Full clocks only while there is input, and always released.
+static std::atomic<int> g_boostOn{0}, g_boostOff{0};
+static bool countBoost(ID3D11Device* device, bool on) {
+    CHECK(device);
+    ++(on ? g_boostOn : g_boostOff);
+    return true;
+}
+static bool waitFor(const std::atomic<int>& value, int want) {
+    for (int i = 0; i < 300 && value.load() < want; ++i) Sleep(10);
+    return value.load() == want;
+}
+static void testBoostFollowsInput(ID3D11Device* device) {
+    GpuBoostTestAccess::use(countBoost, 400, false);
+    {
+        GpuBoost otherVendor(device); // the software adapter is not NVIDIA
+        GpuBoost none(nullptr);
+        GpuBoost::inputReceived();
+        Sleep(200);
+        CHECK(g_boostOn == 0 && g_boostOff == 0);
+    }
+    Sleep(500);
+    GpuBoostTestAccess::use(countBoost, 400, true);
+    {
+        GpuBoost boost(device);
+        Sleep(1200);
+        CHECK(g_boostOn == 0); // the viewer is only watching
+        GpuBoost::inputReceived();
+        CHECK(waitFor(g_boostOn, 1));
+        for (int i = 0; i < 16; ++i) { Sleep(50); GpuBoost::inputReceived(); }
+        CHECK(g_boostOn == 1 && g_boostOff == 0); // held through steady input, longer than the hold time
+        CHECK(waitFor(g_boostOff, 1));
+        GpuBoost::inputReceived();
+        CHECK(waitFor(g_boostOn, 2));
+    }
+    CHECK(waitFor(g_boostOff, 2)); // released with the encoder
+    const auto start = std::chrono::steady_clock::now();
+    { GpuBoost tried(device); }
+    CHECK(std::chrono::steady_clock::now() - start < std::chrono::milliseconds(200));
+    Sleep(500);
+    CHECK(g_boostOn == g_boostOff);
+    GpuBoostTestAccess::use(nullptr, 10000, false);
+}
+
 // ---- tests on a real GPU ----
 struct Stream {
     int parameterSets = 0, idr = 0;
@@ -474,6 +525,8 @@ static bool testRealGpu(std::string& reason) {
         Encoder probe;
         if (!probe.open(device.Get(), "h264_nvenc", kWidth, kHeight, 60, 4000000, nullptr, &err)) { reason = err; return false; }
     }
+    std::printf("boost: %s\n", GpuBoost::setBoost(other.Get(), true) ? "available" : "not available (old driver or on battery)");
+    GpuBoost::setBoost(other.Get(), false);
     std::vector<ComPtr<ID3D11Texture2D>> frames, tenBitFrames;
     for (uint32_t i = 0; i < 4; ++i) {
         const auto pixels = noise(kWidth, kHeight, false, i + 1), tenBit = noise(kWidth, kHeight, true, i + 1);
@@ -561,6 +614,7 @@ int main() {
     testPresetSwitching(device.Get(), frame.Get());
     testEncodeErrorIsReported(device.Get(), frame.Get());
     testHungDriver(device.Get(), frame.Get());
+    testBoostFollowsInput(device.Get());
 
     std::string reason;
     if (!testRealGpu(reason)) std::printf("SKIP real NVENC encoding: %s\n", reason.c_str());
