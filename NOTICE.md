@@ -1,0 +1,35 @@
+# Notice
+
+KeyTail is a modified version of **TailRemote** (<https://github.com/LewisOrton/tailremote>),
+created by Lewis Orton and released under the GNU Affero General Public License, version 3.
+It was taken from upstream commit `f35f252` (TailRemote v2.4.0) and modified starting on
+**23 December 2026**.
+
+    TailRemote   Copyright (C) Lewis Orton and TailRemote Contributors
+    KeyTail      Copyright (C) 2026 KeyTail Contributors (modifications)
+
+KeyTail is not the official TailRemote and is not affiliated with or endorsed by its author.
+"TailRemote" is used only to say where this work comes from, and in the names of files and
+commands that have not been renamed.
+
+## Modifications
+
+- Windows and Linux hosts ask for a remote password in Tailscale mode, and refuse every
+  remote connection until one is set (`shared/PasswordAuth.*`, `windows/host/`, `linux/src/`).
+- The viewer has a sign-in form for that password and a panel that sends shortcuts
+  (`web/overlay.js`, `web/shortcuts.js`).
+- The hosts no longer ask upstream's server for updates.
+- Translations are served by the host instead of upstream's CDN.
+- The viewer's name and icon were changed.
+- The macOS host was not changed. It has no password step, so its install and release
+  scripts stop with a message.
+
+The exact changes are the commits after `f35f252`.
+
+The idea of a password fork, and the name of the sign-in endpoint, came from **CokacRemote**
+(<https://github.com/kstost/cokactail>), a macOS fork of the same project. Its code was not copied.
+
+## License
+
+This program is free software under the terms in [LICENSE](LICENSE) and comes with no
+warranty. Notices for third-party code are in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).

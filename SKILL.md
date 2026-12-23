@@ -3,6 +3,11 @@ name: tailremote
 description: Autonomously install, configure networking, start, inspect, and troubleshoot TailRemote remote desktop host via CLI.
 ---
 
+> **KeyTail fork.** This file is upstream's guide. In this repository, do not download the official
+> release: it has no password step. Build this source (`windows/build.ps1`, or the "Build Windows
+> (Unsigned)" workflow), then have the user run `tailremote password` in their own terminal. Never ask
+> for the password or type it for them. Everything else below still applies.
+
 # TailRemote Agent Skill
 
 TailRemote is an open-source (AGPL-3.0, `https://github.com/LewisOrton/tailremote`, `https://tailremote.com`), lightweight (~0.5 MB), zero-relay P2P remote desktop host for macOS (Apple Silicon, 13.0+), Windows (x64, 10/11), and Omarchy / Arch Linux (Hyprland, x86_64). Built by Lewis Orton (`https://lewiso.com/about`); official macOS releases are code-signed by Red Dawn Digital LLC (Apple Developer ID), official Windows releases (including v2.0.0) are code-signed by Shanghai Resu Information Technology Co., Ltd. (Windows Authenticode EV), and all platforms ship with `.sha256` / `SHA256SUMS.txt` checksums. Only controlled machines install it; viewers (phones, tablets, computers) open the URL or QR code in a browser on the same network (optional desktop install adds Tailnet peer discovery and frameless windows).

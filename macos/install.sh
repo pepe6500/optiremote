@@ -1,4 +1,9 @@
 #!/bin/bash
+# KeyTail: the macOS host has no password step in this fork, so do not build it by accident.
+echo "This fork does not support macOS as a host: it would accept connections without a password." >&2
+echo "On a Mac, use CokacRemote (https://github.com/kstost/cokactail) or the official TailRemote." >&2
+exit 1
+
 set -eu
 cd "$(dirname "$0")"
 ./build.sh
