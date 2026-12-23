@@ -151,6 +151,8 @@ endif()
 if(TAILRTC_VIEWER)
     add_library(tailrtc_viewer STATIC ${TAILRTC_SOURCES} src/viewer.c src/viewer_rx.c)
     target_include_directories(tailrtc_viewer PUBLIC include PRIVATE src)
+    # Only the tests make a host out of this library. It must never open a port to the network.
+    target_compile_definitions(tailrtc_viewer PRIVATE TAILRTC_HOST_LOOPBACK_ONLY=1)
     if(TAILRTC_CRYPTO_BACKEND STREQUAL "openssl")
         target_compile_definitions(tailrtc_viewer PUBLIC TAILRTC_CRYPTO_OPENSSL=1)
         target_link_libraries(tailrtc_viewer PUBLIC OpenSSL::SSL OpenSSL::Crypto)

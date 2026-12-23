@@ -119,7 +119,12 @@ static int open_wake_pair(tailrtc_viewer_t *v)
     v->wake_send = socket(AF_INET, SOCK_DGRAM, 0);
     if (!tailrtc_sock_is_valid(v->wake_recv) || !tailrtc_sock_is_valid(v->wake_send) ||
         bind(v->wake_recv, (struct sockaddr *)&a, sizeof(a)) != 0 ||
-        getsockname(v->wake_recv, (struct sockaddr *)&a, &len) != 0 ||
+        getsockname(v->wake_recv, (struct sockaddr *)&a, &len) != 0) {
+        return -1;
+    }
+    struct sockaddr_in from = a;
+    from.sin_port = 0;
+    if (bind(v->wake_send, (struct sockaddr *)&from, sizeof(from)) != 0 ||
         connect(v->wake_send, (struct sockaddr *)&a, len) != 0) {
         return -1;
     }
@@ -316,6 +321,40 @@ static int parse_candidate(tailrtc_viewer_t *v, const char *sdp)
         return -1;
     }
     return v->cfg.tailscale_only && !tailrtc_is_tailscale_sockaddr(&v->peer) ? -1 : 0;
+}
+
+/* Binds to the one local address that reaches the host, and connects, so that nobody else's packets get in. */
+static int open_socket(tailrtc_viewer_t *v)
+{
+    struct sockaddr_storage local;
+    socklen_t len = sizeof(local);
+    tailrtc_sock_t probe = socket(v->peer.ss_family, SOCK_DGRAM, 0);
+    if (!tailrtc_sock_is_valid(probe)) {
+        return -1;
+    }
+    const int found = connect(probe, (const struct sockaddr *)&v->peer, v->peer_len) == 0 &&
+                      getsockname(probe, (struct sockaddr *)&local, &len) == 0;
+    tailrtc_sock_close(probe);
+    if (!found) {
+        return -1;
+    }
+    if (local.ss_family == AF_INET6) {
+        ((struct sockaddr_in6 *)&local)->sin6_port = 0;
+    } else {
+        ((struct sockaddr_in *)&local)->sin_port = 0;
+    }
+    v->sock = socket(v->peer.ss_family, SOCK_DGRAM, 0);
+    if (!tailrtc_sock_is_valid(v->sock)) {
+        return -1;
+    }
+    int size = 4 * 1024 * 1024;
+    (void)tailrtc_setsockopt(v->sock, SOL_SOCKET, SO_RCVBUF, &size, sizeof(size));
+    if (bind(v->sock, (const struct sockaddr *)&local, len) != 0 ||
+        connect(v->sock, (const struct sockaddr *)&v->peer, v->peer_len) != 0) {
+        return -1;
+    }
+    prepare_socket(v->sock);
+    return 0;
 }
 
 static int udp_send(tailrtc_viewer_t *v, const uint8_t *buf, size_t len)
@@ -706,17 +745,9 @@ int tailrtc_viewer_accept_answer(tailrtc_viewer_t *v, const char *sdp)
     rx.on_frame = on_frame;
     viewer_rx_configure(v->rx, &rx);
 
-    /* A connected socket binds to the one local address that reaches the host and drops everyone else's packets. */
-    v->sock = socket(v->peer.ss_family, SOCK_DGRAM, 0);
-    if (!tailrtc_sock_is_valid(v->sock)) {
+    if (open_socket(v) != 0) {
         return -6;
     }
-    int size = 4 * 1024 * 1024;
-    (void)tailrtc_setsockopt(v->sock, SOL_SOCKET, SO_RCVBUF, &size, sizeof(size));
-    if (connect(v->sock, (const struct sockaddr *)&v->peer, v->peer_len) != 0) {
-        return -6;
-    }
-    prepare_socket(v->sock);
 
     tailrtc_sctp_config_t sc;
     memset(&sc, 0, sizeof(sc));
