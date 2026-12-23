@@ -16,8 +16,14 @@ export function availableFps(display, viewerTier, limit = Infinity) {
   return TIERS.filter((fps) => fps <= cap && (fps !== 75 || (cap === 75 && blocks <= MAX_BLOCKS_AT_75)));
 }
 
-// Measures how often this screen refreshes. A page that is still loading gets its frames late, so after 400 ms
-// it uses what arrived: late frames only make the gaps longer, and the shortest gaps are the real ones.
+// The refresh interval, once three gaps between frames agree. A page that is still loading gets most frames late,
+// and a late frame can only make a gap longer, so a few long gaps say nothing about the screen.
+function steadyGap(deltas) {
+  const [shortest, ...rest] = [...deltas].sort((a, b) => a - b);
+  return shortest <= 17.5 && rest.length >= 2 && rest[1] - shortest <= 0.6 ? rest[0] : 0;
+}
+
+// Measures how often this screen refreshes. The host is asked for a stream only after this settles.
 export function measureViewerTier({
   requestFrame = (fn) => requestAnimationFrame(fn),
   isHidden = () => document.hidden,
@@ -27,23 +33,23 @@ export function measureViewerTier({
     let last = 0;
     let done = false;
     const finish = (delta) => {
+      if (done) return;
       done = true;
       resolve(delta > 0 ? refreshTier(1000 / delta) : 60);
     };
-    const giveUpEarly = (waitedMs) => setTimeout(() => {
-      if (done) return;
-      // The second shortest, so that one odd reading cannot decide.
-      if (deltas.length >= 3) finish(deltas.sort((a, b) => a - b)[1]);
-      else if (waitedMs >= 1500 || isHidden()) finish(0);
-      else giveUpEarly(waitedMs + 100);
-    }, waitedMs === 400 ? 400 : 100);
-    giveUpEarly(400);
+    // The second shortest, so that one odd reading cannot decide.
+    const bestGuess = () => [...deltas].sort((a, b) => a - b)[1] ?? 0;
+    // A hidden page gets no frames at all, so there is nothing to wait for.
+    setTimeout(() => { if (isHidden()) finish(0); }, 400);
+    setTimeout(() => finish(bestGuess()), 3000);
     const step = (now) => {
       if (done) return;
       if (last) deltas.push(now - last);
       last = now;
-      if (deltas.length < 14) requestFrame(step);
-      else finish(deltas.sort((a, b) => a - b)[7]);
+      const gap = steadyGap(deltas);
+      if (gap) finish(gap);
+      else if (deltas.length >= 30) finish(bestGuess());
+      else requestFrame(step);
     };
     requestFrame(step);
   });

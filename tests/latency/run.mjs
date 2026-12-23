@@ -271,7 +271,8 @@ async function main() {
   result.keyLog = keyLog; result.dda = ddaLog;
   await cdp.send('Browser.close').catch(() => {});
   host.stdin.write('quit\n');
-  await Promise.race([new Promise((r) => host.on('exit', r)), sleep(8000)]);
+  await Promise.race([new Promise((r) => host.on('exit', r)), sleep(30000)]); // 호스트는 끝날 때 시각 기록을 쓴다.
+  if (!existsSync(tracePath)) throw new Error('호스트가 시각 기록을 남기지 않았다');
   writeFileSync(outFile, JSON.stringify(result));
   log('saved', outFile);
 }

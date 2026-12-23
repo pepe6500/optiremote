@@ -44,10 +44,22 @@ test('a decoder that stops at a lower level gets 60 fps instead of a smaller pic
   assert.equal(at('', 'H264'), 60);
 });
 
-// Frame times recorded from a real page load on a 75 Hz monitor: the page is busy, so frames arrive late.
-const BUSY_75 = [373.6, 13.4, 13.3, 693.9, 133.5, 53.3, 13.4, 13.3, 13.4, 13.3, 13.3, 13.4, 13.3, 13.4];
+// Gaps between frames, recorded from real page loads on a 75 Hz monitor: the page is busy, so many frames arrive
+// late. Each list ends a few frames after the page asked for its stream.
+const BUSY_75 = [
+  [373.6, 13.4, 13.3, 693.9, 133.5, 53.3, 13.4, 13.3, 13.4],
+  [146.8, 15.2, 38.1, 13.4, 627.1, 213.6, 13.3, 13.3, 13.4, 13.4],
+  [120.1, 13.3, 13.4, 613.8, 120.1, 507.1, 13.4, 13.3, 13.4, 13.3, 13.3],
+  [26.7, 13.5, 13.3, 13.4, 321.8, 638.9, 106.6, 53.5, 40.0, 507.1, 13.4, 13.3, 13.3, 13.4, 13.3],
+  [40.0, 13.3, 13.3, 13.3, 894.1, 106.7, 547.2, 13.3, 13.3, 13.3, 13.4],
+  [28.0, 13.3, 13.4, 13.3, 13.4, 347.0, 53.4, 13.2, 614.0, 93.3, 547.1, 13.5, 13.1, 13.4, 40.1],
+  [146.8, 493.8, 106.8, 13.2, 53.4, 533.8, 26.6, 13.4, 13.4, 13.2, 13.4],
+  [147.0, 13.1, 13.4, 733.8, 160.2, 53.4, 13.4, 13.3, 13.3, 13.3],
+  [146.7, 13.4, 13.3, 493.8, 520.3, 13.4, 13.4, 13.3, 13.4, 13.2],
+];
 
 function measureWith(t, deltas, { hidden = false } = {}) {
+  t.mock.timers.reset();
   t.mock.timers.enable({ apis: ['setTimeout'] });
   let callback = null;
   let now = 40;
@@ -68,21 +80,31 @@ function measureWith(t, deltas, { hidden = false } = {}) {
   })();
 }
 
-test('a busy page load still finds the real refresh rate', async (t) => {
-  const { tier, at } = await measureWith(t, BUSY_75);
-  assert.equal(tier, 75);
-  // The recorded page asked for its stream at 1318 ms, so this must be settled by then.
-  assert.ok(at < 1318, `took ${at} ms`);
+test('a busy page load still finds the real refresh rate, wherever the measuring starts', async (t) => {
+  for (const [n, gaps] of BUSY_75.entries()) {
+    for (let start = 0; start < gaps.length - 3; start++) {
+      const { tier } = await measureWith(t, gaps.slice(start));
+      assert.equal(tier, 75, `recording ${n} from ${start}`);
+    }
+  }
 });
 
 test('late frames never make a 60 Hz screen look faster', async (t) => {
-  assert.equal((await measureWith(t, BUSY_75.map((d) => Math.max(1, Math.round(d / 16.7)) * 16.7))).tier, 60);
+  for (const gaps of BUSY_75) {
+    const at60 = gaps.map((d) => Math.max(1, Math.round(d / 13.35)) * 16.7);
+    for (let start = 0; start < gaps.length - 3; start++) assert.equal((await measureWith(t, at60.slice(start))).tier, 60);
+  }
+});
+
+test('a slow screen is not mistaken for a fast one', async (t) => {
+  assert.equal((await measureWith(t, Array(40).fill(33.3))).tier, 60);
+  assert.equal((await measureWith(t, Array(40).fill(20))).tier, 60);
 });
 
 test('a screen that gives no frames settles on 60', async (t) => {
   const { tier, at } = await measureWith(t, []);
   assert.equal(tier, 60);
-  assert.ok(at <= 1700, `took ${at} ms`);
+  assert.ok(at <= 3200, `took ${at} ms`);
 });
 
 test('smooth loads are measured as before', async (t) => {
