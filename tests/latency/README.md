@@ -61,7 +61,9 @@ py encbench/quality.py out/encbench/encbench.exe out/q configs="mf;product"  # P
 ```
 
 `enc=product`는 제품의 직접 호출 인코더, `enc=nv`는 설정을 바꿔 보는 시험 코드다. 인자는 `encbench.cpp` 위쪽에 적혀 있다.
-같은 설정도 GPU 클럭에 따라 두 배까지 달라지므로 비교할 것들을 번갈아 재서 모은다.
+같은 설정도 GPU 클럭에 따라 네 배까지 달라진다. 인코더가 할 일이 줄면 드라이버가 클럭도 낮추므로 시간만 보고 비교하지 않는다.
+`gpu=1 load=product bg=4`로 클럭과 전력을 함께 적고, 시작 전 값이 이미 높으면(P8이 아니면) 다른 프로그램이 클럭을 잡고 있는 것이니 버린다.
+`input=1`은 원격 입력이 있을 때처럼 제품의 클럭 유지(`GpuBoost`)를 켠다.
 
 ## 한계
 

@@ -18,6 +18,13 @@
 //   level=<레벨: H.264는 31, HEVC는 93 같은 값, 0은 자동>
 //   headers=1  프리셋마다 VPS/SPS/PPS가 같은지만 보고 끝낸다
 //   still=<멈춘 화면에서 비트레이트를 올리는 한도 %>
+//   gpu=1  클럭과 전력을 0.1초마다 읽어 측정 구간의 값을 찍는다: 그래픽/비디오/메모리 클럭, P상태, 인코더 사용률, 평균 전력(W). 시작 전 값도 찍는다
+//   load=product  색 변환을 제품처럼 전체 화면 복사 + 셰이더 두 번으로 한다(기본은 비디오 프로세서)
+//   bg=<횟수>  bghz=75  다른 창이 그리는 부하를 흉내 낸다(따로 만든 장치에서 1024x1024 셰이더를 이만큼)
+//   boost=1  NVIDIA Reflex의 Boost를 켠다(이 프로세스만). 2는 따로 만든 장치에, 3은 거기에 저지연 모드 없이
+//   input=1  프레임마다 원격 입력이 온 것으로 알린다. enc=product가 제품처럼 스스로 Boost를 켠다
+//   boostlead=<ms>  인코딩하기 이만큼 전에 켜고 끝나면 끈다   fill=<횟수>  fillhz=75  클럭을 붙잡을 셰이더 부하
+//   qvs=<0~100>  enc=mf의 QualityVsSpeed(제품은 50)
 //   sizes=1(프레임마다 바이트 수)  qps=1(프레임마다 평균 QP, enc=nv만)  out=<비트스트림>  ref=<NV12 원본>  csv=1(한 줄 CSV)
 // encbench keep <us>: 인코딩 없이 GPU 클럭만 붙잡는다(run.mjs --warm). 부모가 끝낸다.
 #define _CRT_SECURE_NO_WARNINGS
@@ -38,7 +45,11 @@
 #include <string>
 #include <vector>
 #include "media/Encoder.h"
+#include "media/GpuBoost.h"
 #include "nvEncodeAPI.h"
+#include "gpuload.h"
+#include <codecapi.h>
+#include <strmif.h>
 using Microsoft::WRL::ComPtr;
 
 static double nowMs() {
@@ -56,6 +67,8 @@ static void waitUntil(double t) {
 [[noreturn]] static void die(const char* what, long code) { std::printf("실패 %s 0x%lx\n", what, code); std::fflush(stdout); ExitProcess(1); }
 #define HR(x) do { HRESULT h_ = (x); if (FAILED(h_)) die(#x, h_); } while (0)
 #define NV(x) do { NVENCSTATUS s_ = (x); if (s_ != NV_ENC_SUCCESS) die(#x, s_); } while (0)
+
+namespace tv { struct EncoderTestAccess { static ICodecAPI* codec(Encoder& e) { return e.codecApi_.Get(); } }; }
 
 struct Options {
     std::map<std::string, std::string> v;
@@ -285,6 +298,11 @@ int main(int argc, char** argv) {
     const int fps = o.num("fps", 60), count = o.num("frames", 210), bitrate = o.num("bitrate", 13271040), skip = std::min(o.num("skip", 30), count - 1);
     if (std::sscanf(o.str("interval", "0").c_str(), "%d-%d", &lo, &hi) < 2) hi = lo;
     const bool hdr = hevc && o.num("hdr", 0) != 0;
+    GpuMeter meter; const bool gpu = o.num("gpu", 0) != 0; char meterText[128] = "";
+    if (gpu) {
+        if (!meter.open()) die("nvml", 0);
+        const auto s = meter.read(); std::snprintf(meterText, sizeof(meterText), "%u/%u/P%u", s.gr, s.mem, s.pstate);
+    }
     const bool split = o.num("split", 0) != 0, copy = o.num("copy", 1) != 0;
     timeBeginPeriod(1);
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
@@ -321,6 +339,15 @@ int main(int argc, char** argv) {
         ctx->CopySubresourceRegion(screen.Get(), 0, UINT(dx), UINT(dy), 0, art.Get(), 0, &b);
     };
     blit(0, 0, 0, 0, W, H);
+    const bool shaderLoad = o.str("load", "") == "product";
+    Shader shader; ComPtr<ID3D11Texture2D> scratch; ComPtr<ID3D11ShaderResourceView> scratchView; ComPtr<ID3D11RenderTargetView> planeY, planeUV;
+    if (shaderLoad) {
+        if (hdr || !shader.open(dev.Get())) die("셰이더", 0);
+        D3D11_TEXTURE2D_DESC sd{UINT(W), UINT(H), 1, 1, DXGI_FORMAT_B8G8R8A8_UNORM, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0};
+        HR(dev->CreateTexture2D(&sd, nullptr, &scratch)); HR(dev->CreateShaderResourceView(scratch.Get(), nullptr, &scratchView));
+        D3D11_RENDER_TARGET_VIEW_DESC rd{DXGI_FORMAT_R8_UNORM, D3D11_RTV_DIMENSION_TEXTURE2D}; HR(dev->CreateRenderTargetView(converted.Get(), &rd, &planeY));
+        rd.Format = DXGI_FORMAT_R8G8_UNORM; HR(dev->CreateRenderTargetView(converted.Get(), &rd, &planeUV));
+    }
 
     std::string err;
     tv::Encoder product; Nvenc nvenc;
@@ -338,6 +365,24 @@ int main(int argc, char** argv) {
         if (!product.open(dev.Get(), backend, W, H, fps, bitrate, nullptr, &err, profile, hdr)) { std::printf("%s: %s\n", backend.c_str(), err.c_str()); return 1; }
         product.setPacketCallback([&](const tv::EncodedPacket& p) { std::lock_guard lk(m); gotAt = nowMs(); sink(p.data, p.size); ++got; cv.notify_all(); });
     }
+    if (o.v.count("qvs")) {
+        VARIANT q{}; q.vt = VT_UI4; q.ulVal = ULONG(o.num("qvs", 50)); ICodecAPI* api = tv::EncoderTestAccess::codec(product);
+        if (!api) die("qvs", 0);
+        HR(api->SetValue(&CODECAPI_AVEncCommonQualityVsSpeed, &q));
+    }
+    const int boost = o.num("boost", 0), boostLead = o.num("boostlead", -1);
+    ComPtr<ID3D11Device> boostDev = dev;
+    if (boost >= 2) HR(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &boostDev, nullptr, nullptr));
+    std::vector<double> boostCall;
+    auto setBoost = [&](bool on) {
+        const double b0 = nowMs();
+        if (const int s = reflexBoost(boostDev.Get(), on && boost != 3, on)) die("Reflex Boost", s);
+        boostCall.push_back(nowMs() - b0);
+    };
+    if (boost && boostLead < 0) setBoost(true);
+    Burner bg, fill;
+    if (o.num("bg", 0)) { if (!bg.open(1024)) die("bg", 0); bg.start(o.num("bghz", 75), o.num("bg", 0)); }
+    if (o.num("fill", 0)) { if (!fill.open(1024)) die("fill", 0); fill.start(o.num("fillhz", 75), o.num("fill", 0)); }
     // 제품이 화면이 멈춘 뒤 보내는 간격(RtcMedia.cpp의 stillInterval).
     static const int stillMs[] = {35, 50, 70, 95, 120, 150, 250, 250, 250};
     std::vector<double> lat, conv, latFast, latSlow;
@@ -345,6 +390,7 @@ int main(int argc, char** argv) {
     int64_t pts = 0;
     for (int i = 0; i < count; ++i) {
         waitUntil(next);
+        if (gpu && i == skip) meter.start();
         const int step = settle ? i % 10 : 0;
         const double gap = lo > 0 ? lo + double(hash32(uint32_t(i)) % 1000) / 1000.0 * (hi - lo) : 1000.0 / fps;
         next += settle && !split && lo == 0 ? 1000.0 / fps : gap;
@@ -355,9 +401,14 @@ int main(int argc, char** argv) {
         else if (pattern == "photo") blit(0, 0, i * 3 % 512, i * 2 % 512, W, H);
         else if (settle) { if (!still) blit(300, 200, i / 10 * 37 % 512, i / 10 * 53 % 512, 1600, 1000); }
         else blit(40, 40, i % 2 * 64, 0, 400, 64);
+        if (o.num("input", 0)) tv::GpuBoost::inputReceived();
+        if (boost && boostLead >= 0) { setBoost(true); ctx->Flush(); if (boostLead > 0) { const double until = nowMs() + boostLead; waitUntil(until); } }
         const double t0 = nowMs();
         D3D11_VIDEO_PROCESSOR_STREAM s{}; s.Enable = TRUE; s.pInputSurface = in.Get();
-        HR(vc->VideoProcessorBlt(vp.Get(), ovw.Get(), 0, 1, &s));
+        if (shaderLoad) {
+            ctx->CopyResource(scratch.Get(), screen.Get());
+            shader.draw(ctx.Get(), shader.y.Get(), scratchView.Get(), planeY.Get(), W, H); shader.draw(ctx.Get(), shader.uv.Get(), scratchView.Get(), planeUV.Get(), W / 2, H / 2);
+        } else HR(vc->VideoProcessorBlt(vp.Get(), ovw.Get(), 0, 1, &s));
         if (split) {
             ctx->End(done.Get()); ctx->Flush();
             while (ctx->GetData(done.Get(), nullptr, 0, 0) == S_FALSE) YieldProcessor();
@@ -376,6 +427,7 @@ int main(int argc, char** argv) {
             if (!cv.wait_for(lk, std::chrono::seconds(1), [&] { return got > i; })) die("출력 없음", i);
             t1 = gotAt;
         }
+        if (boost && boostLead >= 0) setBoost(false);
         if (i >= skip) { lat.push_back(t1 - t0); if (nvenc.adapt) (nvenc.fast ? latFast : latSlow).push_back(t1 - t0); }
         if (ref) {
             ctx->CopyResource(readback.Get(), converted.Get());
@@ -384,19 +436,23 @@ int main(int argc, char** argv) {
             ctx->Unmap(readback.Get(), 0);
         }
     }
+    if (gpu) { const size_t used = std::strlen(meterText); meterText[used] = ','; meter.stop(meterText + used + 1, sizeof(meterText) - used - 1); }
+    bg.stop(); fill.stop();
     if (out) std::fclose(out);
     if (ref) std::fclose(ref);
     auto pct = [](std::vector<double>& v, double p) { std::sort(v.begin(), v.end()); return v.empty() ? 0.0 : v[std::min(v.size() - 1, size_t(double(v.size()) * p))]; };
     const size_t largest = sizes.size() > 1 ? *std::max_element(sizes.begin() + 1, sizes.end()) : 0;
     if (o.num("csv", 0))
-        std::printf("%s,%s,%d,%s,%dx%d,%d,%.2f,%.2f,%.2f,%zu,%.0f,%zu\n", encName.c_str(), codecName.c_str(), nv ? o.num("preset", 1) : 0, pattern.c_str(), W, H, bitrate,
-            pct(lat, .5), pct(lat, .95), pct(lat, 0), lat.size(), double(bytes) / count, largest);
+        std::printf("%s,%s,%d,%s,%dx%d,%d,%.2f,%.2f,%.2f,%zu,%.0f,%zu%s%s\n", encName.c_str(), codecName.c_str(), nv ? o.num("preset", 1) : 0, pattern.c_str(), W, H, bitrate,
+            pct(lat, .5), pct(lat, .95), pct(lat, 0), lat.size(), double(bytes) / count, largest, gpu ? "," : "", meterText);
     else
         std::printf("%-10s %-4s P%d %3dfps 간격 %d-%d %-6s %dx%d  중앙값 %.2f  p95 %.2f  최소 %.2f ms  n=%zu  평균 %.0f 바이트  최대 %zu\n", encName.c_str(), codecName.c_str(), nv ? o.num("preset", 1) : 0, fps, lo, hi,
             pattern.c_str(), W, H, pct(lat, .5), pct(lat, .95), pct(lat, 0), lat.size(), double(bytes) / count, largest);
+    if (gpu && !o.num("csv", 0)) std::printf("  시작 전 클럭/메모리/P상태, 측정 중 그래픽,비디오,메모리,P상태,인코더 사용률 %%,전력 W: %s\n", meterText);
     if (nvenc.adapt && o.num("dump", 0))
         std::printf("  프리셋 바꾼 횟수 %d, 한 번에 %.3f ms, 중간 IDR %d | P1 중앙값 %.2f (n=%zu), 처음 프리셋 중앙값 %.2f (n=%zu)\n", nvenc.switches, nvenc.switches ? nvenc.switchMs / nvenc.switches : 0.0, nvenc.extraIdr,
             pct(latFast, .5), latFast.size(), pct(latSlow, .5), latSlow.size());
+    if (!boostCall.empty() && !o.num("csv", 0)) std::printf("  Boost 호출 중앙값 %.2f  최대 %.2f ms (n=%zu)\n", pct(boostCall, .5), pct(boostCall, 1), boostCall.size());
     if (o.num("qps", 0)) { for (uint32_t q : nvenc.qps) std::printf("%u ", q); std::printf("\n"); }
     if (o.num("sizes", 0)) { for (size_t n : sizes) std::printf("%zu ", n); std::printf("\n"); }
     if (split) std::printf("  색 변환 완료까지 중앙값 %.2f  p95 %.2f ms\n", pct(conv, .5), pct(conv, .95));
