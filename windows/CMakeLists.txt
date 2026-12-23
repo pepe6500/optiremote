@@ -77,6 +77,8 @@ target_link_libraries(media PUBLIC $<$<NOT:$<CONFIG:Debug>>:ucrt.lib> advapi32 d
 
 set(TAILRTC_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(TAILRTC_DTLS_SERVER_ONLY ON CACHE BOOL "" FORCE)
+option(OPTIREMOTE_VIEWER "Build the OptiRemote viewer for Windows" OFF)
+set(TAILRTC_VIEWER ${OPTIREMOTE_VIEWER} CACHE BOOL "" FORCE)
 add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../tailrtc" "${CMAKE_CURRENT_BINARY_DIR}/tailrtc")
 
 add_library(rtc STATIC
@@ -207,6 +209,11 @@ option(TAILREMOTE_HTTP_TESTS "Build isolated raw TCP HTTP contract fixture" OFF)
 if(TAILREMOTE_HTTP_TESTS)
   add_executable(tailremote-http-test ../tests/windows/http-test-host.cpp Packaging/Icon.rc)
   target_link_libraries(tailremote-http-test PRIVATE host)
+endif()
+
+option(OPTIREMOTE_VIEWER_BENCH "Build the viewer's decode and display timing tool" OFF)
+if(OPTIREMOTE_VIEWER)
+  add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../viewer" "${CMAKE_CURRENT_BINARY_DIR}/viewer")
 endif()
 
 option(TAILREMOTE_BUILD_TESTS "Build Windows unit tests" OFF)
