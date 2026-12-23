@@ -40,6 +40,10 @@ void tr_settings_load_direct(tr_direct_settings_t *out);
 bool tr_settings_resolve_direct_enabled(const tr_direct_settings_t *cfg, bool tailscale_installed);
 bool tr_settings_save_direct(const tr_direct_settings_t *cfg);
 
+/* Salted verifier of the remote password; out is empty when none is set. */
+void tr_settings_load_password_verifier(char *out, size_t cap);
+bool tr_settings_save_password_verifier(const char *verifier);
+
 bool tr_settings_load_share_tab_is_direct(void);
 bool tr_settings_save_share_tab_is_direct(bool is_direct);
 

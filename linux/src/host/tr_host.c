@@ -514,6 +514,8 @@ tr_host_t *tr_host_create(const tr_host_config_t *cfg) {
     pthread_mutex_init(&host->vdisp_mu, NULL);
     pthread_mutex_init(&host->sleep_inhibit_mu, NULL);
     pthread_mutex_init(&host->reaper_mu, NULL);
+    pthread_mutex_init(&host->password_kdf_mu, NULL);
+    tr_settings_load_password_verifier(host->password_verifier, sizeof(host->password_verifier));
     pthread_condattr_t cv_attr;
     pthread_condattr_init(&cv_attr);
     pthread_condattr_setclock(&cv_attr, CLOCK_MONOTONIC);
@@ -690,6 +692,7 @@ void tr_host_destroy(tr_host_t *host) {
     if (host->input) tr_input_destroy(host->input);
     if (host->transfer) tr_transfer_destroy(host->transfer);
     pthread_cond_destroy(&host->reaper_cv);
+    pthread_mutex_destroy(&host->password_kdf_mu);
     pthread_mutex_destroy(&host->reaper_mu);
     pthread_mutex_destroy(&host->sleep_inhibit_mu);
     pthread_mutex_destroy(&host->vdisp_mu);

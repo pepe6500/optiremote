@@ -200,6 +200,10 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
             } else if (isDirect && (!directCfg.enabled || !isDirectCookieValid(r, directCfg.token))) {
                 rejectStatus = 401;
                 rejectMsg = "Authentication required.";
+            } else if (!isDirect && !passwordSatisfiedLocked(state, r)) {
+                // The password changed while this offer was being prepared.
+                rejectStatus = 401;
+                rejectMsg = "Password required.";
             } else {
                 sessions.emplace(key, Active{owner, ip, clientId, isDirect, session});
                 idleSince.reset();

@@ -15,6 +15,7 @@
 #include "mdns/tr_mdns.h"
 #include "transfer/tr_transfer.h"
 #include "tailrtc.h"
+#include "PasswordAuth.h"
 
 #include <limits.h>
 #include <pthread.h>
@@ -128,6 +129,13 @@ struct tr_host {
     pending_offer_t pending_offers_list[TR_MAX_SESSIONS];
     tr_session_t *sessions[TR_MAX_SESSIONS];
     auth_fail_entry_t auth_fails[TR_MAX_AUTH_TRACK];
+
+    /* Remote password (Tailscale mode). Guarded by mu, except the KDF itself. */
+    char password_verifier[PWA_VERIFIER_CAP];
+    uint64_t password_gen;
+    pwa_sessions_t password_sessions;
+    auth_fail_entry_t password_fails[TR_MAX_AUTH_TRACK];
+    pthread_mutex_t password_kdf_mu;
     char last_session_error[256];
 
     pthread_t reaper_thread;

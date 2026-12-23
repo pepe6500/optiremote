@@ -68,17 +68,17 @@ static bool is_tailnet_ip(const char *ip) {
     return false;
 }
 
-static int auth_rate_limit_retry_after(tr_host_t *host, const char *ip) {
+static int fails_retry_after(tr_host_t *host, auth_fail_entry_t *fails, const char *ip) {
     uint64_t now = tr_host_now_ms();
     int retry_after = 0;
     pthread_mutex_lock(&host->mu);
     for (int i = 0; i < TR_MAX_AUTH_TRACK; ++i) {
-        if (host->auth_fails[i].ip[0] && strcmp(host->auth_fails[i].ip, ip) == 0) {
-            if (now - host->auth_fails[i].window_start_ms >= TR_AUTH_WINDOW_MS) {
-                host->auth_fails[i].ip[0] = '\0';
-                host->auth_fails[i].fails = 0;
-            } else if (host->auth_fails[i].fails >= TR_AUTH_MAX_FAILS) {
-                uint64_t elapsed = now - host->auth_fails[i].window_start_ms;
+        if (fails[i].ip[0] && strcmp(fails[i].ip, ip) == 0) {
+            if (now - fails[i].window_start_ms >= TR_AUTH_WINDOW_MS) {
+                fails[i].ip[0] = '\0';
+                fails[i].fails = 0;
+            } else if (fails[i].fails >= TR_AUTH_MAX_FAILS) {
+                uint64_t elapsed = now - fails[i].window_start_ms;
                 uint64_t rem = (elapsed < TR_AUTH_WINDOW_MS) ? (TR_AUTH_WINDOW_MS - elapsed) : 1000ULL;
                 retry_after = (int)((rem + 999ULL) / 1000ULL);
             }
@@ -102,14 +102,14 @@ static void auth_send_rate_limited(tailhttp_conn_t *conn, int retry_after, bool 
     tailhttp_send_json(conn, 429, body, sizeof(body) - 1, extra);
 }
 
-static void auth_record_failure(tr_host_t *host, const char *ip) {
+static void fails_record(tr_host_t *host, auth_fail_entry_t *fails, const char *ip) {
     uint64_t now = tr_host_now_ms();
     pthread_mutex_lock(&host->mu);
     int slot = -1;
     int oldest_slot = 0;
     uint64_t oldest_ms = UINT64_MAX;
     for (int i = 0; i < TR_MAX_AUTH_TRACK; ++i) {
-        auth_fail_entry_t *cur = &host->auth_fails[i];
+        auth_fail_entry_t *cur = &fails[i];
         if (cur->ip[0] && strcmp(cur->ip, ip) == 0) {
             slot = i;
             break;
@@ -122,7 +122,7 @@ static void auth_record_failure(tr_host_t *host, const char *ip) {
         }
     }
     if (slot < 0) slot = oldest_slot;
-    auth_fail_entry_t *e = &host->auth_fails[slot];
+    auth_fail_entry_t *e = &fails[slot];
     if (strcmp(e->ip, ip) != 0 || now - e->window_start_ms >= TR_AUTH_WINDOW_MS) {
         snprintf(e->ip, sizeof(e->ip), "%s", ip);
         e->fails = 1;
@@ -133,16 +133,28 @@ static void auth_record_failure(tr_host_t *host, const char *ip) {
     pthread_mutex_unlock(&host->mu);
 }
 
-static void auth_clear_failures(tr_host_t *host, const char *ip) {
+static void fails_clear(tr_host_t *host, auth_fail_entry_t *fails, const char *ip) {
     pthread_mutex_lock(&host->mu);
     for (int i = 0; i < TR_MAX_AUTH_TRACK; ++i) {
-        if (host->auth_fails[i].ip[0] && strcmp(host->auth_fails[i].ip, ip) == 0) {
-            host->auth_fails[i].ip[0] = '\0';
-            host->auth_fails[i].fails = 0;
+        if (fails[i].ip[0] && strcmp(fails[i].ip, ip) == 0) {
+            fails[i].ip[0] = '\0';
+            fails[i].fails = 0;
             break;
         }
     }
     pthread_mutex_unlock(&host->mu);
+}
+
+static int auth_rate_limit_retry_after(tr_host_t *host, const char *ip) {
+    return fails_retry_after(host, host->auth_fails, ip);
+}
+
+static void auth_record_failure(tr_host_t *host, const char *ip) {
+    fails_record(host, host->auth_fails, ip);
+}
+
+static void auth_clear_failures(tr_host_t *host, const char *ip) {
+    fails_clear(host, host->auth_fails, ip);
 }
 
 static void auth_clear_all_failures_locked(tr_host_t *host) {
@@ -317,6 +329,143 @@ static void handle_direct_control(tr_host_t *host, tailhttp_conn_t *conn, const 
     char *json = tr_jb_take(&jb, &jlen);
     tailhttp_send_json(conn, 200, json, jlen, NULL);
     free(json);
+}
+
+/* ---- Remote password (Tailscale mode) ---- */
+
+/* Calls other hosts on the tailnet make without a person at the keyboard: finding this
+ * computer, asking who controls whom, and relaying a Wake-on-LAN packet. None of them
+ * shows the screen, sends input or touches files. */
+static bool reachable_without_password(const tailhttp_req_t *req) {
+    bool get = strcmp(req->method, "GET") == 0 || strcmp(req->method, "HEAD") == 0;
+    bool post = strcmp(req->method, "POST") == 0;
+    if (strcmp(req->path, "/api/device") == 0) return get;
+    if (strcmp(req->path, "/api/control-state") == 0) return true;
+    return post && (strcmp(req->path, "/api/wake") == 0 ||
+                    strcmp(req->path, "/api/auth/password") == 0);
+}
+
+static bool password_session_ok(tr_host_t *host, const tailhttp_req_t *req, const char *caller_ip,
+                                uint64_t *gen_out) {
+    char token[PWA_TOKEN_CAP + 8] = {0};
+    if (!tailhttp_cookie(req, PWA_COOKIE_NAME, token, sizeof(token))) return false;
+    pthread_mutex_lock(&host->mu);
+    bool ok = host->password_verifier[0] &&
+              pwa_session_check(&host->password_sessions, caller_ip, token, tr_host_now_ms());
+    *gen_out = host->password_gen;
+    pthread_mutex_unlock(&host->mu);
+    return ok;
+}
+
+static void send_password_needed(tr_host_t *host, tailhttp_conn_t *conn) {
+    pthread_mutex_lock(&host->mu);
+    bool is_set = host->password_verifier[0] != '\0';
+    pthread_mutex_unlock(&host->mu);
+    if (is_set) {
+        tailhttp_send_error(conn, 401, "Password required.", "password-required", true);
+    } else {
+        tailhttp_send_error(conn, 401, "No remote password has been set on this computer yet.",
+                            "password-not-set", true);
+    }
+}
+
+static void handle_password_sign_in(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp_req_t *req,
+                                    const char *caller_ip) {
+    tr_jv_t *body = tr_json_parse(req->body ? req->body : "", req->body_len);
+    const char *given = tr_jv_str(tr_jv_get(body, "password"), "");
+    char password[PWA_MAX_BYTES + 1];
+    size_t len = strlen(given);
+    bool usable = len > 0 && len <= PWA_MAX_BYTES;
+    if (usable) memcpy(password, given, len + 1);
+    tr_json_free(body);
+    if (!usable) {
+        tailhttp_send_error(conn, 400, "Enter the password to connect.", NULL, true);
+        return;
+    }
+
+    /* One derivation at a time, with the limit checked inside: a burst of parallel
+     * guesses gets no more tries than a queue of them would. */
+    pthread_mutex_lock(&host->password_kdf_mu);
+    int retry_after = fails_retry_after(host, host->password_fails, caller_ip);
+    char verifier[PWA_VERIFIER_CAP];
+    pthread_mutex_lock(&host->mu);
+    memcpy(verifier, host->password_verifier, sizeof(verifier));
+    pthread_mutex_unlock(&host->mu);
+    bool ok = retry_after == 0 && verifier[0] && pwa_verify(verifier, password, len);
+    pwa_wipe(password, sizeof(password));
+
+    char token[PWA_TOKEN_CAP] = {0};
+    if (ok) {
+        fails_clear(host, host->password_fails, caller_ip);
+        pthread_mutex_lock(&host->mu);
+        if (strcmp(verifier, host->password_verifier) == 0) {
+            (void)pwa_session_issue(&host->password_sessions, caller_ip, tr_host_now_ms(), token);
+        }
+        pthread_mutex_unlock(&host->mu);
+    } else if (retry_after == 0) {
+        fails_record(host, host->password_fails, caller_ip);
+    }
+    pthread_mutex_unlock(&host->password_kdf_mu);
+
+    if (retry_after > 0) {
+        auth_send_rate_limited(conn, retry_after, false);
+        return;
+    }
+    if (!token[0]) {
+        tailhttp_send_error(conn, 401, "Incorrect password.", NULL, true);
+        return;
+    }
+    char cookie[192];
+    snprintf(cookie, sizeof(cookie),
+             "Set-Cookie: " PWA_COOKIE_NAME "=%s; HttpOnly; Secure; SameSite=Strict; Path=/\r\n", token);
+    tailhttp_send_json(conn, 200, "{\"ok\":true}", 11, cookie);
+}
+
+/* Set, change or remove the password. Only from this computer. */
+static void handle_password_control(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp_req_t *req) {
+    tr_jv_t *body = tr_json_parse(req->body ? req->body : "", req->body_len);
+    bool clear = tr_jv_bool(tr_jv_get(body, "clear"), false);
+    const char *password = tr_jv_str(tr_jv_get(body, "password"), "");
+    char verifier[PWA_VERIFIER_CAP] = {0};
+    bool acceptable = clear || pwa_password_acceptable(password, strlen(password));
+    bool made = acceptable && (clear || pwa_make_verifier(password, strlen(password), verifier));
+    tr_json_free(body);
+    if (!acceptable) {
+        tailhttp_send_error(conn, 400, "Use at least 8 characters.", NULL, false);
+        return;
+    }
+    if (!made || !tr_settings_save_password_verifier(verifier)) {
+        tailhttp_send_error(conn, 500, "Could not save the password.", NULL, false);
+        return;
+    }
+
+    /* Everyone signed in with the old password has to sign in again. */
+    tr_session_t *to_close[TR_MAX_SESSIONS];
+    int close_count = 0;
+    bool need_wake = false;
+    pthread_mutex_lock(&host->mu);
+    memcpy(host->password_verifier, verifier, sizeof(host->password_verifier));
+    host->password_gen++;
+    pwa_session_clear(&host->password_sessions);
+    memset(host->password_fails, 0, sizeof(host->password_fails));
+    for (int i = 0; i < TR_MAX_SESSIONS; ++i) {
+        tr_session_t *s = host->sessions[i];
+        if (s && !s->direct) {
+            tr_host_detach_session_locked(host, s);
+            to_close[close_count++] = s;
+        }
+    }
+    if (close_count > 0) {
+        tr_host_refresh_idle_inhibit_locked(host);
+        need_wake = tr_host_update_idle_state_locked(host);
+    }
+    pthread_mutex_unlock(&host->mu);
+    if (close_count > 0) tr_host_sync_sleep_inhibit(host);
+    for (int i = 0; i < close_count; ++i) tr_host_teardown_session_resources(to_close[i]);
+    if (need_wake) tr_host_wake_reaper(host);
+
+    const char *reply = clear ? "{\"ok\":true,\"passwordSet\":false}" : "{\"ok\":true,\"passwordSet\":true}";
+    tailhttp_send_json(conn, 200, reply, strlen(reply), NULL);
 }
 
 static void host_handle_request(tr_host_t *host, tailhttp_conn_t *conn,
@@ -508,7 +657,41 @@ static void host_handle_request(tr_host_t *host, tailhttp_conn_t *conn,
         }
     }
 
+    /* Remote password for everyone who comes in over the tailnet */
+    bool password_ok = local;
+    uint64_t offer_auth_gen = direct_auth_gen;
+    if (!is_direct_req) {
+        uint64_t gen = 0;
+        char caller_ip[64] = {0};
+        tr_host_get_caller_ip(host, req, is_direct_req, caller_ip, sizeof(caller_ip));
+        if (local) {
+            pthread_mutex_lock(&host->mu);
+            gen = host->password_gen;
+            pthread_mutex_unlock(&host->mu);
+        } else {
+            password_ok = password_session_ok(host, req, caller_ip, &gen);
+        }
+        offer_auth_gen = gen;
+        if (strcmp(req->method, "POST") == 0 && strcmp(req->path, "/api/auth/password") == 0) {
+            handle_password_sign_in(host, conn, req, caller_ip);
+            return;
+        }
+        if (strncmp(req->path, "/api/", 5) == 0 && !password_ok && !reachable_without_password(req)) {
+            send_password_needed(host, conn);
+            return;
+        }
+    }
+
     /* API Routes */
+    if (strcmp(req->method, "POST") == 0 && strcmp(req->path, "/api/password") == 0) {
+        if (!local) {
+            tailhttp_send_error(conn, 403, "Local access required.", NULL, false);
+            return;
+        }
+        handle_password_control(host, conn, req);
+        return;
+    }
+
     if (strcmp(req->method, "GET") == 0 && strcmp(req->path, "/api/device") == 0) {
         tr_host_handle_device(host, conn, req, is_direct_req);
         return;
@@ -554,7 +737,7 @@ static void host_handle_request(tr_host_t *host, tailhttp_conn_t *conn,
     }
 
     if (strcmp(req->method, "POST") == 0 && strcmp(req->path, "/api/offer") == 0) {
-        tr_host_handle_offer(host, conn, req, is_direct_req, direct_auth_gen);
+        tr_host_handle_offer(host, conn, req, is_direct_req, offer_auth_gen);
         return;
     }
 
@@ -596,7 +779,8 @@ static void host_handle_request(tr_host_t *host, tailhttp_conn_t *conn,
     /* SPA entry points & static web/ assets */
     if (strcmp(req->path, "/") == 0 || strcmp(req->path, "/index.html") == 0 ||
         strncmp(req->path, "/display/", 9) == 0) {
-        bool allow_inline = !is_direct_req || direct_cookie_auth;
+        /* The start page carries the host status inline, so it needs the password too. */
+        bool allow_inline = is_direct_req ? direct_cookie_auth : password_ok;
         const char *extra = clear_stale_cookie
             ? "Cache-Control: no-store\r\n" TR_CLEAR_AUTH_COOKIE_HDR
             : NULL;

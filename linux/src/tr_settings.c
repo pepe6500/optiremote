@@ -1,5 +1,7 @@
 #include "tr_settings.h"
 
+#include "PasswordAuth.h"
+
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -285,10 +287,16 @@ static bool parse_share_tab_from_doc(const tr_jv_t *root) {
     return (tab && strcmp(tab, "direct") == 0);
 }
 
+static void parse_password_from_doc(const tr_jv_t *root, char out[PWA_VERIFIER_CAP]) {
+    const char *verifier = root ? tr_jv_str(tr_jv_get(root, "passwordVerifier"), "") : "";
+    snprintf(out, PWA_VERIFIER_CAP, "%s", pwa_verifier_valid(verifier) ? verifier : "");
+}
+
 static bool write_settings_state_locked(const char *path,
                                         const tr_direct_settings_t *dn,
                                         bool write_direct,
-                                        bool share_tab_direct) {
+                                        bool share_tab_direct,
+                                        const char *password_verifier) {
     tr_jb_t jb;
     tr_jb_init(&jb, 256);
     tr_jb_obj_begin(&jb);
@@ -300,6 +308,9 @@ static bool write_settings_state_locked(const char *path,
         tr_jb_obj_end(&jb);
     }
     tr_jb_kv_str(&jb, "shareTab", share_tab_direct ? "direct" : "tailscale");
+    if (password_verifier && password_verifier[0]) {
+        tr_jb_kv_str(&jb, "passwordVerifier", password_verifier);
+    }
     tr_jb_obj_end(&jb);
 
     size_t len = 0;
@@ -332,8 +343,35 @@ bool tr_settings_save_direct(const tr_direct_settings_t *cfg) {
     if (lock_fd < 0) return false;
     tr_jv_t *root = read_settings_doc();
     bool share_tab_direct = parse_share_tab_from_doc(root);
+    char verifier[PWA_VERIFIER_CAP];
+    parse_password_from_doc(root, verifier);
     tr_json_free(root);
-    bool ok = write_settings_state_locked(path, cfg, true, share_tab_direct);
+    bool ok = write_settings_state_locked(path, cfg, true, share_tab_direct, verifier);
+    tr_settings_lock_release(lock_fd);
+    return ok;
+}
+
+void tr_settings_load_password_verifier(char *out, size_t cap) {
+    if (!out || cap == 0) return;
+    char verifier[PWA_VERIFIER_CAP];
+    tr_jv_t *root = read_settings_doc();
+    parse_password_from_doc(root, verifier);
+    tr_json_free(root);
+    snprintf(out, cap, "%s", verifier);
+}
+
+bool tr_settings_save_password_verifier(const char *verifier) {
+    if (!verifier || (verifier[0] && !pwa_verifier_valid(verifier))) return false;
+    char path[PATH_MAX];
+    if (!tr_settings_path(path, sizeof(path))) return false;
+    int lock_fd = tr_settings_lock_acquire(path);
+    if (lock_fd < 0) return false;
+    tr_jv_t *root = read_settings_doc();
+    tr_direct_settings_t dn;
+    parse_direct_from_doc(root, &dn);
+    bool share_tab_direct = parse_share_tab_from_doc(root);
+    tr_json_free(root);
+    bool ok = write_settings_state_locked(path, &dn, dn.has_enabled, share_tab_direct, verifier);
     tr_settings_lock_release(lock_fd);
     return ok;
 }
@@ -463,8 +501,10 @@ bool tr_settings_save_share_tab_is_direct(bool is_direct) {
     tr_jv_t *root = read_settings_doc();
     tr_direct_settings_t dn;
     parse_direct_from_doc(root, &dn);
+    char verifier[PWA_VERIFIER_CAP];
+    parse_password_from_doc(root, verifier);
     tr_json_free(root);
-    bool ok = write_settings_state_locked(path, &dn, dn.has_enabled, is_direct);
+    bool ok = write_settings_state_locked(path, &dn, dn.has_enabled, is_direct, verifier);
     tr_settings_lock_release(lock_fd);
     return ok;
 }

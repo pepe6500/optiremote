@@ -121,6 +121,9 @@ int main() {
     std::atomic<bool> quitting{false};
     registerTailnetAuth(mainSrv, state);
     registerPeersRoute(mainSrv, state, progDisc, quitting);
+    registerPasswordRoutes(mainSrv, state, false);
+    mainSrv.Get("/api/status", [](const Req&, Res& res) { replyEmpty(res); });
+    mainSrv.Get("/api/device", [](const Req&, Res& res) { replyEmpty(res); });
     mainSrv.Post("/api/settings", [&](const Req& r, Res& res) {
         if (!state.local(r)) return replyError(res, "Local settings required", 403);
         auto doc = MutJsonDoc::object();
@@ -150,9 +153,69 @@ int main() {
             break;
         }
 
-        // 2. Tailscale-authenticated remote request -> 200
-        auto rTailnet = rawRequest(mainPort, "GET", "/api/peers", "win.ts.net:7443",
-                                   {{"X-Forwarded-For", "100.64.0.99"}});
+        // 2. Tailnet device: nothing before a password is set, then only with it
+        auto tailnet = [&](const std::string& method, const std::string& path, const std::string& cookie = {},
+                           const std::string& body = {}, const std::string& ip = "100.64.0.99") {
+            std::vector<std::pair<std::string, std::string>> headers = {
+                {"X-Forwarded-For", ip}, {"Origin", "https://win.ts.net:7443"}, {"Content-Type", "application/json"}};
+            if (!cookie.empty()) headers.push_back({"Cookie", cookie});
+            return rawRequest(mainPort, method, path, "win.ts.net:7443", headers, body);
+        };
+        auto localPost = [&](const std::string& path, const std::string& body) {
+            return rawRequest(mainPort, "POST", path, state.localHost,
+                              {{"X-TailRemote-Local", state.localKey}, {"Origin", "http://" + state.localHost},
+                               {"Content-Type", "application/json"}}, body);
+        };
+        auto cookieOf = [](const HttpReply& r) {
+            const std::string mark = "Set-Cookie: tr_pw=";
+            const size_t at = r.headers.find(mark);
+            if (at == std::string::npos) return std::string{};
+            const size_t from = at + 12;
+            return r.headers.substr(from, r.headers.find(';', from) - from);
+        };
+        const std::string right = R"({"password":"correct horse"})";
+        const std::string wrong = R"({"password":"correct horsf"})";
+        auto expect = [&](const char* what, bool ok) {
+            if (!ok) { std::fprintf(stderr, "FAIL: %s\n", what); rc = 1; }
+        };
+
+        auto rNotSet = tailnet("GET", "/api/peers");
+        expect("closed before a password is set",
+               rNotSet.status == 401 && rNotSet.body.find("password-not-set") != std::string::npos);
+        expect("no sign-in before a password is set", tailnet("POST", "/api/auth/password", {}, right).status == 401);
+        expect("remote cannot set the password", tailnet("POST", "/api/password", {}, right).status == 401);
+        expect("short password refused", localPost("/api/password", R"({"password":"short"})").status == 400);
+        expect("local can set the password", localPost("/api/password", right).status == 200);
+        expect("only a verifier is kept",
+               state.passwordVerifier.starts_with("pbkdf2-sha256$") &&
+                   state.passwordVerifier.find("correct") == std::string::npos);
+        for (const char* path : {"/api/status", "/api/peers", "/api/clipboard", "/api/displays", "/%61pi/status"}) {
+            auto r = tailnet("GET", path);
+            expect(path, r.status == 401 && r.body.find("password-required") != std::string::npos);
+        }
+        expect("offer needs the password", tailnet("POST", "/api/offer", {}, "{}").status == 401);
+        expect("upload needs the password", tailnet("POST", "/api/files/upload", {}, "x").status == 401);
+        expect("discovery stays open", tailnet("GET", "/api/device").status == 200);
+
+        auto rWrong = tailnet("POST", "/api/auth/password", {}, wrong);
+        expect("wrong password", rWrong.status == 401 && cookieOf(rWrong).empty());
+        auto rRight = tailnet("POST", "/api/auth/password", {}, right);
+        const std::string cookie = cookieOf(rRight);
+        expect("right password", rRight.status == 200 && !cookie.empty());
+        expect("cookie flags",
+               rRight.headers.find("; HttpOnly; Secure; SameSite=Strict; Path=/") != std::string::npos);
+        expect("signed in", tailnet("GET", "/api/status", cookie).status == 200);
+        state.net.peers.front().ips.push_back("100.64.0.98");
+        state.net.peers.front().ips.push_back("100.64.0.66");
+        expect("cookie is bound to the device",
+               tailnet("GET", "/api/status", cookie, {}, "100.64.0.98").status == 401);
+        expect("signed in is not local", tailnet("POST", "/api/password", cookie, R"({"clear":true})").status == 403);
+        for (int i = 0; i < 5; ++i) tailnet("POST", "/api/auth/password", {}, wrong, "100.64.0.66");
+        expect("locked out after five", tailnet("POST", "/api/auth/password", {}, right, "100.64.0.66").status == 429);
+        expect("others are not", tailnet("POST", "/api/auth/password", {}, right, "100.64.0.98").status == 200);
+        if (rc != 0) break;
+
+        auto rTailnet = tailnet("GET", "/api/peers", cookie);
         auto tailnetJson = JsonDoc::parse(rTailnet.body);
         if (rTailnet.status != 200 || !tailnetJson || !tailnetJson.root().isArray() || rTailnet.body != rLocal.body) {
             std::fprintf(stderr, "FAIL: tailnet /api/peers status=%d body=%s\n", rTailnet.status, rTailnet.body.c_str());
@@ -203,6 +266,7 @@ int main() {
         // 6. Local-only admin route remains 403 for Tailscale remote viewer
         auto rRemoteSettings = rawRequest(mainPort, "POST", "/api/settings", "win.ts.net:7443",
                                           {{"X-Forwarded-For", "100.64.0.99"},
+                                           {"Cookie", cookie},
                                            {"Origin", "https://win.ts.net:7443"},
                                            {"Content-Type", "application/json"}},
                                           "{}");
@@ -211,6 +275,13 @@ int main() {
             rc = 1;
             break;
         }
+
+        // 7. A new password signs everyone out
+        expect("change the password", localPost("/api/password", R"({"password":"battery staple"})").status == 200);
+        expect("old sign-in ended", tailnet("GET", "/api/status", cookie).status == 401);
+        expect("remove the password", localPost("/api/password", R"({"clear":true})").status == 200);
+        expect("closed again",
+               tailnet("GET", "/api/status").body.find("password-not-set") != std::string::npos);
     } while (false);
 
     quitting.store(true);

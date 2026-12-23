@@ -269,6 +269,13 @@ static char *build_status_json(tr_host_t *host, const tailhttp_req_t *req, bool 
         }
     }
 
+    if (tr_host_is_local_request(host, req, is_direct_req)) {
+        pthread_mutex_lock(&host->mu);
+        bool password_set = host->password_verifier[0] != '\0';
+        pthread_mutex_unlock(&host->mu);
+        tr_jb_kv_bool(&jb, "passwordSet", password_set);
+    }
+
     tr_jb_obj_end(&jb);
     return tr_jb_take(&jb, out_len);
 }

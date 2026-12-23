@@ -1,5 +1,6 @@
 #include <winsock2.h>
 #include "HostInternal.h"
+#include "SettingsStore.h"
 #include "WinFs.h"
 #include <iphlpapi.h>
 #include <tlhelp32.h>
@@ -29,7 +30,7 @@ std::string peerIP(const Req& req) {
 std::string directPeerIP(const Req& req) {
     return req.remote_addr.empty() ? "unknown" : req.remote_addr;
 }
-static bool extractDirectCookie(const Req& req, std::string& out) {
+static bool extractCookie(const Req& req, std::string_view name, std::string& out) {
     if (!req.has_header("Cookie")) return false;
     std::string header = req.get_header_value("Cookie");
     size_t pos = 0;
@@ -37,7 +38,7 @@ static bool extractDirectCookie(const Req& req, std::string& out) {
         size_t semi = header.find(';', pos);
         std::string part = trim(header.substr(pos, semi == std::string::npos ? std::string::npos : semi - pos));
         auto eq = part.find('=');
-        if (eq != std::string::npos && part.substr(0, eq) == "tr_direct") {
+        if (eq != std::string::npos && part.substr(0, eq) == name) {
             out = part.substr(eq + 1);
             return true;
         }
@@ -45,6 +46,9 @@ static bool extractDirectCookie(const Req& req, std::string& out) {
         pos = semi + 1;
     }
     return false;
+}
+static bool extractDirectCookie(const Req& req, std::string& out) {
+    return extractCookie(req, "tr_direct", out);
 }
 bool isDirectCookieValid(const Req& req, const std::string& token) {
     if (token.empty()) return false;
@@ -225,6 +229,29 @@ bool checkBodyLimit(const Req& r, Res& res) {
     return true;
 }
 
+// Calls other hosts on the tailnet make without a person at the keyboard: finding
+// this PC, asking who controls whom, and relaying a Wake-on-LAN packet. None of
+// them shows the screen, sends input or touches files.
+bool reachableWithoutPassword(const Req& r) {
+    if (r.path == "/api/device") return r.method == "GET" || r.method == "HEAD";
+    if (r.path == "/api/control-state") return true;
+    return r.method == "POST" && (r.path == "/api/wake" || r.path == "/api/auth/password");
+}
+
+void replyPasswordNeeded(HostState& state, Res& res) {
+    bool isSet = false;
+    {
+        std::lock_guard lock(state.mutex);
+        isSet = !state.passwordVerifier.empty();
+    }
+    auto doc = MutJsonDoc::object();
+    doc.root()
+        .set("error", isSet ? "Password required." : "No remote password has been set on this PC yet.")
+        .set("code", isSet ? "password-required" : "password-not-set")
+        .set("authRequired", true);
+    reply(res, doc, 401);
+}
+
 enum class DirectAuthResult { Wrong, Ok, RateLimited };
 
 DirectAuthResult attemptDirectTokenAuth(std::mutex& mutex, const DirectConfig& directCfg,
@@ -277,8 +304,131 @@ void registerTailnetAuth(http::Server& server, HostState& state) {
         if (!checkBodyLimit(r, res)) {
             return http::Server::HandlerResponse::Handled;
         }
+        if (r.path.starts_with("/api/") && !reachableWithoutPassword(r) && !passwordSatisfied(state, r)) {
+            replyPasswordNeeded(state, res);
+            return http::Server::HandlerResponse::Handled;
+        }
         return http::Server::HandlerResponse::Unhandled;
     });
+}
+
+bool passwordSatisfied(HostState& state, const Req& r) {
+    std::lock_guard lock(state.mutex);
+    return passwordSatisfiedLocked(state, r);
+}
+
+bool passwordSatisfiedLocked(HostState& state, const Req& r) {
+    if (state.local(r)) return true;
+    std::string token;
+    if (!extractCookie(r, PWA_COOKIE_NAME, token)) return false;
+    const std::string ip = peerIP(r);
+    return !state.passwordVerifier.empty() &&
+           pwa_session_check(&state.passwordSessions, ip.c_str(), token.c_str(), GetTickCount64());
+}
+
+void registerPasswordRoutes(http::Server& server, HostState& state, bool persist) {
+    // Sign in from another tailnet device.
+    server.Post("/api/auth/password", [&state](const Req& r, Res& res) {
+        const std::string peer = peerIP(r);
+        auto bodyDoc = parseBody(r.body);
+        std::string password;
+        if (bodyDoc && bodyDoc.root()["password"].isString()) password = bodyDoc.root().str("password");
+        if (peer.empty() || password.empty() || password.size() > PWA_MAX_BYTES) {
+            return replyAuthError(res, "Enter the password to connect.", 400);
+        }
+
+        // One derivation at a time, with the limit checked inside: a burst of parallel
+        // guesses gets no more tries than a queue of them would.
+        std::lock_guard kdf(state.passwordKdfMutex);
+        std::string verifier;
+        int retryAfter = 0;
+        {
+            std::lock_guard lock(state.mutex);
+            verifier = state.passwordVerifier;
+            retryAfter = rateLimitRetryAfterLocked(state.passwordFailures, peer, Clock::now());
+        }
+        if (retryAfter > 0) {
+            pwa_wipe(password.data(), password.size());
+            return replyAuthError(res, "Too many failed attempts. Try again in a minute.", 429, retryAfter);
+        }
+        const bool ok = !verifier.empty() && pwa_verify(verifier.c_str(), password.data(), password.size());
+        pwa_wipe(password.data(), password.size());
+
+        char token[PWA_TOKEN_CAP]{};
+        {
+            std::lock_guard lock(state.mutex);
+            if (!ok) {
+                recordAuthFailureLocked(state.passwordFailures, peer, Clock::now());
+            } else if (state.passwordVerifier == verifier) {
+                clearAuthFailuresLocked(state.passwordFailures, peer);
+                pwa_session_issue(&state.passwordSessions, peer.c_str(), GetTickCount64(), token);
+            }
+        }
+        if (!ok || !token[0]) return replyAuthError(res, "Incorrect password.", 401);
+        res.set_header("Set-Cookie", std::string(PWA_COOKIE_NAME) + "=" + token +
+                                         "; HttpOnly; Secure; SameSite=Strict; Path=/");
+        auto doc = MutJsonDoc::object();
+        doc.root().set("ok", true);
+        reply(res, doc);
+    });
+
+    // Set, change or remove the password. Only from this PC.
+    server.Post("/api/password", [&state, persist](const Req& r, Res& res) {
+        if (!state.local(r)) return replyError(res, "Local access required.", 403);
+        auto bodyDoc = parseBody(r.body);
+        if (!bodyDoc || !bodyDoc.root().isObject()) return replyError(res, "Expected a JSON object", 400);
+        const bool clear = bodyDoc.root().boolean("clear", false);
+        std::string next;
+        if (!clear) {
+            std::string password;
+            if (bodyDoc.root()["password"].isString()) password = bodyDoc.root().str("password");
+            if (!pwa_password_acceptable(password.data(), password.size())) {
+                return replyError(res, "Use at least 8 characters.", 400);
+            }
+            char verifier[PWA_VERIFIER_CAP];
+            const bool made = pwa_make_verifier(password.data(), password.size(), verifier);
+            pwa_wipe(password.data(), password.size());
+            if (!made) return replyError(res, "Could not protect the password.", 500);
+            next = verifier;
+        }
+        std::string saveErr;
+        if (persist && !savePasswordVerifier(next, &saveErr)) {
+            return replyError(res, saveErr.empty() ? "Could not save the password." : saveErr, 500);
+        }
+        // Everyone signed in with the old password has to sign in again.
+        std::vector<std::shared_ptr<Session>> closed;
+        {
+            std::lock_guard lock(state.mutex);
+            state.passwordVerifier = next;
+            pwa_session_clear(&state.passwordSessions);
+            state.passwordFailures.clear();
+            for (auto it = state.sessions.begin(); it != state.sessions.end();) {
+                if (it->second.direct) {
+                    ++it;
+                    continue;
+                }
+                closed.push_back(std::move(it->second.session));
+                it = state.sessions.erase(it);
+            }
+        }
+        closed.clear();
+        auto doc = MutJsonDoc::object();
+        doc.root().set("ok", true).set("passwordSet", !next.empty());
+        reply(res, doc);
+    });
+}
+
+std::string loadPasswordVerifier() {
+    auto doc = settings::read();
+    const std::string verifier = doc.root().str("passwordVerifier");
+    return pwa_verifier_valid(verifier.c_str()) ? verifier : std::string{};
+}
+
+bool savePasswordVerifier(const std::string& verifier, std::string* err) {
+    return settings::update([&](MutJsonVal root) {
+        if (verifier.empty()) root.erase("passwordVerifier");
+        else root.set("passwordVerifier", verifier);
+    }, err);
 }
 
 void registerDirectAuth(http::Server& srv, HostState& state) {
@@ -462,10 +612,12 @@ void registerDirectAuth(http::Server& srv, HostState& state) {
 void expireAuthFailures(HostState& state) {
     const auto now = Clock::now();
     std::lock_guard lock(state.mutex);
-    for (auto it = state.authFailures.byPeer.begin(); it != state.authFailures.byPeer.end();) {
-        std::erase_if(it->second, [&](const auto& t) { return now - t >= std::chrono::seconds(60); });
-        if (it->second.empty()) it = state.authFailures.byPeer.erase(it);
-        else ++it;
+    for (auto* failures : {&state.authFailures, &state.passwordFailures}) {
+        for (auto it = failures->byPeer.begin(); it != failures->byPeer.end();) {
+            std::erase_if(it->second, [&](const auto& t) { return now - t >= std::chrono::seconds(60); });
+            if (it->second.empty()) it = failures->byPeer.erase(it);
+            else ++it;
+        }
     }
 }
 } // namespace tv::host_detail

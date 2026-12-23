@@ -8,6 +8,7 @@
 #include "tr_tailscale.h"
 #include "util/tr_diag.h"
 #include "util/tr_hypr.h"
+#include "PasswordAuth.h"
 
 #include <arpa/inet.h>
 #include <dlfcn.h>
@@ -21,6 +22,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
+#include <termios.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -68,6 +70,7 @@ static void print_help(void) {
         "  tailremote panel [options]  Open the native Wayland / Omarchy Hub UI\n"
         "  tailremote up [options]     Start the TailRemote host server\n"
         "  tailremote status           Show Tailscale, display, encoder, and Omarchy status\n"
+        "  tailremote password         Set, change or --clear the remote password\n"
         "  tailremote --version, -v    Print version\n"
         "  tailremote --help, -h       Show this help\n\n"
         "Options for 'panel':\n"
@@ -194,6 +197,134 @@ static tr_jv_t *query_local_status(uint16_t port, status_query_err_t *err_out) {
     }
     tr_json_free(root);
     return NULL;
+}
+
+/* POST to the running host. Returns the HTTP status, 0 if no host is running, -1 on other errors. */
+static int post_local(uint16_t port, const char *path, const char *json, char *error, size_t error_cap) {
+    if (error_cap > 0) error[0] = '\0';
+    char key[TR_LOCAL_KEY_HEX_LEN + 1] = {0};
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+    struct timeval tv = { .tv_sec = 15, .tv_usec = 0 };
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(port);
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+        int e = errno;
+        close(fd);
+        return e == ECONNREFUSED ? 0 : -1;
+    }
+    (void)tr_settings_read_local_key(key, sizeof(key));
+    char req[2048];
+    int len = snprintf(req, sizeof(req),
+                       "POST %s HTTP/1.1\r\nHost: 127.0.0.1:%u\r\nOrigin: http://127.0.0.1:%u\r\n"
+                       "%s: %s\r\nContent-Type: application/json\r\nContent-Length: %zu\r\n"
+                       "Connection: close\r\n\r\n%s",
+                       path, (unsigned)port, (unsigned)port, TR_LOCAL_KEY_HEADER, key, strlen(json), json);
+    bool sent = len > 0 && (size_t)len < sizeof(req) && send(fd, req, (size_t)len, 0) == len;
+    pwa_wipe(req, sizeof(req));
+    char reply[4096];
+    size_t total = 0;
+    while (sent && total + 1 < sizeof(reply)) {
+        ssize_t n = recv(fd, reply + total, sizeof(reply) - 1 - total, 0);
+        if (n <= 0) break;
+        total += (size_t)n;
+    }
+    close(fd);
+    reply[total] = '\0';
+    const char *sp = strncmp(reply, "HTTP/1.", 7) == 0 ? strchr(reply, ' ') : NULL;
+    if (!sp) return -1;
+    const char *body = strstr(reply, "\r\n\r\n");
+    tr_jv_t *root = body ? tr_json_parse(body + 4, strlen(body + 4)) : NULL;
+    snprintf(error, error_cap, "%s", tr_jv_str(tr_jv_get(root, "error"), ""));
+    tr_json_free(root);
+    return atoi(sp + 1);
+}
+
+/* Reads one line. A terminal does not show it; a pipe works too, for scripts. */
+static bool read_secret(const char *prompt, char *out, size_t cap) {
+    bool tty = isatty(STDIN_FILENO);
+    struct termios saved;
+    if (tty) {
+        fputs(prompt, stderr);
+        fflush(stderr);
+        if (tcgetattr(STDIN_FILENO, &saved) != 0) return false;
+        struct termios quiet = saved;
+        quiet.c_lflag &= ~(tcflag_t)ECHO;
+        if (tcsetattr(STDIN_FILENO, TCSAFLUSH, &quiet) != 0) return false;
+    }
+    bool ok = fgets(out, (int)cap, stdin) != NULL;
+    if (tty) {
+        tcsetattr(STDIN_FILENO, TCSAFLUSH, &saved);
+        fputc('\n', stderr);
+    }
+    if (ok) out[strcspn(out, "\r\n")] = '\0';
+    return ok;
+}
+
+static int cmd_password(int argc, char **argv) {
+    uint16_t port = 7442;
+    bool clear = false;
+    for (int i = 0; i < argc; ++i) {
+        if (strcmp(argv[i], "--clear") == 0) {
+            clear = true;
+        } else if (strcmp(argv[i], "--port") == 0 && i + 1 < argc) {
+            port = (uint16_t)atoi(argv[++i]);
+        } else {
+            fprintf(stderr, "Usage: tailremote password [--clear] [--port N]\n");
+            return 1;
+        }
+    }
+    char password[PWA_MAX_BYTES + 3] = {0};
+    if (!clear) {
+        if (!read_secret("New remote password (at least 8 characters): ", password, sizeof(password))) return 1;
+        if (!pwa_password_acceptable(password, strlen(password))) {
+            fprintf(stderr, "Error: Use at least 8 characters.\n");
+            return 1;
+        }
+        if (isatty(STDIN_FILENO)) {
+            char again[sizeof(password)] = {0};
+            bool same = read_secret("Same password again: ", again, sizeof(again)) && strcmp(again, password) == 0;
+            pwa_wipe(again, sizeof(again));
+            if (!same) {
+                fprintf(stderr, "Error: The two passwords are different. Nothing was changed.\n");
+                return 1;
+            }
+        }
+    }
+
+    tr_jb_t jb;
+    tr_jb_init(&jb, 512);
+    tr_jb_obj_begin(&jb);
+    if (clear) tr_jb_kv_bool(&jb, "clear", true);
+    else tr_jb_kv_str(&jb, "password", password);
+    tr_jb_obj_end(&jb);
+    size_t json_len = 0;
+    char *json = tr_jb_take(&jb, &json_len);
+    char error[256] = {0};
+    int status = json ? post_local(port, "/api/password", json, error, sizeof(error)) : -1;
+    if (json) pwa_wipe(json, json_len);
+    free(json);
+
+    bool ok = status == 200;
+    if (status == 0) {
+        /* No host running: it reads the new verifier the next time it starts. */
+        char verifier[PWA_VERIFIER_CAP] = {0};
+        ok = (clear || pwa_make_verifier(password, strlen(password), verifier)) &&
+             tr_settings_save_password_verifier(verifier);
+    }
+    pwa_wipe(password, sizeof(password));
+    if (!ok) {
+        fprintf(stderr, "Error: %s\n", error[0] ? error : "Could not change the password.");
+        return 1;
+    }
+    puts(clear ? "Password:   removed. Tailnet devices cannot connect until you set a new one."
+               : "Password:   set. Devices that were signed in have to enter it again.");
+    return 0;
 }
 
 static bool has_executable_in_path(const char *name) {
@@ -350,6 +481,10 @@ static int cmd_status(int argc, char **argv) {
 
     const char *url = tr_jv_str(tr_jv_get(root, "url"), "");
     printf("URL:        %s\n", url[0] ? url : "(unavailable)");
+
+    printf("Password:   %s\n", tr_jv_bool(tr_jv_get(root, "passwordSet"), false)
+                                  ? "set"
+                                  : "not set (tailnet devices cannot connect; run `tailremote password`)");
 
     const tr_jv_t *direct = tr_jv_get(root, "direct");
     bool direct_enabled = tr_jv_bool(tr_jv_get(direct, "enabled"), false);
@@ -669,6 +804,9 @@ int main(int argc, char **argv) {
     }
     if (strcmp(argv[1], "status") == 0) {
         return cmd_status(argc - 2, argv + 2);
+    }
+    if (strcmp(argv[1], "password") == 0) {
+        return cmd_password(argc - 2, argv + 2);
     }
     if (strcmp(argv[1], "panel") == 0) {
         return cmd_panel(argc - 2, argv + 2);

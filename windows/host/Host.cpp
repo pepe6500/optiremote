@@ -159,6 +159,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
         if (!state.directCfg.token.empty()) saveDirectConfig(state.directCfg);
     }
     state.restorePending = state.physicalModes;
+    if (!test) state.passwordVerifier = loadPasswordVerifier();
 
     http::Server server;
     if (!server.wsaOk()) {
@@ -464,6 +465,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
     };
 
     registerCommonRoutes(server, false, state);
+    registerPasswordRoutes(server, state, !test);
     registerPeersRoute(server, state, progDisc, quitting, [&] {
         if (!test) updaterMgr.checkIfStale(resolvedLanguage(), skippedUpdateVersion());
     });

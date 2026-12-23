@@ -189,6 +189,10 @@ void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp
          host->direct_auth_gen != offer_direct_gen)) {
         direct_revoked = true;
     }
+    /* The remote password changed while this offer was on its way. */
+    if (!is_direct_req && host->password_gen != offer_direct_gen) {
+        direct_revoked = true;
+    }
     if (!is_stopping && !direct_revoked) {
         int sess_slot = -1;
         int pend_slot = -1;
@@ -221,7 +225,8 @@ void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp
     if (is_stopping || direct_revoked || !has_slot) {
         tr_json_free(body);
         if (direct_revoked) {
-            tailhttp_send_error(conn, 401, "Direct Network token revoked", NULL, false);
+            if (is_direct_req) tailhttp_send_error(conn, 401, "Direct Network token revoked", NULL, false);
+            else tailhttp_send_error(conn, 401, "Password required.", "password-required", true);
         } else {
             tailhttp_send_error(conn, is_stopping ? 503 : 429,
                                 is_stopping ? "Host shutting down" : "Host session limit reached",
@@ -427,6 +432,10 @@ void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp
          host->direct_auth_gen != offer_direct_gen)) {
         direct_revoked = true;
     }
+    /* The remote password changed while this offer was on its way. */
+    if (!is_direct_req && host->password_gen != offer_direct_gen) {
+        direct_revoked = true;
+    }
     if (!stopping_now && !direct_revoked && !offer_invalidated && !offer_replaced) {
         if (s->client_id[0]) {
             for (int i = 0; i < TR_MAX_SESSIONS; ++i) {
@@ -468,7 +477,8 @@ void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp
     if (!published) {
         tr_host_teardown_session_resources(s);
         if (direct_revoked) {
-            tailhttp_send_error(conn, 401, "Direct Network token revoked", NULL, false);
+            if (is_direct_req) tailhttp_send_error(conn, 401, "Direct Network token revoked", NULL, false);
+            else tailhttp_send_error(conn, 401, "Password required.", "password-required", true);
         } else if (offer_invalidated) {
             tailhttp_send_error(conn, 409, "The other desktop is controlling this one.",
                                 "reverse-control", false);

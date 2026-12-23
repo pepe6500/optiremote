@@ -83,6 +83,10 @@ int emitStatus(const JsonDoc& statusDoc, bool includePeers) {
     if (!displays.isArray() || displays.size() == 0) {
         actions.push_back("No active display detected. Connect or enable a display to share this PC.");
     }
+    const bool passwordSet = status.boolean("passwordSet", false);
+    if (!passwordSet) {
+        actions.push_back("No remote password yet, so tailnet devices cannot connect. Run `tailremote password`.");
+    }
     const bool ready = actions.empty();
     std::vector<std::string> hints;
     {

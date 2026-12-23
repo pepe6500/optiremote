@@ -387,6 +387,8 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
         }
         if (hostLocal) {
             payload.set("skippedUpdateVersion", skippedVer);
+            std::lock_guard lock(mutex);
+            payload.set("passwordSet", !state.passwordVerifier.empty());
         }
         return doc;
     };
@@ -709,7 +711,8 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
         res.set_header("Cache-Control", "public, max-age=86400");
     });
     auto serveIndexHtml = [&, web, isDirect, buildStatusDoc](const Req& r, Res& res) {
-        bool allowInline = !isDirect;
+        // The start page carries the host status inline, so it needs the password too.
+        bool allowInline = !isDirect && passwordSatisfied(state, r);
         if (isDirect) {
             std::string tok;
             { std::lock_guard lock(mutex); tok = directCfg.token; }

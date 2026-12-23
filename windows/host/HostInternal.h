@@ -6,6 +6,7 @@
 #include "updater/Updater.h"
 #include "TailHTTP.h"
 #include "SmallContainers.h"
+#include "PasswordAuth.h"
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -44,6 +45,11 @@ struct HostState {
     uint64_t lastSessionErrorAtMs = 0;
     std::string lastVddInstallError;
     AuthFailures authFailures;
+    // Remote password (Tailscale mode). Guarded by `mutex`, except the KDF itself.
+    std::string passwordVerifier;
+    pwa_sessions_t passwordSessions{};
+    AuthFailures passwordFailures;
+    std::mutex passwordKdfMutex;
     Rtc rtc;
     Transfer transfer;
     updater::RemoteManager updaterMgr;
@@ -101,6 +107,12 @@ std::string peerIP(const Req& req);
 std::string directPeerIP(const Req& req);
 bool isDirectCookieValid(const Req& req, const std::string& token);
 void registerTailnetAuth(http::Server& server, HostState& state);
+// True for this PC itself, or for a tailnet device that has entered the remote password.
+bool passwordSatisfied(HostState& state, const Req& r);
+bool passwordSatisfiedLocked(HostState& state, const Req& r);
+void registerPasswordRoutes(http::Server& server, HostState& state, bool persist);
+std::string loadPasswordVerifier();
+bool savePasswordVerifier(const std::string& verifier, std::string* err = nullptr);
 void registerDirectAuth(http::Server& srv, HostState& state);
 void expireAuthFailures(HostState& state);
 void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state);

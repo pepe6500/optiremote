@@ -3,6 +3,7 @@
 #include "DirectNetwork.h"
 #include "HttpClient.h"
 #include "I18n.h"
+#include "PasswordAuth.h"
 #include "SettingsStore.h"
 #include "Tailnet.h"
 #include "WakeOnLAN.h"
@@ -13,6 +14,9 @@
 #include <cstdio>
 
 namespace tv {
+namespace host_detail {
+bool savePasswordVerifier(const std::string& verifier, std::string* err);
+}
 namespace {
 using cli::fail;
 using cli::fetchStatus;
@@ -87,7 +91,7 @@ void printHelp() {
         "  tailremote stop                    Stop the running TailRemote host\n"
         "  tailremote status                  Show host status, URL, displays, and online peers\n"
         "  tailremote url                     Print this device's HTTPS remote desktop URL\n"
-        "  tailremote update                  Check for updates and install if available\n"
+        "  tailremote password [--clear]      Set, change or remove the remote password\n"
         "  tailremote direct on [--port N]    Enable Direct Network (LAN / VPN) listener\n"
         "  tailremote direct off              Disable Direct Network listener\n"
         "  tailremote direct rotate-token     Generate a new Direct Network passcode\n"
@@ -113,6 +117,96 @@ int runUrl() {
         return fail(reason.empty() ? "Tailscale HTTPS URL is not ready yet." : reason);
     }
     std::fprintf(stdout, "%s\n", url.c_str());
+    std::fflush(stdout);
+    return 0;
+}
+
+// Reads a line without showing it. A piped line works too, for scripts.
+std::optional<std::string> readSecret(const wchar_t* prompt, bool& fromConsole) {
+    HANDLE in = GetStdHandle(STD_INPUT_HANDLE);
+    const DWORD type = (in && in != INVALID_HANDLE_VALUE) ? GetFileType(in) : FILE_TYPE_UNKNOWN;
+    fromConsole = type != FILE_TYPE_PIPE && type != FILE_TYPE_DISK;
+    std::string line;
+    if (!fromConsole) {
+        char c = 0;
+        DWORD got = 0;
+        while (line.size() <= PWA_MAX_BYTES && ReadFile(in, &c, 1, &got, nullptr) && got == 1 && c != '\n') {
+            if (c != '\r') line.push_back(c);
+        }
+        pwa_wipe(&c, sizeof(c));
+        return line;
+    }
+    HANDLE con = CreateFileW(L"CONIN$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                             OPEN_EXISTING, 0, nullptr);
+    HANDLE scr = CreateFileW(L"CONOUT$", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0,
+                             nullptr);
+    std::optional<std::string> out;
+    if (con != INVALID_HANDLE_VALUE && scr != INVALID_HANDLE_VALUE) {
+        DWORD written = 0;
+        WriteConsoleW(scr, prompt, DWORD(wcslen(prompt)), &written, nullptr);
+        DWORD mode = 0;
+        GetConsoleMode(con, &mode);
+        SetConsoleMode(con, ENABLE_PROCESSED_INPUT | ENABLE_LINE_INPUT);
+        wchar_t buf[PWA_MAX_BYTES + 2]{};
+        DWORD chars = 0;
+        const BOOL ok = ReadConsoleW(con, buf, PWA_MAX_BYTES + 1, &chars, nullptr);
+        SetConsoleMode(con, mode);
+        WriteConsoleW(scr, L"\r\n", 2, &written, nullptr);
+        if (ok) {
+            while (chars > 0 && (buf[chars - 1] == L'\r' || buf[chars - 1] == L'\n')) --chars;
+            out = utf8(std::wstring(buf, chars));
+        }
+        pwa_wipe(buf, sizeof(buf));
+    }
+    if (con != INVALID_HANDLE_VALUE) CloseHandle(con);
+    if (scr != INVALID_HANDLE_VALUE) CloseHandle(scr);
+    return out;
+}
+
+int runPassword(const std::vector<std::string>& args) {
+    bool clear = false;
+    for (size_t i = 2; i < args.size(); ++i) {
+        if (args[i] == "--clear") clear = true;
+        else return fail("Usage: tailremote password [--clear]");
+    }
+    std::string password;
+    if (!clear) {
+        bool fromConsole = false;
+        auto first = readSecret(L"New remote password (at least 8 characters): ", fromConsole);
+        if (!first) return fail("Could not read the password. Run this in a terminal window.");
+        if (!pwa_password_acceptable(first->data(), first->size())) return fail("Use at least 8 characters.");
+        if (fromConsole) {
+            auto second = readSecret(L"Same password again: ", fromConsole);
+            const bool same = second && *second == *first;
+            if (second) pwa_wipe(second->data(), second->size());
+            if (!same) return fail("The two passwords are different. Nothing was changed.");
+        }
+        password = std::move(*first);
+    }
+
+    auto payload = MutJsonDoc::object();
+    if (clear) payload.root().set("clear", true);
+    else payload.root().set("password", password);
+    auto res = localApi(L"POST", L"/api/password", payload.dump(), 15000);
+    if (res.status == 0 && isHostNotRunningError(res.winHttpError)) {
+        // The host reads the new verifier the next time it starts.
+        char verifier[PWA_VERIFIER_CAP]{};
+        std::string err;
+        const bool ok = (clear || pwa_make_verifier(password.data(), password.size(), verifier)) &&
+                        host_detail::savePasswordVerifier(verifier, &err);
+        pwa_wipe(password.data(), password.size());
+        if (!ok) return fail(err.empty() ? "Could not save the password." : err);
+    } else {
+        pwa_wipe(password.data(), password.size());
+        if (res.status != 200) {
+            auto parsed = JsonDoc::parse(res.body);
+            const std::string err = parsed.isObject() ? parsed.root().str("error") : "";
+            return fail(err.empty() ? "Could not change the password." : err);
+        }
+    }
+    std::fputs(clear ? "Password: removed. Tailnet devices cannot connect until you set a new one.\n"
+                     : "Password: set. Devices that were signed in have to enter it again.\n",
+               stdout);
     std::fflush(stdout);
     return 0;
 }
@@ -434,7 +528,7 @@ bool isCliCommand(const std::vector<std::string>& args) {
     if (args.size() < 2) return false;
     const auto& cmd = args[1];
     return cmd == "start" || cmd == "stop" || cmd == "url" || cmd == "status" ||
-           cmd == "update" || cmd == "direct" || cmd == "display" || cmd == "wake" ||
+           cmd == "update" || cmd == "password" || cmd == "direct" || cmd == "display" || cmd == "wake" ||
            cmd == "help" || cmd == "--help" || cmd == "-h";
 }
 
@@ -455,6 +549,7 @@ int runCli(const std::vector<std::string>& args, bool attachConsole) {
     if (cmd == "url") return runUrl();
     if (cmd == "status") return cli::runStatus();
     if (cmd == "update") return runUpdate();
+    if (cmd == "password") return runPassword(args);
     if (cmd == "direct") return runDirect(args);
     if (cmd == "display") return runDisplay(args);
     if (cmd == "wake") return runWake(args);

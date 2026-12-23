@@ -15,6 +15,7 @@
 #include <unistd.h>
 
 static bool g_trusted_proxy = true;
+static bool g_index_inlined_status = false;
 
 bool tr_tailscale_is_trusted_loopback_proxy(const char *peer_ip, uint16_t peer_port,
                                             uint16_t server_port) {
@@ -50,7 +51,8 @@ void tr_host_handle_update_install(tr_host_t *h, tailhttp_conn_t *c) {
 }
 void tr_host_handle_index_html(tr_host_t *h, tailhttp_conn_t *c, const tailhttp_req_t *r,
                                bool d, bool i, const char *e) {
-    (void)h; (void)r; (void)d; (void)i; (void)e;
+    (void)h; (void)r; (void)d; (void)e;
+    g_index_inlined_status = i;
     tailhttp_send_bytes(c, 200, "text/html", "", 0, NULL);
 }
 void tr_host_handle_device(tr_host_t *h, tailhttp_conn_t *c, const tailhttp_req_t *r, bool d) {
@@ -92,6 +94,7 @@ void tr_host_handle_upload(tr_host_t *h, tailhttp_conn_t *c, const tailhttp_req_
 
 typedef struct {
     int status;
+    char cookie[128];
     char body[4096];
 } http_reply_t;
 
@@ -129,6 +132,12 @@ static http_reply_t send_http(uint16_t port, const char *raw_req) {
 
     char *sp = strchr(buf, ' ');
     if (sp) rep.status = atoi(sp + 1);
+    char *cookie = strstr(buf, "Set-Cookie: " PWA_COOKIE_NAME "=");
+    if (cookie) {
+        cookie += strlen("Set-Cookie: ");
+        snprintf(rep.cookie, sizeof(rep.cookie), "%.*s", (int)strcspn(cookie, ";\r"), cookie);
+        assert(strstr(cookie, "; HttpOnly; Secure; SameSite=Strict; Path=/\r\n") != NULL);
+    }
     char *sep = strstr(buf, "\r\n\r\n");
     if (sep) {
         snprintf(rep.body, sizeof(rep.body), "%s", sep + 4);
@@ -152,6 +161,37 @@ static void assert_peer_row_json(const char *body) {
     assert(tr_jv_bool(tr_jv_get(row, "canWake"), false) == true);
     assert(tr_jv_bool(tr_jv_get(row, "viewing"), true) == false);
     tr_json_free(arr);
+}
+
+/* A request the way Tailscale Serve hands it to the host. */
+static http_reply_t tailnet(uint16_t port, const char *method, const char *path, const char *ip,
+                            const char *cookie, const char *body) {
+    char req[1024];
+    snprintf(req, sizeof(req),
+             "%s %s HTTP/1.1\r\n"
+             "Host: linux.ts.net:7443\r\n"
+             "X-Forwarded-For: %s\r\n"
+             "Origin: https://linux.ts.net:7443\r\n"
+             "Cookie: %s\r\n"
+             "Content-Type: application/json\r\n"
+             "Content-Length: %zu\r\n"
+             "Connection: close\r\n\r\n%s",
+             method, path, ip, cookie ? cookie : "a=b", body ? strlen(body) : 0, body ? body : "");
+    return send_http(port, req);
+}
+
+static http_reply_t local_post(uint16_t port, const char *key, const char *path, const char *body) {
+    char req[1024];
+    snprintf(req, sizeof(req),
+             "POST %s HTTP/1.1\r\n"
+             "Host: 127.0.0.1:%u\r\n"
+             "Origin: http://127.0.0.1:%u\r\n"
+             "X-TailRemote-Local: %s\r\n"
+             "Content-Type: application/json\r\n"
+             "Content-Length: %zu\r\n"
+             "Connection: close\r\n\r\n%s",
+             path, (unsigned)port, (unsigned)port, key, strlen(body), body);
+    return send_http(port, req);
 }
 
 int main(void) {
@@ -179,6 +219,7 @@ int main(void) {
     assert(host != NULL);
     pthread_mutex_init(&host->mu, NULL);
     pthread_mutex_init(&host->direct_ctrl_mu, NULL);
+    pthread_mutex_init(&host->password_kdf_mu, NULL);
     snprintf(host->local_key, sizeof(host->local_key),
              "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
     snprintf(host->direct_token, sizeof(host->direct_token), "A3K9M7");
@@ -213,15 +254,72 @@ int main(void) {
     assert(r.status == 200);
     assert_peer_row_json(r.body);
 
-    /* 2. Tailscale-authenticated remote request -> 200 */
-    snprintf(req, sizeof(req),
-             "GET /api/peers HTTP/1.1\r\n"
-             "Host: linux.ts.net:7443\r\n"
-             "X-Forwarded-For: 100.64.0.99\r\n"
-             "Connection: close\r\n\r\n");
-    r = send_http(main_port, req);
+    /* 2. Tailnet device: nothing before a password is set, then only with it */
+    const char *phone = "100.64.0.99";
+    r = tailnet(main_port, "GET", "/api/peers", phone, NULL, NULL);
+    assert(r.status == 401 && strstr(r.body, "password-not-set"));
+    r = tailnet(main_port, "POST", "/api/auth/password", phone, NULL, "{\"password\":\"correct horse\"}");
+    assert(r.status == 401 && !r.cookie[0]);
+
+    assert(tailnet(main_port, "POST", "/api/password", phone, NULL, "{\"password\":\"correct horse\"}").status == 401);
+    assert(local_post(main_port, host->local_key, "/api/password", "{\"password\":\"short\"}").status == 400);
+    assert(local_post(main_port, "wrong-key", "/api/password", "{\"password\":\"correct horse\"}").status == 403);
+    assert(local_post(main_port, host->local_key, "/api/password", "{\"password\":\"correct horse\"}").status == 200);
+    char stored[PWA_VERIFIER_CAP];
+    tr_settings_load_password_verifier(stored, sizeof(stored));
+    assert(pwa_verify(stored, "correct horse", 13) && !strstr(stored, "correct"));
+
+    const char *closed[][2] = {
+        {"GET", "/api/status"}, {"GET", "/api/peers"}, {"POST", "/api/offer"}, {"GET", "/api/clipboard"},
+        {"POST", "/api/clipboard"}, {"POST", "/api/files/upload"}, {"POST", "/api/displays"},
+        {"DELETE", "/api/sessions/x"}, {"POST", "/api/update/install"}, {"GET", "/%61pi/status"},
+    };
+    for (size_t i = 0; i < sizeof(closed) / sizeof(closed[0]); ++i) {
+        r = tailnet(main_port, closed[i][0], closed[i][1], phone, NULL, closed[i][0][0] == 'P' ? "{}" : NULL);
+        assert(r.status == 401 && strstr(r.body, "password-required"));
+    }
+    assert(tailnet(main_port, "GET", "/api/device", phone, NULL, NULL).status == 200);
+    assert(tailnet(main_port, "GET", "/api/control-state", phone, NULL, NULL).status == 200);
+    assert(tailnet(main_port, "GET", "/", phone, NULL, NULL).status == 200 && !g_index_inlined_status);
+
+    r = tailnet(main_port, "POST", "/api/auth/password", phone, NULL, "{\"password\":\"correct horsf\"}");
+    assert(r.status == 401 && !r.cookie[0]);
+    r = tailnet(main_port, "POST", "/api/auth/password", phone, NULL, "{\"password\":\"correct horse\"}");
+    assert(r.status == 200 && r.cookie[0]);
+    char signed_in[128];
+    snprintf(signed_in, sizeof(signed_in), "%s", r.cookie);
+
+    r = tailnet(main_port, "GET", "/api/peers", phone, signed_in, NULL);
     assert(r.status == 200);
     assert_peer_row_json(r.body);
+    assert(tailnet(main_port, "GET", "/", phone, signed_in, NULL).status == 200 && g_index_inlined_status);
+    /* The same cookie from another device is worth nothing. */
+    assert(tailnet(main_port, "GET", "/api/peers", "100.64.0.98", signed_in, NULL).status == 401);
+    /* Neither is it a way to change the password. */
+    assert(tailnet(main_port, "POST", "/api/password", phone, signed_in, "{\"clear\":true}").status == 403);
+
+    /* Five wrong guesses in a minute lock that device out, and only that one. */
+    for (int i = 0; i < 5; ++i) {
+        assert(tailnet(main_port, "POST", "/api/auth/password", "100.64.0.66", NULL,
+                       "{\"password\":\"guess number\"}").status == 401);
+    }
+    assert(tailnet(main_port, "POST", "/api/auth/password", "100.64.0.66", NULL,
+                   "{\"password\":\"correct horse\"}").status == 429);
+    assert(tailnet(main_port, "POST", "/api/auth/password", "100.64.0.67", NULL,
+                   "{\"password\":\"correct horse\"}").status == 200);
+
+    /* A new password signs everyone out. */
+    assert(local_post(main_port, host->local_key, "/api/password", "{\"password\":\"battery staple\"}").status == 200);
+    assert(tailnet(main_port, "GET", "/api/peers", phone, signed_in, NULL).status == 401);
+    r = tailnet(main_port, "POST", "/api/auth/password", phone, NULL, "{\"password\":\"battery staple\"}");
+    assert(r.status == 200);
+    snprintf(signed_in, sizeof(signed_in), "%s", r.cookie);
+
+    /* Other settings keep the password, and the password keeps other settings. */
+    assert(tr_settings_save_share_tab_is_direct(true));
+    tr_settings_load_password_verifier(stored, sizeof(stored));
+    assert(pwa_verify(stored, "battery staple", 14));
+    assert(tr_settings_load_share_tab_is_direct());
 
     /* 3. Direct Network authenticated remote request -> 403 */
     snprintf(req, sizeof(req),
@@ -281,21 +379,18 @@ int main(void) {
     g_trusted_proxy = true;
 
     /* 6. Local-only admin route remains 403 for Tailscale remote viewer */
-    snprintf(req, sizeof(req),
-             "POST /api/direct HTTP/1.1\r\n"
-             "Host: linux.ts.net:7443\r\n"
-             "X-Forwarded-For: 100.64.0.99\r\n"
-             "Origin: https://linux.ts.net:7443\r\n"
-             "Content-Type: application/json\r\n"
-             "Content-Length: 17\r\n"
-             "Connection: close\r\n\r\n"
-             "{\"enabled\":false}");
-    assert(send_http(main_port, req).status == 403);
+    assert(tailnet(main_port, "POST", "/api/direct", phone, signed_in, "{\"enabled\":false}").status == 403);
+
+    /* 7. Removing the password closes remote access again */
+    assert(local_post(main_port, host->local_key, "/api/password", "{\"clear\":true}").status == 200);
+    r = tailnet(main_port, "GET", "/api/peers", phone, signed_in, NULL);
+    assert(r.status == 401 && strstr(r.body, "password-not-set"));
 
     tailhttp_stop(host->direct_http);
     tailhttp_destroy(host->direct_http);
     tailhttp_stop(host->http);
     tailhttp_destroy(host->http);
+    pthread_mutex_destroy(&host->password_kdf_mu);
     pthread_mutex_destroy(&host->direct_ctrl_mu);
     pthread_mutex_destroy(&host->mu);
     free(host);

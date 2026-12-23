@@ -92,6 +92,17 @@ target_compile_options(tailopus PRIVATE
   $<$<AND:$<CONFIG:Release>,$<C_COMPILER_ID:GNU>>:-flto=auto>
 )
 
+find_package(OpenSSL 3 REQUIRED COMPONENTS Crypto)
+add_library(passwordauth STATIC
+  "${TR_SHARED_DIR}/PasswordAuth.c"
+)
+target_include_directories(passwordauth PUBLIC "${TR_SHARED_DIR}")
+target_compile_options(passwordauth PRIVATE
+  -Wall -Wextra -Werror
+  $<$<CONFIG:Release>:${TR_RELEASE_OPT_FLAG} -ffunction-sections -fdata-sections -fvisibility=hidden>
+)
+target_link_libraries(passwordauth PUBLIC OpenSSL::Crypto)
+
 add_library(tailhttp STATIC
   src/tailhttp/tailhttp.c
   src/tailhttp/tailhttp_request.c
@@ -231,6 +242,7 @@ target_link_libraries(tailremote PRIVATE
   tailrtc
   tailopus
   tailhttp
+  passwordauth
   PkgConfig::WAYLAND_CLIENT
   dl
   pthread
@@ -320,6 +332,7 @@ if(BUILD_TESTING)
     $<$<C_COMPILER_ID:GNU>:-Wno-format-truncation>
   )
   target_link_libraries(test_wol PRIVATE dl pthread)
+  target_link_libraries(test_wol PRIVATE passwordauth)
   add_test(NAME test_wol COMMAND test_wol)
 
   add_executable(test_local_auth
@@ -337,7 +350,12 @@ if(BUILD_TESTING)
     -Wall -Wextra -Werror
     $<$<C_COMPILER_ID:GNU>:-Wno-format-truncation>
   )
+  target_link_libraries(test_local_auth PRIVATE passwordauth)
   add_test(NAME test_local_auth COMMAND test_local_auth)
+
+  add_executable(test_password_auth ../tests/test_password_auth.c)
+  target_link_libraries(test_password_auth PRIVATE passwordauth)
+  add_test(NAME test_password_auth COMMAND test_password_auth)
 
   add_executable(test_vaapi_hevc_geom
     tests/test_vaapi_hevc_geom.c
@@ -502,6 +520,7 @@ if(BUILD_TESTING)
     target_compile_definitions(test_portal_pipewire PRIVATE TAILREMOTE_HAS_SDBUS=1)
     target_link_libraries(test_portal_pipewire PRIVATE PkgConfig::SYSTEMD)
   endif()
+  target_link_libraries(test_portal_pipewire PRIVATE passwordauth)
   add_test(NAME test_portal_pipewire COMMAND test_portal_pipewire)
 
   add_executable(test_sway_displays
@@ -547,7 +566,7 @@ if(BUILD_TESTING)
     -Wall -Wextra -Werror
     $<$<C_COMPILER_ID:GNU>:-Wno-format-truncation>
   )
-  target_link_libraries(test_peers_auth PRIVATE tailhttp dl pthread)
+  target_link_libraries(test_peers_auth PRIVATE tailhttp passwordauth dl pthread)
   add_test(NAME test_peers_auth COMMAND test_peers_auth)
 
   add_executable(test_mdns
