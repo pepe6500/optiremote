@@ -2,6 +2,7 @@ import { api } from './api.js';
 import { BRAND } from './brand.js';
 import { setAudioOffer } from './codec.js';
 import { resolveOfferMaxSize, sameOfferMaxSize, viewerMatchTarget } from './display-mode.js';
+import { canLockKeys, hidesFullscreenButton } from './fullscreen-keys.js';
 import { installDisplaySwitcher } from './display-switcher.js';
 import { initLanguage, onLanguageChange, t } from './i18n.js';
 import { createZoom, createDesktopView } from './zoom.js';
@@ -224,7 +225,6 @@ function startViewer() {
     }
   };
 
-  // Hide the toolbar fullscreen toggle in macOS standalone --app= windows; keep it on Windows.
   const isMacClient = /Mac/i.test(navigator.platform || navigator.userAgent) && !/iPhone|iPad|iPod/i.test(navigator.userAgent);
   const isMacStandalone = () =>
     isMacClient &&
@@ -233,10 +233,19 @@ function startViewer() {
     !document.fullscreenElement &&
     (window.matchMedia('(display-mode: fullscreen)').matches ||
       (window.innerWidth >= screen.width - 2 && window.innerHeight >= screen.availHeight - 2));
+  const lockable = canLockKeys();
+  const hidesFull = () => hidesFullscreenButton({
+    enabled: document.fullscreenEnabled,
+    active: Boolean(document.fullscreenElement),
+    lockable,
+    macStandalone: isMacStandalone(),
+    osFullscreen: isOsFullscreen(),
+  });
   const syncFullscreenButton = () => {
     const active = Boolean(document.fullscreenElement);
-    const hideFull = !document.fullscreenEnabled || isMacStandalone() || (!active && isOsFullscreen());
+    const hideFull = hidesFull();
     setLabel('full', active ? t('toolbar.exitFullscreen') : t('toolbar.fullscreen'));
+    $('full').title = t(lockable ? 'toolbar.fullscreenKeys' : 'toolbar.fullscreenNoKeys');
     $('full').dataset.fullscreen = String(active);
     $('full').hidden = hideFull;
     const prev = $('full').previousElementSibling;
@@ -261,7 +270,7 @@ function startViewer() {
   syncFullscreenButton();
   $('full').onclick = async () => {
     if (document.fullscreenElement) await document.exitFullscreen();
-    else if (!isMacStandalone() && !isOsFullscreen()) await $('viewer').requestFullscreen();
+    else if (!hidesFull()) await $('viewer').requestFullscreen();
     stage.focus({ preventScroll: true });
   };
 
@@ -687,8 +696,7 @@ function startViewer() {
     refreshBadges();
     if (prefs) refreshSound();
     refreshPin();
-    const activeFS = Boolean(document.fullscreenElement);
-    setLabel('full', activeFS ? t('toolbar.exitFullscreen') : t('toolbar.fullscreen'));
+    syncFullscreenButton();
     if (panel.open) panels.closePanel();
   });
   load();

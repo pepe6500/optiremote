@@ -92,6 +92,8 @@ const EN_DICT = {
   "toolbar.fullscreen": "Full screen",
   "toolbar.exitFullscreen": "Exit full screen",
   "toolbar.fullscreenAria": "Toggle full screen",
+  "toolbar.fullscreenKeys": "Full screen also sends Alt+Tab, Win and Esc to the remote computer. Hold Esc to leave.",
+  "toolbar.fullscreenNoKeys": "This browser cannot send Alt+Tab or Win. Use Chrome or Edge.",
   "toolbar.showControls": "Show controls",
   "toolbar.remoteInput": "Remote text input",
   "panel.displays": "Displays",

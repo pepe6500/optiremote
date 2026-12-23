@@ -67,6 +67,8 @@
   "toolbar.fullscreen": "전체 화면",
   "toolbar.exitFullscreen": "전체 화면 종료",
   "toolbar.fullscreenAria": "전체 화면 전환",
+  "toolbar.fullscreenKeys": "전체 화면에서는 Alt+Tab, Win, Esc도 원격 컴퓨터로 보냅니다. 끝내려면 Esc를 길게 누르세요.",
+  "toolbar.fullscreenNoKeys": "이 브라우저는 Alt+Tab과 Win을 보내지 못합니다. 크롬이나 엣지를 쓰세요.",
   "toolbar.showControls": "제어 모음 표시",
   "toolbar.remoteInput": "원격 텍스트 입력",
   "panel.displays": "디스플레이",

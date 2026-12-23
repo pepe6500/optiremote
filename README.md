@@ -34,6 +34,24 @@ tailremote password --clear   # 비밀번호 지우기 (다시 정할 때까지 
 tailremote status             # 비밀번호가 정해졌는지, 주소가 무엇인지 확인
 ```
 
+## 단축키 보내기
+
+크롬이나 엣지로 접속해 위쪽 막대의 **전체 화면** 버튼을 누르면, 누른 단축키가 내 컴퓨터가 아니라 원격 컴퓨터에서 동작합니다. 창 상태에서는 브라우저와 내 컴퓨터가 일부 단축키를 먼저 가져갑니다.
+
+| 원격 윈도우에 보낼 키 | 윈도우에서 접속할 때 | 맥에서 접속할 때 |
+| :--- | :--- | :--- |
+| `Alt+Tab`, `Alt+Esc`, `Alt+F4` | 그대로 | `Option`을 `Alt`로 누름 |
+| `Ctrl+Esc`, `Ctrl+Shift+Esc`, `Ctrl+T` | 그대로 | `Control`로 누름 |
+| `Win`, `Win+D`, `Win+E` | 그대로 | `Command`를 `Win`으로 누름 |
+| `Win+Tab` | 그대로 | 보낼 수 없음 (맥이 `Command+Tab`을 먼저 씀) |
+| `Ctrl+Alt+Del` | `Ctrl+Alt+End` | `Control+Option+End` |
+
+- `Ctrl+Alt+Del`은 원격 컴퓨터에서 원격 잠금 해제를 켰을 때만 동작합니다.
+- 전체 화면을 끝내려면 `Esc`를 길게 누릅니다. 짧게 누르면 원격 컴퓨터로 갑니다.
+- 사파리와 파이어폭스는 `Alt+Tab`과 `Win`을 보내지 못합니다.
+
+전체 화면에서 키를 보내는 기능은 원본 TailRemote의 것입니다. KeyTail은 F11이나 맥의 초록 버튼으로 화면을 채웠을 때도 이 버튼이 사라지지 않게 고쳤습니다.
+
 ## 빌드 (Windows)
 
 이 저장소를 GitHub에서 포크한 뒤 **Actions → Build Windows (Unsigned) → Run workflow**를 실행하면 설치 파일이 만들어집니다. 직접 빌드하려면 CMake 3.24 이상과 Visual Studio 2022 Build Tools가 필요합니다.
