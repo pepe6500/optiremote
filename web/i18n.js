@@ -1,4 +1,4 @@
-export const I18N_VERSION = '7b5fcc04e517';
+export const I18N_VERSION = '0e907b7940b2';
 
 export const SUPPORTED_LOCALES = [
   'en',
@@ -13,7 +13,7 @@ export const SUPPORTED_LOCALES = [
 ];
 
 const SUPPORTED_SET = new Set(SUPPORTED_LOCALES);
-const DEFAULT_CDN_BASE = 'https://dl.tailremote.com/i18n';
+const DEFAULT_PACK_BASE = '/i18n';
 const DEFAULT_FETCH_TIMEOUT_MS = 4000;
 const STORAGE_PREFIX = 'tailremote.i18n.';
 
@@ -46,6 +46,12 @@ const EN_DICT = {
   "conn.authPlaceholder": "Access token",
   "conn.connect": "Connect",
   "conn.badToken": "Incorrect passcode.",
+  "conn.source": "Source code",
+  "conn.passwordPrompt": "Enter this computer’s password",
+  "conn.passwordPlaceholder": "Password",
+  "conn.passwordWrong": "That password isn’t right.",
+  "conn.passwordNotSet": "This computer has no remote password yet. On the computer itself, run “tailremote password” once, then reconnect.",
+  "conn.passwordLimited": "Too many tries. Wait a minute and try again.",
   "conn.switchDirection": "Disconnect and switch",
   "conn.cancel": "Cancel",
   "conn.reconnect": "Reconnect",
@@ -243,7 +249,7 @@ function resolveBaseUrl() {
   if (typeof custom === 'string' && custom.trim()) {
     return custom.trim().replace(/\/+$/, '');
   }
-  return DEFAULT_CDN_BASE;
+  return DEFAULT_PACK_BASE;
 }
 
 function resolveTimeoutMs() {
@@ -439,6 +445,8 @@ export function localizeError(raw, code, status) {
   if (code === 'reverse-control') {
     return 'Another device is already controlling this host.';
   }
+  if (code === 'password-required') return t('conn.passwordPrompt');
+  if (code === 'password-not-set') return t('conn.passwordNotSet');
   if (code === 'session-locked') {
     return t('conn.sessionLocked');
   }

@@ -5,14 +5,14 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content" />
     <meta name="color-scheme" content="dark" />
     <meta name="theme-color" content="#09090b" />
-    <meta name="apple-itunes-app" content="app-id=6843180609" />
-    <title>TailRemote</title>
+    <title>KeyTail</title>
     <link rel="manifest" href="/viewer.webmanifest" />
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
     <link rel="apple-touch-icon" href="/icon-180.png" />
     <link rel="stylesheet" href="/style.css" />
     <link rel="modulepreload" href="/app.js" />
     <link rel="modulepreload" href="/api.js" />
+    <link rel="modulepreload" href="/brand.js" />
     <link rel="modulepreload" href="/codec.js" />
     <link rel="modulepreload" href="/display-mode.js" />
     <link rel="modulepreload" href="/display-switcher.js" />
@@ -137,13 +137,17 @@
         <div class="connectionCard">
           <div class="connectionBrand">
             <img src="/icon.svg" alt="" width="24" height="24" />
-            <span>TailRemote</span>
+            <span>KeyTail</span>
           </div>
           <div class="connectionBadge" aria-hidden="true">
             <div class="spinner"></div>
             <svg class="alertIcon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
               <circle cx="10" cy="10" r="7.5" />
               <path d="M10 6.5v4.2M10 13.5h.01" />
+            </svg>
+            <svg class="lockIcon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="4" y="9" width="12" height="8" rx="2" />
+              <path d="M6.75 9V6.5a3.25 3.25 0 0 1 6.5 0V9M10 12.25v1.5" />
             </svg>
           </div>
           <div id="connectionTitle" data-i18n="conn.connecting">Connecting to your desktop…</div>
@@ -171,6 +175,7 @@
             <button id="fallbackH264Button" type="button" hidden data-i18n="conn.tryH264">Switch to H.264</button>
             <button id="addVirtualButton" hidden data-i18n="conn.addVirtual">Add virtual display</button>
           </div>
+          <a id="sourceLink" class="sourceLink" target="_blank" rel="noopener" hidden data-i18n="conn.source">Source code</a>
         </div>
       </div>
       <nav id="toolbar" aria-label="Desktop controls" data-i18n-aria="toolbar.aria">

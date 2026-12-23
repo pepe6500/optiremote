@@ -158,5 +158,11 @@
   "update.reconnectingTitle": "호스트를 v{version}(으)로 업데이트 중…",
   "update.reconnectingSub": "호스트가 재시작되면 자동으로 다시 연결됩니다.",
   "update.completedToast": "호스트가 v{version}(으)로 업데이트되었습니다",
-  "update.failed": "호스트 업데이트에 실패했습니다."
+  "update.failed": "호스트 업데이트에 실패했습니다.",
+  "conn.source": "소스 코드",
+  "conn.passwordPrompt": "이 컴퓨터의 비밀번호를 입력하세요",
+  "conn.passwordPlaceholder": "비밀번호",
+  "conn.passwordWrong": "비밀번호가 맞지 않습니다.",
+  "conn.passwordNotSet": "이 컴퓨터에는 아직 원격 비밀번호가 없습니다. 그 컴퓨터에서 “tailremote password”를 한 번 실행한 뒤 다시 연결하세요.",
+  "conn.passwordLimited": "여러 번 틀렸습니다. 1분 뒤에 다시 시도하세요."
 }

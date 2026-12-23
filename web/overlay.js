@@ -1,6 +1,7 @@
 import { api } from './api.js';
+import { SOURCE_URL } from './brand.js';
 import { copyTextToClipboard } from './clipboard-data.js';
-import { getLanguage, localizeError, t } from './i18n.js';
+import { getLanguage, localizeError, onLanguageChange, t } from './i18n.js';
 import { formatNetworkPath } from './panels.js';
 
 export const $ = (id) => document.getElementById(id);
@@ -520,13 +521,17 @@ export function initOverlay({
     return `Troubleshoot this issue using https://tailremote.com/SKILL.md:\nPlatform: ${platform}\nVersion: ${version}\nContext: ${ctx}\nError: ${err}\nStatus: ${status}`;
   }
 
+  let authShown = null; // how the sign-in form was opened, to redraw it in another language
+
   const showConnection = (title, failed = false, aiDiag = null) => {
     if (hostUpdating) return;
     const seq = ++connectionShowSeq;
+    authShown = null;
     $('connectionSub').hidden = true;
     clearConnectOverlay();
     $('connection').hidden = false;
     $('connection').classList.toggle('failed', failed);
+    $('connection').classList.remove('auth');
     $('connectionTitle').textContent = title;
     $('authForm').hidden = true;
     $('authError').hidden = true;
@@ -630,29 +635,60 @@ export function initOverlay({
     }, 4000);
   };
 
-  const showAuth = (message = '') => {
-    showConnection(t('conn.authPrompt'), true);
+  // LAN mode asks for the access token; Tailscale mode asks for the remote password.
+  let passwordMode = false;
+
+  const showAuth = (message = '', code = '') => {
+    if (code) passwordMode = code.startsWith('password-');
+    if (code === 'password-not-set') {
+      showConnection(t('conn.passwordNotSet'), true);
+      authShown = { message, code };
+      return;
+    }
+    showConnection(t(passwordMode ? 'conn.passwordPrompt' : 'conn.authPrompt'), true);
     $('reconnect').hidden = true;
+    $('connection').classList.add('auth');
+    const placeholder = t(passwordMode ? 'conn.passwordPlaceholder' : 'conn.authPlaceholder');
+    $('authToken').placeholder = placeholder;
+    $('authToken').setAttribute('aria-label', placeholder);
     $('authForm').hidden = false;
     $('authError').textContent = message;
     $('authError').hidden = !message;
     $('authSubmit').disabled = false;
+    authShown = { message, code };
     setTimeout(() => $('authToken').focus(), 0);
   };
+  // The first visit can open this form before the translation has arrived.
+  onLanguageChange(() => {
+    if (authShown && !authShown.message && !$('connection').hidden) showAuth('', authShown.code);
+  });
+
+  if (SOURCE_URL) {
+    $('sourceLink').href = SOURCE_URL;
+    $('sourceLink').hidden = false;
+  }
 
   $('authForm').onsubmit = async (event) => {
     event.preventDefault();
-    const token = $('authToken').value.trim();
+    // Same text, same bytes: Korean typed on a Mac and on Windows can differ otherwise.
+    const token = passwordMode ? $('authToken').value.normalize('NFC') : $('authToken').value.trim();
     if (!token) return;
     $('authSubmit').disabled = true;
     $('authError').hidden = true;
     try {
-      await api('/api/auth', 'POST', { token });
+      if (passwordMode) await api('/api/auth/password', 'POST', { password: token });
+      else await api('/api/auth', 'POST', { token });
       $('authToken').value = '';
       showConnection(t('conn.connecting'));
       await load();
     } catch (error) {
-      showAuth(error.message || t('conn.badToken'));
+      if (passwordMode) {
+        $('authToken').value = '';
+        const message = error.status === 429 ? 'conn.passwordLimited' : error.status === 401 ? 'conn.passwordWrong' : '';
+        showAuth(message ? t(message) : error.message, error.code || '');
+      } else {
+        showAuth(error.message || t('conn.badToken'));
+      }
     }
   };
 
