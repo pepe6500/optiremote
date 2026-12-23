@@ -10,38 +10,9 @@ import { installInput } from './input.js';
 import { installTransfer } from './transfer.js';
 import { installMobileUI } from './mobile-ui.js';
 import { installPanels } from './panels.js';
-import { availableFps, refreshTier } from './stream-fps.js';
+import { availableFps, measureViewerTier } from './stream-fps.js';
 import { $, initOverlay } from './overlay.js';
 import { codecName, initSession } from './session.js';
-
-function measureViewerHz() {
-  return new Promise((resolve) => {
-    let done = false;
-    const finish = (hz) => {
-      if (done) return;
-      done = true;
-      resolve(hz);
-    };
-    const fallback = setTimeout(() => finish(60), 400);
-    const deltas = [];
-    let last = 0;
-    const step = (now) => {
-      if (done) return;
-      if (last) deltas.push(now - last);
-      last = now;
-      if (deltas.length < 14) {
-        requestAnimationFrame(step);
-        return;
-      }
-      clearTimeout(fallback);
-      deltas.sort((a, b) => a - b);
-      const median = deltas[Math.floor(deltas.length / 2)];
-      const hz = median > 0 ? 1000 / median : 60;
-      finish(refreshTier(hz));
-    };
-    requestAnimationFrame(step);
-  });
-}
 
 const DEFAULTS = {
   codec: 'auto',
@@ -111,7 +82,7 @@ function startViewer() {
     };
   }
 
-  const viewerHzReady = measureViewerHz().then((hz) => {
+  const viewerHzReady = measureViewerTier().then((hz) => {
     viewerHz = hz;
     if (display && prefs && !prefs.dataSaver) {
       const nextFps = streamMode(prefs).fps;

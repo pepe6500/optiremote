@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { availableFps, refreshTier } from '../web/stream-fps.js';
+import { availableFps, measureViewerTier, refreshTier } from '../web/stream-fps.js';
 import { fpsKeepingSize } from '../web/codec.js';
 
 const qhd = (refreshRate) => ({ refreshRate, pixelWidth: 2560, pixelHeight: 1440 });
@@ -42,4 +42,58 @@ test('a decoder that stops at a lower level gets 60 fps instead of a smaller pic
   // Only 75 is new. The rates that were already there are left alone.
   for (const fps of [30, 60, 90, 120]) assert.equal(at(h264('33'), 'H264', fps), fps);
   assert.equal(at('', 'H264'), 60);
+});
+
+// Frame times recorded from a real page load on a 75 Hz monitor: the page is busy, so frames arrive late.
+const BUSY_75 = [373.6, 13.4, 13.3, 693.9, 133.5, 53.3, 13.4, 13.3, 13.4, 13.3, 13.3, 13.4, 13.3, 13.4];
+
+function measureWith(t, deltas, { hidden = false } = {}) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let callback = null;
+  let now = 40;
+  const result = { tier: null, at: null };
+  measureViewerTier({ requestFrame: (fn) => { callback = fn; }, isHidden: () => hidden })
+    .then((tier) => { result.tier = tier; result.at = now; });
+  return (async () => {
+    const settle = async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); };
+    if (deltas.length) callback(now);
+    for (const delta of deltas) {
+      now += delta;
+      t.mock.timers.tick(delta);
+      callback(now);
+      await settle();
+    }
+    for (let i = 0; i < 50 && result.tier === null; i++) { now += 100; t.mock.timers.tick(100); await settle(); }
+    return result;
+  })();
+}
+
+test('a busy page load still finds the real refresh rate', async (t) => {
+  const { tier, at } = await measureWith(t, BUSY_75);
+  assert.equal(tier, 75);
+  // The recorded page asked for its stream at 1318 ms, so this must be settled by then.
+  assert.ok(at < 1318, `took ${at} ms`);
+});
+
+test('late frames never make a 60 Hz screen look faster', async (t) => {
+  assert.equal((await measureWith(t, BUSY_75.map((d) => Math.max(1, Math.round(d / 16.7)) * 16.7))).tier, 60);
+});
+
+test('a screen that gives no frames settles on 60', async (t) => {
+  const { tier, at } = await measureWith(t, []);
+  assert.equal(tier, 60);
+  assert.ok(at <= 1700, `took ${at} ms`);
+});
+
+test('smooth loads are measured as before', async (t) => {
+  assert.equal((await measureWith(t, Array(20).fill(6.9))).tier, 120);
+});
+
+test('a hidden page does not hold the connection up', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let tier = null;
+  measureViewerTier({ requestFrame() {}, isHidden: () => true }).then((v) => { tier = v; });
+  t.mock.timers.tick(400);
+  for (let i = 0; i < 5; i++) await Promise.resolve();
+  assert.equal(tier, 60);
 });

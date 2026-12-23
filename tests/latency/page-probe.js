@@ -8,6 +8,19 @@
     for (const k of ['read', 'readText', 'write', 'writeText']) Object.defineProperty(navigator.clipboard, k, { value: deny });
   }
   document.execCommand = () => false;
+  // 접속 화면이 고른 fps와 그 근거가 되는 화면 주기를 남긴다. 실험이나 변경이 실제로 켜졌는지 확인하는 데 쓴다.
+  L.offerFps = [];
+  const nativeFetch = window.fetch;
+  window.fetch = (url, init) => {
+    if (typeof init?.body === 'string' && /\/api\/(offer|sessions)/.test(String(url))) {
+      const fps = /"fps":(\d+)/.exec(init.body)?.[1];
+      if (fps) L.offerFps.push([Math.round(performance.now()), Number(fps)]);
+    }
+    return nativeFetch(url, init);
+  };
+  L.raf = [];
+  const tick = (t) => { L.raf.push(Math.round(t * 10) / 10); if (L.raf.length < 120) requestAnimationFrame(tick); };
+  requestAnimationFrame(tick);
   const NativePC = window.RTCPeerConnection;
   window.RTCPeerConnection = class extends NativePC {
     constructor(...a) { super(...a); L.pcs.push(this); }

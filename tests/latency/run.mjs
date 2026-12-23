@@ -264,7 +264,7 @@ async function main() {
     if (userBack) break; // 사용자가 돌아왔다. 모은 것만 저장하고 끝낸다.
     if (r + 1 < rounds) await sleep(1000);
   }
-  result.page = await ev('({ keys: __lat.keys, sends: __lat.sends, frames: __lat.frames, found: __lat.found, readMs: __lat.readMs })');
+  result.page = await ev('({ keys: __lat.keys, sends: __lat.sends, frames: __lat.frames, found: __lat.found, readMs: __lat.readMs, offerFps: __lat.offerFps, raf: __lat.raf })');
   result.keyLog = keyLog; result.dda = ddaLog;
   await cdp.send('Browser.close').catch(() => {});
   host.stdin.write('quit\n');
