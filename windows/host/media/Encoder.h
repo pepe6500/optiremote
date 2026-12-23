@@ -32,6 +32,8 @@ struct EncodedPacket {
     double encodeSeconds = 0.0;
 };
 
+class NvencEncoder;
+
 class Encoder {
 public:
     Encoder();
@@ -101,16 +103,19 @@ private:
     static void recordAsyncError(AsyncState& st, HRESULT hr, const char* op);
     static void onAsyncEvent(const std::shared_ptr<AsyncState>& st, IMFAsyncCallback* self, IMFAsyncResult* result);
     bool startAsyncEvents(std::string* err);
+    bool openNvenc(bool hevc, H264Profile h264Profile, std::string* err);
     bool acquireSoftwareInput(DWORD nv12Size, ComPtr<IMFSample>& sample,
                               ComPtr<IMFMediaBuffer>& buffer, std::string* err);
     bool createPoolTexture(ComPtr<ID3D11Texture2D>& out, std::string* err);
     bool acquirePoolTexture(IMFSample* sample, ComPtr<ID3D11Texture2D>& out, std::string* err);
     bool uploadNv12ToTexture(ID3D11Texture2D* dstTex, const uint8_t* srcData, UINT srcRowPitch, std::string* err);
+    bool copyToEncoderTexture(ID3D11Texture2D* dstTex, ID3D11Texture2D* texture, std::string* err);
     bool submitSample(IMFSample* sample, int64_t pts, bool key,
                       std::string* err, bool isStaticSettle);
     void applyBitrate(int bitrate);
 
     std::shared_ptr<AsyncState> st_;
+    std::unique_ptr<NvencEncoder> nvenc_; // set only for the direct NVENC backends
     ComPtr<IMFAsyncCallback> eventCallback_;
     ComPtr<ICodecAPI> codecApi_;
     ComPtr<ID3D11Device> encodeDevice_;
