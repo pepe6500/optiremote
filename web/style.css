@@ -2043,28 +2043,6 @@ body.touch-mode #viewer:has(#mouseDock:not([hidden]):not(.dock-hidden)) #transfe
 #viewer.booting #connectionTitle {
   visibility: hidden;
 }
-/* Shortcuts panel */
-/* Off to the side, so the remote screen stays in view while you press things */
-dialog[data-kind='shortcuts'] { left: auto; right: 12px; transform: none; width: min(352px, calc(100% - 24px)); animation-name: shortcutsIn; }
-body.touch-mode dialog[data-kind='shortcuts'] { left: 12px; right: 12px; top: auto; bottom: max(12px, env(safe-area-inset-bottom)); width: auto; max-height: 46dvh; }
-@keyframes shortcutsIn {
-  from { opacity: 0; transform: translateY(-6px); }
-}
-.keyGroupTitle { margin: 14px 2px 8px; font-size: 12px; font-weight: 600; color: var(--faint); }
-.keyGroupTitle:first-child { margin-top: 0; }
-.keyGrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 6px; }
-.keyBtn { display: flex; flex-direction: column; align-items: flex-start; gap: 5px; width: 100%; min-height: 44px; padding: 8px 10px; border-radius: 10px; text-align: left; }
-.keyBtn:active { transform: scale(0.97); }
-.keyBtn.sent { animation: keySent 0.45s ease-out; }
-@keyframes keySent {
-  from { background-color: var(--accent-soft); border-color: var(--accent); }
-}
-.keyCaps { display: flex; flex-wrap: wrap; gap: 3px; }
-.keyCaps kbd { padding: 1px 6px; border-radius: 5px; border: 1px solid rgba(255, 255, 255, 0.2); border-bottom-width: 2px; background: rgba(255, 255, 255, 0.08); font: 600 12px/1.45 inherit; font-family: inherit; }
-.keyLabel { font-size: 12px; font-weight: 500; color: var(--faint); }
-.keyHint { display: flex; align-items: center; gap: 12px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
-.keyHint .sub { flex: 1; margin: 0 !important; }
-.keyHint button { flex: none; font-size: 13px; }
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

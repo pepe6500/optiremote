@@ -746,18 +746,6 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
         });
       } else enqueue(combo);
     },
-    // A whole combination: down in order, up in reverse, nothing left held.
-    keyChord(codes) {
-      const consumed = consumeLatched();
-      enqueue(() => {
-        const pressed = [];
-        for (const code of codes) {
-          if (!wireHeld.has(code) && emitKey('down', code, 0)) pressed.push(code);
-        }
-        while (pressed.length) emitKey('up', pressed.pop(), 0);
-        if (consumed.length) releaseLatchedCodes(consumed, emitKey);
-      });
-    },
     toggleModifier,
     clearLatched,
     hasModifier: (code) => latched.has(code),
