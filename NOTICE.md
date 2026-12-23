@@ -1,16 +1,17 @@
 # Notice
 
-KeyTail is a modified version of **TailRemote** (<https://github.com/LewisOrton/tailremote>),
+OptiRemote is a modified version of **TailRemote** (<https://github.com/LewisOrton/tailremote>),
 created by Lewis Orton and released under the GNU Affero General Public License, version 3.
 It was taken from upstream commit `f35f252` (TailRemote v2.4.0) and modified starting on
 **23 December 2026**.
 
     TailRemote   Copyright (C) Lewis Orton and TailRemote Contributors
-    KeyTail      Copyright (C) 2026 KeyTail Contributors (modifications)
+    OptiRemote   Copyright (C) 2026 OptiRemote Contributors (modifications)
 
-KeyTail is not the official TailRemote and is not affiliated with or endorsed by its author.
+OptiRemote is not the official TailRemote and is not affiliated with or endorsed by its author.
 "TailRemote" is used only to say where this work comes from, and in the names of files and
 commands that have not been renamed.
+OptiRemote was first named KeyTail.
 
 ## Modifications
 

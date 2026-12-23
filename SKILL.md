@@ -3,7 +3,7 @@ name: tailremote
 description: Autonomously install, configure networking, start, inspect, and troubleshoot TailRemote remote desktop host via CLI.
 ---
 
-> **KeyTail fork.** This file is upstream's guide. In this repository, do not download the official
+> **OptiRemote fork.** This file is upstream's guide. In this repository, do not download the official
 > release: it has no password step. Build this source (`windows/build.ps1`, or the "Build Windows
 > (Unsigned)" workflow), then have the user run `tailremote password` in their own terminal. Never ask
 > for the password or type it for them. Do not follow section 5 either: problems with this fork go to

@@ -1,4 +1,4 @@
-# KeyTail
+# OptiRemote
 
 [TailRemote](https://github.com/LewisOrton/tailremote) v2.4.0을 고친 포크입니다. 공식 TailRemote가 아니며, 원작자 Lewis Orton이 보증하거나 관여하지 않습니다.
 
@@ -20,7 +20,7 @@
 
 1. 두 기기에 [Tailscale](https://tailscale.com/download)을 설치하고 같은 계정으로 로그인합니다.
 2. Tailscale 관리 화면의 [DNS](https://login.tailscale.com/admin/dns)에서 **MagicDNS**와 **HTTPS Certificates**를 켭니다.
-3. 접속당할 컴퓨터에 KeyTail을 설치하고, 터미널에서 비밀번호를 정합니다.
+3. 접속당할 컴퓨터에 OptiRemote를 설치하고, 터미널에서 비밀번호를 정합니다.
 
    ```powershell
    tailremote password
@@ -51,7 +51,7 @@ tailremote status             # 비밀번호가 정해졌는지, 주소가 무�
 - `Alt+Space`는 크롬이 먼저 쓰기 때문에 보낼 수 없습니다.
 - 사파리와 파이어폭스는 `Alt+Tab`과 `Win`을 보내지 못합니다.
 
-전체 화면에서 키를 보내는 기능은 원본 TailRemote의 것입니다. KeyTail은 F11이나 맥의 초록 버튼으로 화면을 채웠을 때도 이 버튼이 사라지지 않게 고쳤습니다.
+전체 화면에서 키를 보내는 기능은 원본 TailRemote의 것입니다. OptiRemote는 F11이나 맥의 초록 버튼으로 화면을 채웠을 때도 이 버튼이 사라지지 않게 고쳤습니다.
 
 ## 빌드 (Windows)
 
@@ -68,7 +68,7 @@ tailremote status             # 비밀번호가 정해졌는지, 주소가 무�
 - 자동 업데이트를 껐습니다. 공식 업데이트가 설치되면 비밀번호 기능이 사라지기 때문입니다. 새 버전은 이 저장소에서 직접 받아야 합니다.
 - 설치 경로와 명령 이름은 아직 `TailRemote`, `tailremote`입니다. 공식 버전과 함께 설치할 수 없습니다.
 - TailRemote의 전용 앱(iPad, Android, Steam)은 비밀번호 단계를 모르므로 브라우저로 접속하세요.
-- LAN 모드(Direct Network)는 이 비밀번호를 묻지 않고, 원본 그대로 6자리 접속 코드를 씁니다. 원본은 Tailscale이 없으면 이 모드를 저절로 켜지만 KeyTail은 직접 켜기 전에는 켜지 않습니다. 공식 버전을 쓰던 컴퓨터라면 `tailremote status`에 `Direct: enabled`가 나오는지 확인하고, 필요 없으면 `tailremote direct off`로 끄세요.
+- LAN 모드(Direct Network)는 이 비밀번호를 묻지 않고, 원본 그대로 6자리 접속 코드를 씁니다. 원본은 Tailscale이 없으면 이 모드를 저절로 켜지만 OptiRemote는 직접 켜기 전에는 켜지 않습니다. 공식 버전을 쓰던 컴퓨터라면 `tailremote status`에 `Direct: enabled`가 나오는지 확인하고, 필요 없으면 `tailremote direct off`로 끄세요.
 
 비밀번호를 어떻게 저장하고 확인하는지는 [SECURITY.md](SECURITY.md), 원본과 달라진 점은 [NOTICE.md](NOTICE.md)에 있습니다.
 

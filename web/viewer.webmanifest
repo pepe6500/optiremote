@@ -1,7 +1,7 @@
 {
   "id": "/",
-  "name": "KeyTail",
-  "short_name": "KeyTail",
+  "name": "OptiRemote",
+  "short_name": "OptiRemote",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
