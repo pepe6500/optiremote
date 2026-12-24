@@ -9,8 +9,8 @@ It was taken from upstream commit `f35f252` (TailRemote v2.4.0) and modified sta
     OptiRemote   Copyright (C) 2026 OptiRemote Contributors (modifications)
 
 OptiRemote is not the official TailRemote and is not affiliated with or endorsed by its author.
-"TailRemote" is used only to say where this work comes from, and in the names of files and
-commands that have not been renamed.
+"TailRemote" is used only to say where this work comes from, and in the names of files, commands,
+folders, services and registry keys that have not been renamed.
 OptiRemote was first named KeyTail.
 
 ## Modifications
@@ -23,10 +23,11 @@ OptiRemote was first named KeyTail.
 - The viewer asks a 75 Hz host for 75 frames a second instead of 60, so the host no longer holds frames
   back, and it still finds the screen's refresh rate when the page is slow to load (`web/stream-fps.js`).
 - The viewer sizes its video buffer from the jitter it measures instead of from distance alone (`web/codec.js`).
-- An experimental viewer program for Windows was added. It signs in through the same checks as the page,
-  decodes and shows the video with Direct3D 11, and sends keys such as Alt+Tab to the other computer in
-  full screen (`viewer/`). It is not part of the installers. In full screen it draws its own notices into the
-  video and lays the picture down for a monitor that stands on its side, so that Windows need not compose the desktop.
+- An experimental viewer program for Windows was added (`viewer/`, `OptiRemoteViewer.exe`). It signs in through the
+  same checks as the page, decodes and shows the video with Direct3D 11, and sends keys such as Alt+Tab to the other
+  computer in full screen. It is a separate download, not part of the installer. In full screen it draws its own
+  notices into the video and lays the picture down for a monitor that stands on its side, so that Windows need not
+  compose the desktop.
 - tailrtc can also be the receiving side of a connection, in a separate library that the hosts do not
   link (`tailrtc/src/viewer*`, `tailrtc/include/tailrtc_viewer.h`).
 - On NVIDIA GPUs the Windows host calls the NVENC encoder directly instead of through Media Foundation, and uses its
@@ -37,7 +38,9 @@ OptiRemote was first named KeyTail.
 - LAN mode (Direct Network), which does not ask for that password, is never turned on by itself.
 - The hosts no longer ask upstream's server for updates.
 - Translations are served by the host instead of upstream's CDN.
-- The viewer's name and icon were changed.
+- The name shown by the Windows host, its installer, its command line and the web page is now OptiRemote, with a new
+  icon, its own version numbers and a note that this is not the official TailRemote. File, command, service and
+  registry names, and the macOS and Linux apps, still say TailRemote.
 - Upstream's issue templates, translated READMEs and the workflow that closes pull requests were
   removed, so that reports about this fork do not reach upstream and nobody is sent to the official
   download by mistake.
