@@ -1,7 +1,7 @@
 // The viewer's login against the host's own login code, over 127.0.0.1.
 #include <winsock2.h>
 #include "HostInternal.h"
-#include "../windows/HostClient.h"
+#include "../windows/SignIn.h"
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -121,6 +121,103 @@ void password() {
     CHECK(plain.login(R::NeedPassword, secret, detail) == R::Refused && secret.empty());
 }
 
+void savedCodes() {
+    const viewer::Address desk{false, "192.0.2.1", 7444};
+    const std::string saved = viewer::protectCode(desk, L"A3K9M7");
+    CHECK(!saved.empty() && saved.find("A3K9M7") == std::string::npos);
+    CHECK(viewer::protectCode(desk, L"A3K9M7") != saved); // encrypted, not just encoded
+    std::wstring code;
+    CHECK(viewer::openCode(desk, saved, code) && code == L"A3K9M7");
+    for (const viewer::Address& other : {viewer::Address{true, "192.0.2.1", 7444}, viewer::Address{false, "192.0.2.2", 7444}, viewer::Address{false, "192.0.2.1", 7445}}) {
+        code.clear();
+        CHECK(!viewer::openCode(other, saved, code) && code.empty());
+    }
+    for (const std::string& broken : {std::string(), std::string("?"), std::string("c2VhbGVk"), saved.substr(0, saved.size() / 2)})
+        CHECK(!viewer::openCode(desk, broken, code) && code.empty());
+    CHECK(viewer::protectCode(desk, L"").empty());
+}
+
+void signingIn() {
+    HostState state;
+    state.directCfg.enabled = true;
+    state.directCfg.token = "A3K9M7";
+    Running host;
+    registerDirectAuth(host.server, state);
+    host.server.Get("/api/status", [](const Req&, Res& res) { res.set_content(kStatus, "application/json"); });
+    host.start();
+    std::string saved;
+    std::wstring typed;
+    {
+        viewer::HostClient client(host.address());
+        viewer::SignIn first;
+        CHECK(viewer::signIn(client, typed, "", first) == R::NeedCode && first.protectedCode.empty() && first.rejectedCode.empty());
+        typed = L"WRONG1";
+        viewer::SignIn wrong;
+        CHECK(viewer::signIn(client, typed, "", wrong) == R::Wrong && typed.empty() && wrong.protectedCode.empty() && wrong.rejectedCode.empty());
+        typed = L"A3K9M7";
+        viewer::SignIn right;
+        CHECK(viewer::signIn(client, typed, "", right) == R::Ok && typed.empty() && right.status.displays.size() == 2);
+        saved = right.protectedCode;
+        std::wstring code;
+        CHECK(viewer::openCode(host.address(), saved, code) && code == L"A3K9M7");
+        viewer::SignIn again; // still logged in
+        CHECK(viewer::signIn(client, typed, "", again) == R::Ok && again.protectedCode.empty());
+    }
+    {
+        viewer::HostClient client(host.address()); // the viewer was started again
+        viewer::SignIn in;
+        CHECK(viewer::signIn(client, typed, saved, in) == R::Ok && in.status.displays.size() == 2 && in.protectedCode.empty() && in.rejectedCode.empty());
+    }
+    {
+        std::lock_guard lock(state.mutex);
+        state.directCfg.token = "B4L8N6"; // reset on the host
+    }
+    {
+        viewer::HostClient client(host.address());
+        viewer::SignIn old, fresh;
+        CHECK(viewer::signIn(client, typed, saved, old) == R::Wrong && old.rejectedCode == saved && old.protectedCode.empty());
+        typed = L"B4L8N6"; // what is typed goes before what is saved
+        CHECK(viewer::signIn(client, typed, saved, fresh) == R::Ok && fresh.rejectedCode.empty() && !fresh.protectedCode.empty());
+    }
+}
+
+// What reaches the host, seen from its side.
+void savedCodesStayWhereTheyBelong() {
+    Running host;
+    std::string wants = "auth-required";
+    int codes = 0, passwords = 0;
+    std::string body;
+    int answer = 401;
+    host.server.Get("/api/status", [&](const Req&, Res& res) {
+        res.status = 401;
+        res.set_content("{\"error\":\"Log in.\",\"code\":\"" + wants + "\"}", "application/json");
+    });
+    host.server.Post("/api/auth", [&](const Req& r, Res& res) { ++codes; body = r.body; res.status = answer; res.set_content("{}", "application/json"); });
+    host.server.Post("/api/auth/password", [&](const Req& r, Res& res) { ++passwords; body = r.body; res.set_content("{}", "application/json"); });
+    host.start();
+    viewer::HostClient client(host.address());
+    const std::string saved = viewer::protectCode(host.address(), L"A3K9M7");
+    std::wstring typed;
+
+    viewer::SignIn elsewhere; // saved for another port of the same computer
+    const std::string others = viewer::protectCode({false, "127.0.0.1", host.port == 65535 ? 1 : host.port + 1}, L"A3K9M7");
+    CHECK(viewer::signIn(client, typed, others, elsewhere) == R::NeedCode && codes == 0 && elsewhere.rejectedCode.empty());
+
+    viewer::SignIn wrong; // tried once
+    CHECK(viewer::signIn(client, typed, saved, wrong) == R::Wrong && codes == 1 && body == "{\"token\":\"A3K9M7\"}" && wrong.rejectedCode == saved);
+    CHECK(wrong.detail.find("A3K9M7") == std::string::npos);
+    answer = 429;
+    viewer::SignIn limited; // the host did not look at it, so it may still be right
+    CHECK(viewer::signIn(client, typed, saved, limited) == R::Limited && codes == 2 && limited.rejectedCode.empty());
+
+    wants = "password-required";
+    viewer::SignIn asked, given;
+    CHECK(viewer::signIn(client, typed, saved, asked) == R::NeedPassword && codes == 2 && passwords == 0); // a code is not a password
+    typed = L"a password";
+    viewer::signIn(client, typed, saved, given);
+    CHECK(passwords == 1 && codes == 2 && body == "{\"password\":\"a password\"}" && typed.empty() && given.protectedCode.empty()); // and is not kept
+}
+
 void unreachable() {
     int port;
     { Running gone; gone.start(); port = gone.port; }
@@ -128,6 +225,9 @@ void unreachable() {
     viewer::RemoteStatus status;
     std::string detail;
     CHECK(client.status(status, detail) == R::Unreachable && !detail.empty());
+    std::wstring typed;
+    viewer::SignIn in; // the saved code is not to blame
+    CHECK(viewer::signIn(client, typed, viewer::protectCode(client.address(), L"A3K9M7"), in) == R::Unreachable && in.rejectedCode.empty());
 }
 
 } // namespace
@@ -135,6 +235,9 @@ void unreachable() {
 int main() {
     directNetwork();
     password();
+    savedCodes();
+    signingIn();
+    savedCodesStayWhereTheyBelong();
     unreachable();
     std::puts("test_host_client passed");
 }

@@ -1,7 +1,9 @@
 // OptiRemote for Windows: asks for a host, then shows its screen in a window of its own.
+#include "../core/ConnectLayout.h"
+#include "../core/RecentHosts.h"
 #include "../core/StreamChoice.h"
-#include "HostClient.h"
 #include "Input.h"
+#include "SignIn.h"
 #include "Stream.h"
 #include <bcrypt.h>
 #include <imm.h>
@@ -9,6 +11,7 @@
 #include <timeapi.h>
 #include <windowsx.h>
 #include <cstdio>
+#include <ctime>
 #include <functional>
 
 using namespace viewer;
@@ -49,6 +52,13 @@ std::string newClientId() {
     std::string s;
     for (uint8_t b : raw) { char h[3]; snprintf(h, sizeof(h), "%02x", b); s += h; }
     return s;
+}
+
+std::filesystem::path recentHostsFile() {
+    wchar_t folder[MAX_PATH]{};
+    const DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", folder, MAX_PATH);
+    if (!n || n >= MAX_PATH) return {};
+    return std::filesystem::path(folder) / L"OptiRemote" / L"viewer-hosts.json";
 }
 
 double refreshRateOf(HWND window) {
@@ -101,10 +111,19 @@ Label drawnLabel(const wchar_t* text, HFONT font, int width, int height) {
     return label;
 }
 
-struct Outcome {
+// What was typed as the code or password: one copy, wiped with its last user.
+struct Secret {
+    std::wstring text;
+    ~Secret() { SecureZeroMemory(text.data(), text.capacity() * sizeof(wchar_t)); }
+};
+
+std::wstring recentLine(const RecentHost& host) {
+    const std::string address = host.address.brief();
+    return widen(host.name.empty() ? address : host.name + " (" + address + ")");
+}
+
+struct Outcome : SignIn {
     HostClient::Result result = HostClient::Result::Unreachable;
-    std::string detail;
-    RemoteStatus status;
     size_t display = 0;
     std::string sessionId;
     std::unique_ptr<Stream> stream;
@@ -117,8 +136,7 @@ public:
 
 private:
     static constexpr UINT kOutcome = WM_APP + 50;
-    static constexpr int kAddress = 101, kSecret = 102, kStatus = 103;
-    static constexpr int kAddressLabel = 104, kSecretLabel = 105, kNotice = 106; // 1 and 2 are IDOK and IDCANCEL
+    static_assert(kConnect == IDOK);
     static constexpr UINT kMenuFullscreen = 0x1000, kMenuDisplay = 0x1010, kMenuAttention = 0x1020;
     static constexpr UINT_PTR kTick = 1, kRetry = 2, kHint = 3;
     static constexpr int kMaxRetries = 6;
@@ -134,12 +152,19 @@ private:
     void drawHint();
     void endHint();
 
+    bool typedAddress(Address& out);
+    void showAddress(const Address& address);
+    void showRecent();
+    void matchRecent();
+    void pickRecent(int index);
+    void removeRecent();
+
     void startFromDialog();
-    void startConnect(std::wstring secret);
+    void startConnect(std::shared_ptr<Secret> typed = std::make_shared<Secret>(), std::string savedCode = {});
     void finished(std::unique_ptr<Outcome> outcome);
     void ended(Stream::End why);
     void dropStream();
-    void backToDialog(const std::wstring& message);
+    void backToDialog(const std::wstring& message, bool askSecret = false);
     void later(std::function<void()> work);
 
     void setFullscreen(bool on);
@@ -151,7 +176,10 @@ private:
     std::string clientId_;
     HWND dialog_ = nullptr, video_ = nullptr, hint_ = nullptr;
     HFONT font_ = nullptr;
+    RecentHosts recent_{recentHostsFile()};
     std::shared_ptr<HostClient> client_;
+    std::string protectedCode_; // of the code typed for client_
+    Address streamAddress_;
     std::thread worker_;
     std::unique_ptr<Stream> stream_;
     Input input_;
@@ -190,6 +218,9 @@ bool App::createWindows() {
     dialog_ = CreateWindowExW(WS_EX_CONTROLPARENT, L"OptiRemoteViewerConnect", L"OptiRemote", WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
                               CW_USEDEFAULT, CW_USEDEFAULT, 100, 100, nullptr, nullptr, self, nullptr);
     struct { const wchar_t* cls; const wchar_t* text; DWORD style; int id; } const controls[] = {
+        {L"STATIC", tr(L"최근 접속", L"Recent"), 0, kRecentLabel}, // a screen reader names a control after the text before it
+        {L"LISTBOX", L"", WS_BORDER | WS_TABSTOP | WS_VSCROLL | WS_HSCROLL | LBS_NOTIFY | LBS_WANTKEYBOARDINPUT, kRecent},
+        {L"BUTTON", tr(L"목록에서 지우기", L"Remove from list"), WS_TABSTOP, kRemove},
         {L"STATIC", tr(L"주소", L"Address"), 0, kAddressLabel},
         {L"EDIT", options_.address.c_str(), WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL, kAddress},
         {L"STATIC", tr(L"6자리 코드 또는 원격 비밀번호", L"6-character code or remote password"), 0, kSecretLabel},
@@ -201,7 +232,7 @@ bool App::createWindows() {
     };
     for (const auto& k : controls)
         CreateWindowExW(0, k.cls, k.text, WS_CHILD | WS_VISIBLE | k.style, 0, 0, 10, 10, dialog_, HMENU(INT_PTR(k.id)), self, nullptr);
-    layoutDialog();
+    showRecent();
 
     video_ = CreateWindowExW(0, L"OptiRemoteViewer", L"OptiRemote", WS_OVERLAPPEDWINDOW,
                              CW_USEDEFAULT, CW_USEDEFAULT, 1280, 760, nullptr, nullptr, self, nullptr);
@@ -220,21 +251,96 @@ bool App::createWindows() {
 
 void App::layoutDialog() {
     const UINT dpi = GetDpiForWindow(dialog_);
-    auto px = [&](int v) { return MulDiv(v, int(dpi), 96); };
+    const bool recent = !recent_.list().empty();
+    const ConnectLayout layout = connectLayout(recent, int(dpi));
     NONCLIENTMETRICSW metrics{sizeof(metrics)};
     SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0, dpi);
     const HFONT old = font_;
     font_ = CreateFontIndirectW(&metrics.lfMessageFont);
-    struct { int id, y, h; } const rows[] = {{kAddressLabel, 16, 18}, {kAddress, 36, 26}, {kSecretLabel, 74, 18}, {kSecret, 94, 26}, {IDOK, 136, 30}, {kStatus, 178, 54}, {kNotice, 236, 34}};
-    for (const auto& r : rows) {
-        const HWND h = GetDlgItem(dialog_, r.id);
-        SetWindowPos(h, nullptr, px(16), px(r.y), px(348), px(r.h), SWP_NOZORDER | SWP_NOACTIVATE);
-        SendMessageW(h, WM_SETFONT, WPARAM(font_), TRUE);
+    for (const PartBox& b : layout.boxes) {
+        const HWND h = GetDlgItem(dialog_, b.id);
+        SendMessageW(h, WM_SETFONT, WPARAM(font_), TRUE); // first: the list box rounds its height to whole lines
+        SetWindowPos(h, nullptr, b.x, b.y, b.w, b.h, SWP_NOZORDER | SWP_NOACTIVATE);
     }
+    for (int id : {kRecentLabel, kRecent, kRemove}) ShowWindow(GetDlgItem(dialog_, id), recent ? SW_SHOWNA : SW_HIDE);
+    int widest = 0;
+    const HWND list = GetDlgItem(dialog_, kRecent);
+    const HDC dc = GetDC(list);
+    const HGDIOBJ previous = SelectObject(dc, font_);
+    for (const RecentHost& h : recent_.list()) {
+        SIZE size{};
+        const std::wstring line = recentLine(h);
+        GetTextExtentPoint32W(dc, line.c_str(), int(line.size()), &size);
+        widest = (std::max)(widest, int(size.cx));
+    }
+    SelectObject(dc, previous);
+    ReleaseDC(list, dc);
+    SendMessageW(list, LB_SETHORIZONTALEXTENT, WPARAM(widest + MulDiv(6, int(dpi), 96)), 0);
     if (old) DeleteObject(old);
-    RECT r{0, 0, px(380), px(280)};
+    RECT r{0, 0, layout.width, layout.height}, at{};
     AdjustWindowRectExForDpi(&r, DWORD(GetWindowLongW(dialog_, GWL_STYLE)), FALSE, 0, dpi);
-    SetWindowPos(dialog_, nullptr, 0, 0, r.right - r.left, r.bottom - r.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    GetWindowRect(dialog_, &at);
+    MONITORINFO info{sizeof(info)};
+    GetMonitorInfoW(MonitorFromWindow(dialog_, MONITOR_DEFAULTTONEAREST), &info);
+    if (const LONG lowest = info.rcWork.bottom - (r.bottom - r.top); at.top > lowest) at.top = (std::max)(info.rcWork.top, lowest); // the list makes it taller
+    SetWindowPos(dialog_, nullptr, at.left, at.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+bool App::typedAddress(Address& out) {
+    wchar_t text[300]{};
+    GetDlgItemTextW(dialog_, kAddress, text, 300);
+    return parseAddress(narrow(text), out);
+}
+
+// A code or password typed for another address does not stay in the box.
+void App::showAddress(const Address& address) {
+    Address typed;
+    if (typedAddress(typed) && typed == address) return;
+    SetDlgItemTextW(dialog_, kAddress, widen(address.brief()).c_str());
+    SetDlgItemTextW(dialog_, kSecret, L"");
+}
+
+void App::showRecent() {
+    const HWND list = GetDlgItem(dialog_, kRecent);
+    SendMessageW(list, LB_RESETCONTENT, 0, 0);
+    for (const RecentHost& h : recent_.list()) SendMessageW(list, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(recentLine(h).c_str()));
+    layoutDialog();
+    if (!GetWindowTextLengthW(GetDlgItem(dialog_, kAddress))) pickRecent(0);
+    matchRecent();
+}
+
+// The address box alone says where to connect; the list follows it.
+void App::matchRecent() {
+    Address typed;
+    const bool valid = typedAddress(typed);
+    const auto& all = recent_.list();
+    size_t i = 0;
+    while (i < all.size() && !(valid && all[i].address == typed)) ++i;
+    SendDlgItemMessageW(dialog_, kRecent, LB_SETCURSEL, i < all.size() ? WPARAM(i) : WPARAM(-1), 0);
+    EnableWindow(GetDlgItem(dialog_, kRemove), i < all.size());
+}
+
+void App::pickRecent(int index) {
+    if (index < 0 || size_t(index) >= recent_.list().size()) return;
+    showAddress(recent_.list()[size_t(index)].address);
+    matchRecent();
+}
+
+void App::removeRecent() {
+    const int index = int(SendDlgItemMessageW(dialog_, kRecent, LB_GETCURSEL, 0, 0));
+    if (busy_ || index < 0 || size_t(index) >= recent_.list().size()) return;
+    const Address gone = recent_.list()[size_t(index)].address;
+    const bool saved = recent_.forget(gone);
+    if (client_ && client_->address() == gone) protectedCode_.clear();
+    say(saved ? L"" : tr(L"목록 파일을 바꾸지 못했습니다. 지운 항목이 다시 보일 수 있습니다.", L"Could not change the list file. The entry may come back."));
+    SetDlgItemTextW(dialog_, kSecret, L"");
+    SetDlgItemTextW(dialog_, kAddress, L"");
+    showRecent();
+    pickRecent((std::min)(index, int(recent_.list().size()) - 1));
+    // Enter means connect again, not remove another one.
+    SendDlgItemMessageW(dialog_, kRemove, BM_SETSTYLE, BS_PUSHBUTTON, TRUE);
+    SendDlgItemMessageW(dialog_, IDOK, BM_SETSTYLE, BS_DEFPUSHBUTTON, TRUE);
+    SetFocus(GetDlgItem(dialog_, recent_.list().empty() ? kAddress : kRecent));
 }
 
 void App::title(const wchar_t* state) {
@@ -289,36 +395,34 @@ void App::later(std::function<void()> work) {
 
 void App::startFromDialog() {
     if (busy_) return;
-    wchar_t text[300]{};
-    GetDlgItemTextW(dialog_, kAddress, text, 300);
     Address address;
-    if (!parseAddress(narrow(text), address)) return say(tr(L"주소를 확인해 주세요.", L"Check the address."));
-    if (!client_ || client_->address().origin() != address.origin()) client_ = std::make_shared<HostClient>(address);
-    GetDlgItemTextW(dialog_, kSecret, text, 300);
-    std::wstring secret = text;
-    SecureZeroMemory(text, sizeof(text));
+    if (!typedAddress(address)) return say(tr(L"주소를 확인해 주세요.", L"Check the address."));
+    if (!client_ || client_->address() != address) {
+        client_ = std::make_shared<HostClient>(address);
+        protectedCode_.clear();
+    }
+    auto typed = std::make_shared<Secret>();
+    typed->text.resize(300);
+    typed->text.resize(GetDlgItemTextW(dialog_, kSecret, typed->text.data(), 300));
     SetDlgItemTextW(dialog_, kSecret, L"");
     retries_ = 0;
     h265Broken_ = false;
     displayId_ = narrow(options_.display);
-    startConnect(std::move(secret));
+    const RecentHost* known = recent_.find(address);
+    startConnect(std::move(typed), known ? known->protectedCode : std::string());
 }
 
-void App::startConnect(std::wstring secret) {
+// The saved code comes only from startFromDialog: reconnecting by itself must not repeat a code that may be wrong.
+void App::startConnect(std::shared_ptr<Secret> typed, std::string savedCode) {
     busy_ = true;
     say(tr(L"접속하는 중...", L"Connecting..."));
     EnableWindow(GetDlgItem(dialog_, IDOK), FALSE);
     const double localHz = refreshRateOf(video_);
     const bool h265 = options_.h265 && !h265Broken_, h264 = options_.h264;
-    later([this, client = client_, secret = std::move(secret), localHz, h265, h264, wanted = displayId_, fps = options_.fps]() mutable {
+    later([this, client = client_, typed = std::move(typed), savedCode = std::move(savedCode), localHz, h265, h264, wanted = displayId_, fps = options_.fps]() mutable {
         using R = HostClient::Result;
         auto out = std::make_unique<Outcome>();
-        out->result = client->status(out->status, out->detail);
-        if ((out->result == R::NeedCode || out->result == R::NeedPassword) && !secret.empty()) {
-            out->result = client->login(out->result, secret, out->detail);
-            if (out->result == R::Ok) out->result = client->status(out->status, out->detail);
-        }
-        SecureZeroMemory(secret.data(), secret.size() * sizeof(wchar_t));
+        out->result = signIn(*client, typed->text, savedCode, *out);
         if (out->result == R::Ok && out->status.displays.empty()) { out->result = R::Refused; out->detail = "No display"; }
         if (out->result == R::Ok) {
             const auto& all = out->status.displays;
@@ -354,7 +458,10 @@ void App::finished(std::unique_ptr<Outcome> o) {
         if (o->stream) { o->stream.reset(); later([client = client_, id = o->sessionId] { client->end(id); }); }
         return;
     }
+    if (!o->protectedCode.empty()) protectedCode_ = std::move(o->protectedCode);
+    if (!o->rejectedCode.empty()) recent_.forgetCode(client_->address(), o->rejectedCode);
     if (o->result == R::Ok) {
+        streamAddress_ = client_->address();
         stream_ = std::move(o->stream);
         status_ = std::move(o->status);
         sessionId_ = std::move(o->sessionId);
@@ -366,10 +473,14 @@ void App::finished(std::unique_ptr<Outcome> o) {
     if (retries_ > 0 && (o->result == R::Unreachable || o->result == R::Limited)) return ended(Stream::Lost);
     const std::wstring detail = widen(o->detail);
     switch (o->result) {
-    case R::NeedCode: backToDialog(tr(L"호스트에 보이는 6자리 코드를 입력해 주세요.", L"Enter the 6-character code shown on the host.")); break;
-    case R::NeedPassword: backToDialog(tr(L"호스트의 원격 비밀번호를 입력해 주세요.", L"Enter the host's remote password.")); break;
+    case R::NeedCode: backToDialog(tr(L"호스트에 보이는 6자리 코드를 입력해 주세요.", L"Enter the 6-character code shown on the host."), true); break;
+    case R::NeedPassword: backToDialog(tr(L"호스트의 원격 비밀번호를 입력해 주세요.", L"Enter the host's remote password."), true); break;
     case R::PasswordNotSet: backToDialog(tr(L"호스트에 원격 비밀번호가 아직 없습니다. 호스트에서 먼저 정해 주세요.", L"The host has no remote password yet. Set one there first.")); break;
-    case R::Wrong: backToDialog(tr(L"코드나 비밀번호가 맞지 않습니다.", L"The code or password is wrong.")); break;
+    case R::Wrong:
+        backToDialog(o->rejectedCode.empty() ? tr(L"코드나 비밀번호가 맞지 않습니다.", L"The code or password is wrong.")
+                                             : tr(L"저장된 코드가 맞지 않아 지웠습니다. 호스트에 보이는 새 6자리 코드를 입력해 주세요.",
+                                                  L"The saved code is wrong, so it was removed. Enter the new 6-character code shown on the host."), true);
+        break;
     case R::Limited: backToDialog(tr(L"시도가 너무 많습니다. 잠시 뒤에 다시 해 주세요. ", L"Too many attempts. Try again later. ") + detail); break;
     case R::Unreachable: backToDialog(tr(L"호스트에 연결할 수 없습니다. ", L"Cannot reach the host. ") + detail); break;
     default: backToDialog(tr(L"호스트가 거절했습니다. ", L"The host refused. ") + detail); break;
@@ -398,15 +509,19 @@ void App::ended(Stream::End why) {
     SetTimer(video_, kRetry, UINT(500 << (std::min)(retries_ - 1, 4)), nullptr);
 }
 
-void App::backToDialog(const std::wstring& message) {
+void App::backToDialog(const std::wstring& message, bool askSecret) {
     KillTimer(video_, kRetry);
     if (fullscreen_) setFullscreen(false);
     ShowWindow(video_, SW_HIDE);
     shown_ = false;
     say(message);
+    showAddress(client_->address()); // the message is about this one, and so is a code typed now
+    if (IsIconic(dialog_)) ShowWindow(dialog_, SW_RESTORE);
+    showRecent();
     ShowWindow(dialog_, SW_SHOW);
     SetForegroundWindow(dialog_);
-    SetFocus(GetDlgItem(dialog_, kSecret));
+    const bool listed = SendDlgItemMessageW(dialog_, kRecent, LB_GETCURSEL, 0, 0) != LB_ERR;
+    SetFocus(GetDlgItem(dialog_, listed && !askSecret ? kRecent : kSecret));
 }
 
 void App::setFullscreen(bool on) {
@@ -452,7 +567,7 @@ void App::nextDisplay() {
     while (i < status_.displays.size() && status_.displays[i].id != displayId_) ++i;
     displayId_ = status_.displays[(i + 1) % status_.displays.size()].id;
     dropStream();
-    startConnect({}); // the same client id, so the host ends the old session
+    startConnect(); // the same client id, so the host ends the old session
 }
 
 LRESULT App::dialogMessage(UINT m, WPARAM w, LPARAM l) {
@@ -460,7 +575,15 @@ LRESULT App::dialogMessage(UINT m, WPARAM w, LPARAM l) {
     case WM_COMMAND:
         if (LOWORD(w) == IDOK) startFromDialog();
         else if (LOWORD(w) == IDCANCEL) DestroyWindow(video_);
+        else if (LOWORD(w) == kRemove) removeRecent();
+        else if (w == MAKEWPARAM(kAddress, EN_CHANGE)) matchRecent();
+        else if (w == MAKEWPARAM(kRecent, LBN_SELCHANGE)) pickRecent(int(SendDlgItemMessageW(dialog_, kRecent, LB_GETCURSEL, 0, 0)));
+        else if (w == MAKEWPARAM(kRecent, LBN_DBLCLK)) startFromDialog();
         return 0;
+    case WM_VKEYTOITEM: // a key pressed in the list
+        if (LOWORD(w) != VK_DELETE) return -1;
+        PostMessageW(dialog_, WM_COMMAND, kRemove, 0);
+        return -2;
     case WM_CTLCOLORSTATIC: SetBkMode(HDC(w), TRANSPARENT); return LRESULT(GetSysColorBrush(COLOR_BTNFACE));
     case WM_DPICHANGED: layoutDialog(); return 0;
     case WM_CLOSE: DestroyWindow(video_); return 0;
@@ -477,12 +600,13 @@ LRESULT App::videoMessage(UINT m, WPARAM w, LPARAM l) {
     };
     switch (m) {
     case kOutcome: finished(std::unique_ptr<Outcome>(reinterpret_cast<Outcome*>(l))); return 0;
-    case Stream::kReady:
+    case Stream::kReady: {
         if (!ours) return 0;
+        const bool first = !shown_;
         ready_ = true;
         retries_ = 0;
         cursorDrawn_ = false;
-        if (!shown_) {
+        if (first) {
             shown_ = true;
             ShowWindow(dialog_, SW_HIDE);
             ShowWindow(video_, SW_SHOW);
@@ -492,7 +616,9 @@ LRESULT App::videoMessage(UINT m, WPARAM w, LPARAM l) {
         title();
         input_.setSender(stream_.get());
         updateCapture();
+        if (first && client_->address() == streamAddress_) recent_.remember(streamAddress_, status_.name, protectedCode_, time(nullptr));
         return 0;
+    }
     case Stream::kEnded: if (ours) ended(Stream::End(w)); return 0;
     case Stream::kCursor: if (ours) { cursor_ = w ? LoadCursorW(nullptr, reinterpret_cast<LPCWSTR>(w)) : nullptr; PostMessageW(video_, WM_SETCURSOR, WPARAM(video_), MAKELPARAM(HTCLIENT, 0)); } return 0;
     case Stream::kCursorDrawn: if (ours) cursorDrawn_ = w != 0; return 0;
@@ -543,7 +669,7 @@ LRESULT App::videoMessage(UINT m, WPARAM w, LPARAM l) {
         break;
     case WM_TIMER:
         if (w == kTick) { updateCapture(); if (hint_) drawHint(); }
-        else if (w == kRetry) { KillTimer(video_, kRetry); if (!busy_) startConnect({}); }
+        else if (w == kRetry) { KillTimer(video_, kRetry); if (!busy_) startConnect(); }
         else if (w == kHint) endHint();
         return 0;
     case WM_ERASEBKGND:
@@ -570,7 +696,7 @@ int App::run() {
     if (!createWindows()) return 1;
     ShowWindow(dialog_, SW_SHOW);
     if (!options_.address.empty()) startFromDialog();
-    else SetFocus(GetDlgItem(dialog_, kAddress));
+    else SetFocus(GetDlgItem(dialog_, recent_.list().empty() ? kAddress : kRecent));
     MSG m;
     while (GetMessageW(&m, nullptr, 0, 0) > 0) {
         if (IsDialogMessageW(dialog_, &m)) continue;

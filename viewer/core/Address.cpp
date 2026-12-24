@@ -22,6 +22,14 @@ std::string Address::authority() const {
     return port == (https ? 443 : 80) ? host : host + ":" + std::to_string(port);
 }
 
+std::string Address::brief() const {
+    for (const std::string& text : {host, host + ":" + std::to_string(port)}) {
+        Address read;
+        if (parseAddress(text, read) && read == *this) return text;
+    }
+    return full();
+}
+
 bool parseAddress(std::string_view text, Address& out) {
     while (!text.empty() && std::isspace(uint8_t(text.front()))) text.remove_prefix(1);
     while (!text.empty() && std::isspace(uint8_t(text.back()))) text.remove_suffix(1);
