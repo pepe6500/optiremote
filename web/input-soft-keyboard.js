@@ -112,6 +112,15 @@ export function installSoftKeyboard({
     resetField();
   }
 
+  // Android keyboards end the composition and press Enter in the same breath. The text has to leave first.
+  function flushComposition() {
+    if (!compositionTimer) return;
+    clearTimeout(compositionTimer);
+    compositionTimer = 0;
+    if (compositionCancelled) resetField();
+    else flushText();
+  }
+
   softKeyboard.addEventListener('beforeinput', (event) => {
     if (event.isComposing) return;
     const special = {
@@ -122,6 +131,7 @@ export function installSoftKeyboard({
     }[event.inputType];
     if (special && event.cancelable) {
       event.preventDefault();
+      flushComposition();
       keyTap(special);
     }
   });
@@ -148,11 +158,7 @@ export function installSoftKeyboard({
       return;
     }
     if (compositionTimer) clearTimeout(compositionTimer);
-    compositionTimer = setTimeout(() => {
-      compositionTimer = 0;
-      if (compositionCancelled) resetField();
-      else flushText();
-    }, 0);
+    compositionTimer = setTimeout(flushComposition, 0);
   });
   softKeyboard.addEventListener('blur', cancelSoftKeyboard);
 
