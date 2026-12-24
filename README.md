@@ -18,7 +18,7 @@
 
 ## 내려받기 (Windows x64)
 
-[Releases](https://github.com/pepe6500/optiremote/releases)에서 받습니다. 이름의 `<버전>` 자리에는 `0.4.0` 같은 번호가 들어갑니다.
+[Releases](https://github.com/pepe6500/optiremote/releases)에서 받습니다. 이름의 `<버전>` 자리에는 `0.4.1` 같은 번호가 들어갑니다.
 
 | 파일 | 어디에 쓰나 |
 | :--- | :--- |
@@ -96,7 +96,7 @@ tailremote status             # 비밀번호가 정해졌는지, 주소가 무�
 - 화면에 보이는 이름은 OptiRemote지만 설치 폴더, 실행 파일(`TailRemote.exe`), 명령(`tailremote`), 윈도우 서비스와 레지스트리 이름은 원본과 같은 `TailRemote`입니다. 원본의 변경을 받아 오기 쉽게 하려고 남겨 두었습니다. 그래서 공식 버전과 함께 설치할 수 없습니다.
 - 버전 번호는 이 포크의 것입니다. 원본의 버전 번호와 비교할 수 없습니다.
 - TailRemote의 전용 앱(iPad, Android, Steam)은 비밀번호 단계를 모르므로 브라우저로 접속하세요.
-- LAN 모드(Direct Network)는 이 비밀번호를 묻지 않고, 원본 그대로 6자리 접속 코드를 씁니다. 원본은 Tailscale이 없으면 이 모드를 저절로 켜지만 OptiRemote는 직접 켜기 전에는 켜지 않습니다. 공식 버전을 쓰던 컴퓨터라면 `tailremote status`에 `Direct: enabled`가 나오는지 확인하고, 필요 없으면 `tailremote direct off`로 끄세요.
+- LAN 모드(Direct Network)는 이 비밀번호를 묻지 않고, 원본 그대로 6자리 접속 코드를 씁니다. 코드는 창의 LAN / VPN 탭에서 직접 연결을 켜면 "접속 코드"로 바로 보입니다. 원본은 Tailscale이 없으면 이 모드를 저절로 켜지만 OptiRemote는 직접 켜기 전에는 켜지 않습니다. 공식 버전을 쓰던 컴퓨터라면 `tailremote status`에 `Direct: enabled`가 나오는지 확인하고, 필요 없으면 `tailremote direct off`로 끄세요.
 
 비밀번호를 어떻게 저장하고 확인하는지는 [SECURITY.md](SECURITY.md), 원본과 달라진 점은 [NOTICE.md](NOTICE.md)에 있습니다.
 

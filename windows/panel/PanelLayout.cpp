@@ -92,6 +92,13 @@ bool isTailscaleUnexpectedError() {
            model.networkError != L"Tailscale is reconnecting...";
 }
 
+static std::wstring currentDirectCode() {
+    return model.directEnabled ? directCodeFromShareUrl(currentDirectShareUrl()) : std::wstring();
+}
+
+// Extra height the access code row adds to the expanded Direct card.
+static int directCodeShift() { return currentDirectCode().empty() ? 0 : 36; }
+
 float desiredCardHeight() {
     if (shareTab == ShareTab::Tailscale) {
         if (!model.url.empty())
@@ -99,7 +106,7 @@ float desiredCardHeight() {
         return (isTailscaleHttpsRequired() || isTailscaleUnexpectedError()) ? 114.0f : 72.0f;
     }
     if (model.directEnabled)
-        return model.directError.empty() ? 182.0f : 224.0f;
+        return (model.directError.empty() ? 182.0f : 224.0f) + float(directCodeShift());
     return model.directError.empty() ? 72.0f : 114.0f;
 }
 
@@ -239,11 +246,19 @@ void layout() {
             std::max(116, width - 72));
         putScrollable(DirCopyAiBtn, 36, cardTop + 68, dirAiW, 30);
     }
-    putScrollable(DirAddrCombo, 36, cardTop + 88 + dirErrShift, std::min(220, width - 170), 28);
-    putScrollable(NoInterface, 36, cardTop + 92 + dirErrShift, std::min(260, width - 160), 20);
-    putScrollable(DirCopyBtn, 36, cardTop + 127 + dirErrShift, 116, 30);
-    putScrollable(DirResetBtn, 160, cardTop + 127 + dirErrShift, 34, 30);
-    putScrollable(DirQrBtn, width - 36 - 88, cardTop + 78 + dirErrShift, 88, 88);
+    {
+        float scaleF = float(dpi * textScale) / 9600.0f;
+        int codeLabelW = std::min(
+            int(std::ceil(measureTextWidth(controls[DirCodeLabel].text, fmtMedium.Get()) / scaleF)) + 2, width - 184);
+        putScrollable(DirCodeLabel, 36, cardTop + 70 + dirErrShift, codeLabelW, 34);
+        putScrollable(DirCode, 36 + codeLabelW + 12, cardTop + 70 + dirErrShift, width - 84 - codeLabelW, 34);
+    }
+    const int dirBodyShift = dirErrShift + directCodeShift();
+    putScrollable(DirAddrCombo, 36, cardTop + 88 + dirBodyShift, std::min(220, width - 170), 28);
+    putScrollable(NoInterface, 36, cardTop + 92 + dirBodyShift, std::min(260, width - 160), 20);
+    putScrollable(DirCopyBtn, 36, cardTop + 127 + dirBodyShift, 116, 30);
+    putScrollable(DirResetBtn, 160, cardTop + 127 + dirBodyShift, 34, 30);
+    putScrollable(DirQrBtn, width - 36 - 88, cardTop + 78 + dirBodyShift, 88, 88);
 
     layoutDevices();
 
@@ -339,6 +354,7 @@ void render(bool forceLayout) {
         appliedLanguage = model.language;
         fonts();
         set(SectionLabel, T(tv::i18n::Key::SectionShareThisPc));
+        set(DirCodeLabel, T(tv::i18n::Key::DirectCodeLabel));
         set(TsOpenConsole, T(tv::i18n::Key::TailscaleOpenConsole));
         set(PeersTitle, T(tv::i18n::Key::SectionMyDevices));
         set(RemoteUnlock, T(tv::i18n::Key::RemoteUnlockLabel));
@@ -454,6 +470,10 @@ void render(bool forceLayout) {
         invalidateControl(DirQrBtn);
     }
 
+    const std::wstring code = currentDirectCode();
+    set(DirCode, code);
+    showIfChanged(DirCodeLabel, showExpanded && !code.empty());
+    showIfChanged(DirCode, showExpanded && !code.empty());
     showIfChanged(DirectTitle, showDirect);
     showIfChanged(DirectSubtitle, showDirect);
     showIfChanged(DirToggle, showDirect);

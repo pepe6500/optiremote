@@ -72,7 +72,7 @@ enum ID {
     TsOpenConsole = 31,
     TsCopyAiBtn = 32,
     DirCopyAiBtn = 33,
-    StatusLabel, SectionLabel, HostLabel, HintLabel, DirectTitle, DirectSubtitle, NoInterface,
+    StatusLabel, SectionLabel, HostLabel, HintLabel, DirectTitle, DirectSubtitle, NoInterface, DirCodeLabel, DirCode,
     PeersTitle, EmptyLabel, FirstPeer
 };
 enum PortPopID { PortEdit = 151, PortApply = 152 };
@@ -99,7 +99,7 @@ struct ThemeState {
     bool drawingPanel = false;
     ComPtr<IDWriteFactory> dwFactory;
     ComPtr<IDWriteTextFormat> fmtRegular, fmtMedium, fmtSemiBold, fmtSmall, fmtHost, fmtPeer, fmtMono,
-        fmtTabMedium, fmtTabSemiBold;
+        fmtTabMedium, fmtTabSemiBold, fmtCode;
     ComPtr<ID2D1Bitmap> cardShadowBmp, btnGlowBmp, greenGlowBmp, compactGlowBmp;
     int shadowDpi = 0;
     bool shadowDark = false;

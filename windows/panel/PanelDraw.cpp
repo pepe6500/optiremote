@@ -17,14 +17,15 @@ static void drawControl(int id) {
 
     if (id == SectionLabel || id == HostLabel || id == HintLabel ||
         id == DirectTitle || id == DirectSubtitle || id == NoInterface ||
-        id == PeersTitle || id == EmptyLabel) {
+        id == DirCodeLabel || id == DirCode || id == PeersTitle || id == EmptyLabel) {
         IDWriteTextFormat *fmt = id == HostLabel || id == DirectTitle         ? fmtHost.Get()
-                                 : id == SectionLabel || id == PeersTitle    ? fmtMedium.Get()
+                                 : id == SectionLabel || id == PeersTitle || id == DirCodeLabel ? fmtMedium.Get()
+                                 : id == DirCode                             ? fmtCode.Get()
                                  : id == DirectSubtitle || id == NoInterface ? fmtSmall.Get()
                                                                                         : fmtRegular.Get();
         bool isErrHint = (id == HintLabel && model.url.empty() && !model.networkError.empty()) ||
                          (id == DirectSubtitle && !model.directError.empty());
-        COLORREF col = id == HostLabel || id == DirectTitle ? ink
+        COLORREF col = id == HostLabel || id == DirectTitle || id == DirCode ? ink
                        : isErrHint                                                         ? warnOrange
                                                                                            : muted;
         drawText(controls[id].text, fmt, 0.0f, 0.0f, float(bw), float(bh), col);
@@ -594,7 +595,7 @@ void paint() {
         rt->PushAxisAlignedClip(D2D1::RectF(0, float(px(82)-scrollY), float(client.right),
                                             pxf(82 + cardH)-scrollY), D2D1_ANTIALIAS_MODE_ALIASED);
         for (int id : {HostLabel, HintLabel, Copy, QR, TsOpenConsole, TsCopyAiBtn, DirectTitle, DirToggle,
-                       DirectSubtitle, DirCopyAiBtn, DirPortPill, DirAddrCombo, NoInterface, DirCopyBtn, DirResetBtn,
+                       DirectSubtitle, DirCopyAiBtn, DirPortPill, DirCodeLabel, DirCode, DirAddrCombo, NoInterface, DirCopyBtn, DirResetBtn,
                        DirQrBtn})
             drawControl(id);
         rt->PopAxisAlignedClip();

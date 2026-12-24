@@ -585,6 +585,8 @@ void initThemeFonts() {
     theme.fmtTabSemiBold = makeFmt(12.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
     theme.fmtPeer = makeFmt(14.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
     theme.fmtHost = makeFmt(15.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+    theme.dwFactory->CreateTextFormat(L"Consolas", nullptr, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STYLE_NORMAL,
+                                      DWRITE_FONT_STRETCH_NORMAL, std::round(pxf(26.0f)), locale, &theme.fmtCode);
     theme.dwFactory->CreateTextFormat(L"Cascadia Mono", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
                                       DWRITE_FONT_STRETCH_NORMAL, std::round(pxf(11.5f)), locale, &theme.fmtMono);
     if (!theme.fmtMono) {
@@ -607,6 +609,7 @@ void releaseRenderResources() {
     theme.fmtPeer.Reset();
     theme.fmtHost.Reset();
     theme.fmtMono.Reset();
+    theme.fmtCode.Reset();
     theme.hwndRT.Reset();
     theme.d2dRT.Reset();
     theme.renderTargetPolicy.reset();
