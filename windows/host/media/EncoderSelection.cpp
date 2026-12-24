@@ -79,7 +79,7 @@ bool measure(Encoder& enc, ID3D11Texture2D* sample, const uint8_t* nv12, int fps
 }
 } // namespace
 
-std::unique_ptr<Encoder> selectEncoder(ID3D11Texture2D* sample, UINT vendor, VideoCodec codec, int fps, int bitrate,
+std::unique_ptr<Encoder> selectEncoder(ID3D11Texture2D* sample, UINT /*vendor*/, VideoCodec codec, int fps, int bitrate,
                                       std::string& implementation, const std::vector<std::string>& failed,
                                       std::string* err, H264Profile h264Profile, bool hdr) {
     ComPtr<ID3D11Device> source;
@@ -120,9 +120,12 @@ std::unique_ptr<Encoder> selectEncoder(ID3D11Texture2D* sample, UINT vendor, Vid
         }
         ranked.push_back({std::move(c), metrics});
     };
-    for (auto& name : encoders(vendor, codec)) {
+    std::string unopenable;
+    // The GPU that holds the frame decides, not the one that owns the display.
+    for (auto& name : encoders(info.VendorId, codec)) {
         tryCandidate({name, name, source}, true);
         if (ready) return ready;
+        if (!ranked.empty() && skipRemainingEncoders(ranked.back().candidate.name, ranked.back().metrics, fps)) break;
     }
     std::vector<EncoderMetrics> captureMetrics;
     captureMetrics.reserve(ranked.size());
@@ -145,8 +148,10 @@ std::unique_ptr<Encoder> selectEncoder(ID3D11Texture2D* sample, UINT vendor, Vid
             ComPtr<ID3D10Multithread> guard;
             if (SUCCEEDED(device.As(&guard))) guard->SetMultithreadProtected(TRUE);
             for (auto& name : encoders(d.VendorId, codec)) {
+                const size_t tried = ranked.size();
                 tryCandidate({name, name + " (GPU " + std::to_string(i) + ")", device}, false);
                 if (ready) return ready;
+                if (ranked.size() > tried && skipRemainingEncoders(name, ranked.back().metrics, fps)) break;
             }
         }
     }
@@ -160,6 +165,13 @@ std::unique_ptr<Encoder> selectEncoder(ID3D11Texture2D* sample, UINT vendor, Vid
             cache[key] = implementation;
             return encoder;
         }
+        if (isDirectNvencEncoder(m.candidate.name)) unopenable = m.candidate.label;
+    }
+    if (!unopenable.empty()) {
+        // It passed the probe but did not open again, and other encoders were skipped because of it. Try them now.
+        auto retry = failed;
+        retry.push_back(unopenable);
+        return selectEncoder(sample, info.VendorId, codec, fps, bitrate, implementation, retry, err, h264Profile, hdr);
     }
     if (codec == VideoCodec::H265) {
         if (err) *err = "No hardware HEVC encoder available";
@@ -230,6 +242,8 @@ std::unique_ptr<Encoder> selectNv12Encoder(int width, int height, VideoCodec cod
             ComPtr<ID3D10Multithread> guard;
             if (SUCCEEDED(device.As(&guard))) guard->SetMultithreadProtected(TRUE);
             for (auto& name : encoders(d.VendorId, codec)) {
+                // Frames that arrive in CPU memory (GDI capture) stay on Media Foundation.
+                if (isDirectNvencEncoder(name)) continue;
                 Candidate c{name, name + " (GPU " + std::to_string(i) + ")", device};
                 if (std::find(failed.begin(), failed.end(), c.label) != failed.end()) continue;
                 std::string candErr;

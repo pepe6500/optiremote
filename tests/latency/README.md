@@ -43,6 +43,7 @@ py analyze.py out/a.json
 | `--relay=<ms>` | 127.0.0.1 중계기로 한쪽마다 이만큼 늦춘다(왕복은 두 배) |
 | `--jitter=<ms>`, `--loss=<%>` | 중계기에 지연 흔들림(평균값)과 영상 쪽 패킷 손실을 더한다. `--relay`와 함께 쓴다 |
 | `--rounds`, `--seconds` | 횟수와 한 번의 길이(최대 18초) |
+| `--sweep=<ms>` | 호스트에서 접속 화면으로 가는 지연을 0과 이 값 사이에서 천천히 오르내린다. 모니터 한 주기(75Hz면 13.3)를 주면 한 PC에서 재도 두 화면의 주기가 묶이지 않는다. 인코딩처럼 한 주기보다 작은 차이를 견줄 때 쓴다. `--relay`와 함께 쓴다 |
 | `--hz=<Hz>` | 주 모니터의 주기가 이와 다르면 재지 않고 멈춘다 |
 | `--maxcpu` | 시작 전 CPU 사용률이 이보다 높으면 기다린다(기본 40) |
 | `--dda=DISPLAY2` | 호스트 모니터의 실제 합성 시각을 데스크톱 복제로 함께 잰다 |
@@ -51,8 +52,19 @@ py analyze.py out/a.json
 
 DDA를 켜면 GPU 부담이 늘어 인코딩이 느려진다. 기준값은 DDA 없이 잰다.
 
-`batch.sh`는 여러 조건을 차례로 돌린다. `encbench/`는 Media Foundation과 NVENC 직접 호출을 같은 그림으로 비교한다
-(`nvEncodeAPI.h`는 FFmpeg/nv-codec-headers의 MIT 라이선스 파일이며 저장소에 넣지 않는다).
+`batch.sh`는 여러 조건을 차례로 돌린다. `encbench/`는 Media Foundation과 NVENC 직접 호출을 같은 그림으로 비교한다. 창도 입력도 없다.
+
+```sh
+powershell -File encbench/build.ps1 -Source <소스> -Build <build.ps1의 Cache> -Out out/encbench
+out/encbench/encbench.exe enc=product pattern=scroll              # 시간. enc=mf와 번갈아 여러 번 잰다
+out/encbench/encbench.exe enc=product interval=200-400 frames=90 skip=40   # 드문드문 보낼 때
+py encbench/quality.py out/encbench/encbench.exe out/q configs="mf;product"  # PSNR/SSIM. ffmpeg가 필요하다
+```
+
+`enc=product`는 제품의 직접 호출 인코더, `enc=nv`는 설정을 바꿔 보는 시험 코드다. 인자는 `encbench.cpp` 위쪽에 적혀 있다.
+같은 설정도 GPU 클럭에 따라 네 배까지 달라진다. 인코더가 할 일이 줄면 드라이버가 클럭도 낮추므로 시간만 보고 비교하지 않는다.
+`gpu=1 load=product bg=4`로 클럭과 전력을 함께 적고, 시작 전 값이 이미 높으면(P8이 아니면) 다른 프로그램이 클럭을 잡고 있는 것이니 버린다.
+`input=1`은 원격 입력이 있을 때처럼 제품의 클럭 유지(`GpuBoost`)를 켠다.
 
 ## 윈도우 전용 접속 프로그램
 

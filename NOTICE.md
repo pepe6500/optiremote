@@ -28,6 +28,11 @@ OptiRemote was first named KeyTail.
   full screen (`viewer/`). It is not part of the installers.
 - tailrtc can also be the receiving side of a connection, in a separate library that the hosts do not
   link (`tailrtc/src/viewer*`, `tailrtc/include/tailrtc_viewer.h`).
+- On NVIDIA GPUs the Windows host calls the NVENC encoder directly instead of through Media Foundation, and uses its
+  fastest preset whenever that does not cost picture quality. Media Foundation is still used on other GPUs and when
+  direct NVENC is not available or fails (`windows/host/media/Nvenc*`).
+- While the viewer is sending input, and for ten seconds after, the Windows host asks an NVIDIA GPU that it encodes on
+  for full clocks. This uses more power during that time and is not done on battery (`windows/host/media/GpuBoost.*`).
 - LAN mode (Direct Network), which does not ask for that password, is never turned on by itself.
 - The hosts no longer ask upstream's server for updates.
 - Translations are served by the host instead of upstream's CDN.
