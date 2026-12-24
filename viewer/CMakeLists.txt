@@ -20,10 +20,14 @@ add_library(viewer_windows STATIC
   windows/Presenter.cpp
   windows/SignIn.cpp
   windows/Stream.cpp
+  windows/Update.cpp
+  ../windows/host/HttpClient.cpp
+  ../windows/host/updater/SignedUpdate.cpp
+  ../windows/host/updater/UpdateTrust.cpp
 )
-target_include_directories(viewer_windows PRIVATE ../windows/host/json)
+target_include_directories(viewer_windows PUBLIC ../windows/host PRIVATE ../windows/host/json)
 target_compile_definitions(viewer_windows PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE _WIN32_WINNT=0x0A00)
-target_link_libraries(viewer_windows PUBLIC viewer_core tailrtc_viewer d3d11 dxgi dxguid winhttp crypt32 user32 normaliz)
+target_link_libraries(viewer_windows PUBLIC viewer_core tailrtc_viewer bcrypt d3d11 dxgi dxguid winhttp crypt32 user32 normaliz version)
 
 add_executable(OptiRemoteViewer WIN32 windows/Main.cpp ../windows/Packaging/Icon.rc)
 target_link_libraries(OptiRemoteViewer PRIVATE viewer_windows bcrypt gdi32 imm32 ole32 shell32 winmm)
@@ -47,4 +51,7 @@ if(TAILREMOTE_BUILD_TESTS)
   add_executable(test_host_client tests/test_host_client.cpp windows/HostClient.cpp windows/SignIn.cpp core/Address.cpp)
   target_link_libraries(test_host_client PRIVATE host winhttp crypt32 normaliz)
   add_test(NAME test_host_client COMMAND test_host_client)
+  add_executable(test_viewer_update tests/test_viewer_update.cpp windows/Update.cpp)
+  target_link_libraries(test_viewer_update PRIVATE host)
+  add_test(NAME test_viewer_update COMMAND test_viewer_update)
 endif()
