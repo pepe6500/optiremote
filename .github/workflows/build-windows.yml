@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - main
+      - auto-update # 임시
     paths:
       - 'windows/**'
       - 'tailrtc/**'
