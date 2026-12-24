@@ -32,7 +32,7 @@ constexpr UINT kInstallDoneMsg = WM_APP + 1;
 
 enum ControlId {
     IdClose = 10, IdRemoteUnlock = 11, IdDesktopShortcut = 12, IdChangeDir = 13,
-    IdPrivacy = 14, IdAction = 15
+    IdLicense = 14, IdAction = 15
 };
 
 enum class Mode { Install, Uninstall };
@@ -49,7 +49,7 @@ std::wstring gErrorMsg;
 std::string gLang;
 HWND gWnd = nullptr, gHot = nullptr;
 HWND gCloseBtn = nullptr, gRemoteBtn = nullptr, gDesktopBtn = nullptr, gChangeBtn = nullptr,
-     gPrivacyBtn = nullptr, gActionBtn = nullptr;
+     gLicenseBtn = nullptr, gActionBtn = nullptr;
 int gDpi = 96, gTextScale = 100;
 bool gDark = false, gHighContrast = false;
 COLORREF cBg, cCard, cLine, cInk, cMuted, cAccent, cAccentText, cGood, cWarn;
@@ -340,8 +340,8 @@ void layoutControls() {
         MoveWindow(gDesktopBtn, px(48), px(154), cw - px(96), px(28), TRUE);
         MoveWindow(gChangeBtn, cw - px(48) - px(68), px(206), px(68), px(22), TRUE);
     }
-    ShowWindow(gPrivacyBtn, gMode == Mode::Install ? SW_SHOWNA : SW_HIDE);
-    MoveWindow(gPrivacyBtn, px(28), ch - px(58), px(128), px(28), TRUE);
+    ShowWindow(gLicenseBtn, gMode == Mode::Install ? SW_SHOWNA : SW_HIDE);
+    MoveWindow(gLicenseBtn, px(28), ch - px(58), px(128), px(28), TRUE);
 
     int actW = px(144), actH = px(38);
     MoveWindow(gActionBtn, cw - px(28) - actW, ch - px(64), actW, actH, TRUE);
@@ -551,7 +551,7 @@ void drawButtonItem(const DRAWITEMSTRUCT &d) {
         gRT->Clear(d2dColor(cCard));
         drawText(txt, gFmtSmall.Get(), 0.0f, 0.0f, float(bw), float(bh), hot ? cAccent : cMuted,
                  DWRITE_TEXT_ALIGNMENT_TRAILING);
-    } else if (d.CtlID == IdPrivacy) {
+    } else if (d.CtlID == IdLicense) {
         gRT->Clear(d2dColor(cBg));
         drawText(txt, gFmtSmall.Get(), 0.0f, 0.0f, float(bw), float(bh), hot ? cInk : cMuted);
     } else if (d.CtlID == IdAction) {
@@ -590,7 +590,7 @@ LRESULT CALLBACK wndProc(HWND w, UINT msg, WPARAM a, LPARAM b) {
         gRemoteBtn = makeBtn(IdRemoteUnlock, T(i18n::Key::InstRemoteUnlockOpt));
         gDesktopBtn = makeBtn(IdDesktopShortcut, T(i18n::Key::InstDesktopShortcutOpt));
         gChangeBtn = makeBtn(IdChangeDir, T(i18n::Key::InstChangeFolder));
-        gPrivacyBtn = makeBtn(IdPrivacy, T(i18n::Key::InstPrivacyLink));
+        gLicenseBtn = makeBtn(IdLicense, T(i18n::Key::InstLicenseLink));
         gActionBtn = makeBtn(IdAction, T(i18n::Key::InstInstallBtn));
         layoutControls();
         return 0;
@@ -657,8 +657,8 @@ LRESULT CALLBACK wndProc(HWND w, UINT msg, WPARAM a, LPARAM b) {
             pickInstallFolder();
             return 0;
         }
-        if (id == IdPrivacy) {
-            ShellExecuteW(w, L"open", L"https://tailremote.com/privacy", nullptr, nullptr, SW_SHOWNORMAL);
+        if (id == IdLicense) {
+            ShellExecuteW(w, L"open", L"https://www.gnu.org/licenses/agpl-3.0.html", nullptr, nullptr, SW_SHOWNORMAL);
             return 0;
         }
         if (id == IdAction) {
