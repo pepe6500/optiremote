@@ -140,7 +140,8 @@ int main(int argc, char** argv) {
     }).detach();
     SetTimer(window, 1, 20000, nullptr);
     bool said = false;
-    for (MSG m; !done && !ended && GetMessageW(&m, nullptr, 0, 0) > 0; DispatchMessageW(&m)) {
+    for (MSG m; !done && !ended && GetMessageW(&m, nullptr, 0, 0) > 0;) {
+        DispatchMessageW(&m);
         if (ready && !said) { said = true; std::printf("READY %d %dx%d\n", fps, d->width, d->height); std::fflush(stdout); }
         if (m.message == WM_APP + 60) {
             const uint64_t at = tailrtc_viewer_now_us();

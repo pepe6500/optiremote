@@ -144,6 +144,7 @@ async function main() {
   }
   host.say('quit');
   await Promise.race([new Promise((r) => host.on('exit', r)), sleep(30000)]);
+  if (!result.rounds.some((r) => r.presses.length)) throw new Error('입력을 한 번도 보내지 못했다');
   writeFileSync(outFile, JSON.stringify(result));
   log('saved', outFile);
 }

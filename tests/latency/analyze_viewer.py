@@ -1,13 +1,14 @@
 """run-viewer.mjs 결과를 단계별 지연으로 내고 run.mjs(크롬) 결과와 비교한다.
 사용: py analyze_viewer.py <접속기.json>[,...] [<크롬.json>[,...]]"""
-import json, random, statistics as st, sys
+import json, os, random, statistics as st, sys
 
 import analyze
 
 
 def viewer_samples(path):
     d = json.load(open(path, encoding="utf-8"))
-    rows = analyze.load_trace(path[:-5] + ".trace.bin")
+    trace = path[:-5] + ".trace.bin"
+    rows = analyze.load_trace(trace) if os.path.exists(trace) else []  # 호스트 기록이 없으면 호스트 안의 단계만 빠진다
     encoded = {}
     for t, tag, rtp, *_ in rows:
         if tag in ("SUBMIT", "OUT", "SEND"):
