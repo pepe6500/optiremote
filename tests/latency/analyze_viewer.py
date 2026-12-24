@@ -18,7 +18,7 @@ def usable(r):
 
 
 def condition(d):
-    return {k: d.get(k, 0) for k in ("mode", "relayOneWayMs", "jitterMs", "lossPct", "sweepMs")} | {"host": d.get("host") or d.get("hostExe")}
+    return {k: d.get(k, 0) for k in ("mode", "relayOneWayMs", "jitterMs", "lossPct", "sweepMs")} | {"dda": bool((d.get("dda") or {}).get("viewer")), "host": d.get("host") or d.get("hostExe")}
 
 
 def viewer_samples(path):
@@ -45,15 +45,20 @@ def viewer_samples(path):
                 unseen += 1
                 continue
             painted = key["painted"] / 1000.0
+            s = {"key": press, "msg": key["msg"] / 1000.0, "painted": painted}
+            hit = next((v for v in (d.get("dda") or {}).get("viewer", []) if v["v"] == key["n"] and 0 < v["got"] - painted < 1600), None)
+            if hit:
+                s["viewer_pres"] = hit["pres"]
             # 누른 번호가 처음 보인 프레임. 번호를 못 읽은 프레임이 바로 앞에 있으면 언제 처음 보였는지 모르므로 뺀다.
             near = [f for f in frames if 0 < f[6] / 1000.0 - painted < 1000]
             at = next((j for j, f in enumerate(near) if f[1] == key["n"]), None)
             if at is None or (at and near[at - 1][1] < 0):
                 unseen += 1
+                if hit:
+                    samples.append(s)  # DXGI가 표시 시각을 알려 주지 않았어도 DDA가 본 시각은 있다
                 continue
             rtp, _, first, last, decoded, presented, displayed = near[at]
-            s = {"key": press, "msg": key["msg"] / 1000.0, "painted": painted, "first": first / 1000.0, "last": last / 1000.0,
-                 "decoded": decoded / 1000.0, "pres": presented / 1000.0, "exp": displayed / 1000.0}
+            s |= {"first": first / 1000.0, "last": last / 1000.0, "decoded": decoded / 1000.0, "pres": presented / 1000.0, "exp": displayed / 1000.0}
             for tag in ("SUBMIT", "OUT", "SEND"):
                 if (tag, rtp) in encoded:
                     s[tag] = encoded[(tag, rtp)]
@@ -130,19 +135,24 @@ def main():
         print(f"## 크롬 {d['label']}  표본 {len(s)} CPU {[x['cpuPct'] for x in d['rounds']]} 요청 {d['page'].get('offerFps')}")
         endpoint("크롬", [x["exp"] for x in s], comp, 1000 / d["display"]["hz"])
     print("조건", conditions[0], "| 뺀 회차:", ", ".join(dropped) or "없음", f"| 뺀 크롬 표본 {bad}")
-    if ours:
+    timed = [s for s in ours if "exp" in s]
+    if timed:
         period = st.median(gaps)  # 모니터 주기만큼의 fps를 받으므로 표시 간격의 중앙값이 접속기 모니터의 한 주기다
-        endpoint("접속기", [s["exp"] for s in ours], composed, period)
+        endpoint("접속기", [s["exp"] for s in timed], composed, period)
         spread("받음 → 화면 주기 시작, 모든 프레임", phases, period)
-        spread("표시 명령 → 화면 주기 시작, 표본", [s["exp"] - s["pres"] for s in ours], period)
+        spread("표시 명령 → 화면 주기 시작, 표본", [s["exp"] - s["pres"] for s in timed], period)
     if not ours or not chrome:
         return
-    spread("크롬 받음 → 예상 표시, 표본", [s["exp"] - s["recv"] for s in chrome], period)
+    if timed:
+        spread("크롬 받음 → 예상 표시, 표본", [s["exp"] - s["recv"] for s in chrome], period)
     if any(c != conditions[0] for c in conditions):
         sys.exit("조건이 서로 달라 견주지 않는다: " + str(conditions))
     rng = random.Random(1)
-    for name, a, b, first in (("입력 → 표시", "key", "exp", "key"), ("받음 → 표시", "last", "exp", "recv")):
-        mine, theirs = [s[b] - s[a] for s in ours], [s[b] - s[first] for s in chrome]
+    for name, a, b, first in (("입력 → 표시", "key", "exp", "key"), ("받음 → 표시", "last", "exp", "recv"),
+                              ("입력 → DDA가 본 합성", "key", "viewer_pres", "key"), ("표시(각자 알려 준 끝점) → DDA가 본 합성", "exp", "viewer_pres", "exp")):
+        mine, theirs = [s[b] - s[a] for s in ours if a in s and b in s], [s[b] - s[first] for s in chrome if b in s]
+        if not mine or not theirs:
+            continue
         diffs = sorted(st.median(rng.choices(mine, k=len(mine))) - st.median(rng.choices(theirs, k=len(theirs))) for _ in range(4000))
         print(f"{name}: 접속기 {st.median(mine):.1f}/{analyze.pct(mine, .95):.1f} (n={len(mine)}), 크롬 {st.median(theirs):.1f}/{analyze.pct(theirs, .95):.1f} (n={len(theirs)}), "
               f"차이 {st.median(mine) - st.median(theirs):+.1f} (95% {diffs[100]:+.1f}~{diffs[3899]:+.1f})")

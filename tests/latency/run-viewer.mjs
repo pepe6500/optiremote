@@ -98,9 +98,15 @@ async function main() {
   const code = (await direct.json()).token;
   if (!code) throw new Error('코드를 받지 못했다');
 
-  const result = { label: opt.label ?? path.basename(outFile, '.json'), host: path.basename(path.dirname(path.dirname(path.dirname(hostExe)))), codec, mode, at: [vx, vy, vw, vh], relayOneWayMs: relayMs, jitterMs, lossPct, sweepMs, rounds: [], keys };
+  const result = { label: opt.label ?? path.basename(outFile, '.json'), host: path.basename(path.dirname(path.dirname(path.dirname(hostExe)))), codec, mode, at: [vx, vy, vw, vh], relayOneWayMs: relayMs, jitterMs, lossPct, sweepMs, rounds: [], keys, dda: { viewer: [] } };
   const relay = relayMs > 0 ? start(path.join(here, 'out', 'target', 'target.exe'), ['relay', relayMs, jitterMs, lossPct, sweepMs].map(String)) : null;
   const relayPort = relay ? (await relay.expect('RELAY')).split(' ')[1] : null;
+  // 보는 모니터의 실제 합성 시각. 접속기 창이 그 모니터의 왼쪽 위부터 시작해야 한다.
+  const dda = opt.dda ? start(path.join(here, 'out', 'target', 'target.exe'), ['dda', opt.dda]) : null;
+  if (dda) {
+    await dda.expect('DDA');
+    dda.onLine = (l) => { if (l.startsWith('V ')) { const [, v, pres, got] = l.split(' ').map(Number); result.dda.viewer.push({ v, pres: pres / freq * 1000, got: got / freq * 1000 }); } };
+  }
   for (let r = 0; r < rounds; r++) {
     const idle = await waitIdle();
     userBack = null;
@@ -113,7 +119,7 @@ async function main() {
       target.say('focus');
       if ((await target.expect('FOCUS')) !== 'FOCUS ok') { log('시험 창을 앞으로 가져오지 못했다'); continue; }
       target.say('guard'); await target.expect('GUARD');
-      bench = start(benchExe, [`http://127.0.0.1:${directPort}`, vx, vy, vw, vh, codec, String(X), String(Y + 16), String(blockW), String(blocks), ...(relay ? [relayPort] : [])]);
+      bench = start(benchExe, [`http://127.0.0.1:${directPort}`, vx, vy, vw, vh, codec, String(X), String(Y + 16), String(blockW), String(blocks), ...(relay || opt.fps ? [relayPort ?? '0'] : []), ...(opt.fps ? [opt.fps] : [])]);
       bench.onLine = (l) => { if (l.startsWith('PRESS ')) round.presses.push(Number(l.split(' ')[1])); };
       bench.say(code);
       if (relay) {
@@ -122,6 +128,10 @@ async function main() {
         bench.say('go');
       }
       round.ready = await bench.expect('READY', 6000);
+      if (dda) {
+        const [w, h] = round.ready.split(' ')[2].split('x').map(Number), z = Math.min(vw / w, vh / h);
+        dda.say(`points ${(vw - w * z) / 2 + (X + blockW / 2) * z} ${(vh - h * z) / 2 + (Y + 32) * z} ${blockW * z} ${blocks}`);
+      }
       const smi = spawn('nvidia-smi', ['--query-gpu=utilization.gpu,utilization.encoder,utilization.decoder,clocks.sm', '--format=csv,noheader,nounits', '-l', '3'], { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
       children.push(smi);
       smi.on('error', () => {});
