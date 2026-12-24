@@ -1,5 +1,6 @@
 #pragma once
 
+#include "DirectCode.h"
 #include "PanelInternal.h"
 #include "SmallContainers.h"
 #include <thread>
@@ -73,7 +74,7 @@ inline bool &updateCheckBusy = dialogs.updateCheckBusy, &updateApplyBusy = dialo
 inline bool &vddBusy = dialogs.vddBusy, &portApplying = dialogs.portApplying;
 inline auto &fmtRegular = theme.fmtRegular, &fmtMedium = theme.fmtMedium, &fmtSemiBold = theme.fmtSemiBold,
             &fmtSmall = theme.fmtSmall, &fmtHost = theme.fmtHost, &fmtPeer = theme.fmtPeer,
-            &fmtMono = theme.fmtMono, &fmtTabMedium = theme.fmtTabMedium, &fmtTabSemiBold = theme.fmtTabSemiBold;
+            &fmtMono = theme.fmtMono, &fmtTabMedium = theme.fmtTabMedium, &fmtTabSemiBold = theme.fmtTabSemiBold, &fmtCode = theme.fmtCode;
 inline auto &cardShadowBmp = theme.cardShadowBmp, &btnGlowBmp = theme.btnGlowBmp,
             &greenGlowBmp = theme.greenGlowBmp, &compactGlowBmp = theme.compactGlowBmp;
 inline auto &highContrast = theme.highContrast, &darkMode = theme.darkMode;
