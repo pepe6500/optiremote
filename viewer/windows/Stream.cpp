@@ -92,9 +92,9 @@ bool Stream::createOffer(bool h265, bool h264, std::string& sdp, std::string* er
     text.resize(strlen(text.c_str()));
     sdp = std::move(text);
     frameEvent_.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
-    resizeEvent_.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+    changeEvent_.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
     stopEvent_.reset(CreateEventW(nullptr, TRUE, FALSE, nullptr));
-    if (!frameEvent_ || !resizeEvent_ || !stopEvent_) { *err = "Out of resources"; return false; }
+    if (!frameEvent_ || !changeEvent_ || !stopEvent_) { *err = "Out of resources"; return false; }
     return true;
 }
 
@@ -106,7 +106,17 @@ bool Stream::connect(const std::string& answer, std::string* err) {
 }
 
 void Stream::resized() {
-    if (resizeEvent_) SetEvent(resizeEvent_.get());
+    resized_ = true;
+    if (changeEvent_) SetEvent(changeEvent_.get());
+}
+
+void Stream::setLabel(Label label) {
+    {
+        std::lock_guard lock(mutex_);
+        label_ = std::move(label);
+    }
+    relabelled_ = true;
+    if (changeEvent_) SetEvent(changeEvent_.get());
 }
 
 RECT Stream::videoRect() const {
@@ -171,11 +181,13 @@ void Stream::videoLoop() {
     std::deque<FrameTimes> awaiting; // presented, but not yet known when displayed
     DXGI_FRAME_STATISTICS_MEDIA first{}, seen{};
     int failures = 0;
+    bool redraw = false; // the last picture has to be drawn again
 
     auto pollStatistics = [&] {
         DXGI_FRAME_STATISTICS_MEDIA s{};
         if (!media || FAILED(media->GetFrameStatisticsMedia(&s)) || s.PresentCount == seen.PresentCount) return;
         seen = s;
+        ++(s.CompositionMode == DXGI_FRAME_PRESENTATION_MODE_COMPOSED ? composed_ : direct_);
         if (!first.PresentCount || s.SyncRefreshCount < first.SyncRefreshCount) first = s;
         if (s.SyncRefreshCount == first.SyncRefreshCount) return;
         const double at = counterMs(s.SyncQPCTime);
@@ -193,6 +205,7 @@ void Stream::videoLoop() {
     auto show = [&] {
         if (!presenter.show(pending, PresentMode::Queue, &err)) return false;
         const RECT r = presenter.videoRect();
+        turn_ = presenter.turn();
         rectOrigin_ = pack(r.left, r.top);
         rectEnd_ = pack(r.right, r.bottom);
         if (recording_) {
@@ -203,6 +216,7 @@ void Stream::videoLoop() {
         }
         last = pending;
         pending.texture = nullptr;
+        redraw = false;
         pacer.presented();
         ++shown_;
         if (!firstShown_.exchange(true) && open_ && !readySent_.exchange(true)) tailrtc_viewer_send(rtc_, "video-ready", 11, 1);
@@ -210,7 +224,7 @@ void Stream::videoLoop() {
     };
 
     for (;;) {
-        HANDLE handles[4] = {stopEvent_.get(), frameEvent_.get(), resizeEvent_.get()};
+        HANDLE handles[4] = {stopEvent_.get(), frameEvent_.get(), changeEvent_.get()};
         DWORD count = 3;
         if (pacer.waitingForDisplay()) handles[count++] = presenter.frameLatencyWaitable();
         else if (pacer.hasFrame()) {
@@ -223,12 +237,18 @@ void Stream::videoLoop() {
         if (woke == WAIT_OBJECT_0 + 3 && handles[3] == presenter.frameLatencyWaitable()) pacer.displayReady(nowMs());
         else if (pacer.waitingForDisplay() && WaitForSingleObject(presenter.frameLatencyWaitable(), 0) == WAIT_OBJECT_0) pacer.displayReady(nowMs());
         pollStatistics();
-        if (woke == WAIT_OBJECT_0 + 2) {
+        if (resized_.exchange(false)) {
             if (!presenter.resize(&err)) { ended(DecoderFailed); break; }
-            if (!pending.texture && last.texture && !pacer.waitingForDisplay()) { // the picture fits the new size at once, even if it stands still
-                pending = last;
-                pacer.frameArrived();
-            }
+            redraw = true;
+        }
+        if (relabelled_.exchange(false)) {
+            std::lock_guard lock(mutex_);
+            presenter.setLabel(label_);
+            redraw = true;
+        }
+        if (redraw && !pending.texture && last.texture && !pacer.waitingForDisplay()) { // at once, even if the picture stands still
+            pending = last;
+            pacer.frameArrived();
         }
         std::deque<Frame> arrived;
         {
@@ -266,9 +286,9 @@ void Stream::videoLoop() {
 std::string Stream::statistics() const {
     tailrtc_viewer_stats_t s{};
     if (rtc_) tailrtc_viewer_get_stats(rtc_, &s);
-    char text[320];
-    snprintf(text, sizeof(text), "%s, frames %llu shown %u replaced %u skipped %llu, packets %llu recovered %llu, NACK %llu PLI %llu, RTT %.2f ms",
-             s.codec == TAILRTC_CODEC_H265 ? "H.265" : "H.264", static_cast<unsigned long long>(s.frames_received), shown_.load(), dropped_.load(),
+    char text[360];
+    snprintf(text, sizeof(text), "%s, frames %llu shown %u (direct %u composed %u, turn %d) replaced %u skipped %llu, packets %llu recovered %llu, NACK %llu PLI %llu, RTT %.2f ms",
+             s.codec == TAILRTC_CODEC_H265 ? "H.265" : "H.264", static_cast<unsigned long long>(s.frames_received), shown_.load(), direct_.load(), composed_.load(), turn_.load(), dropped_.load(),
              static_cast<unsigned long long>(s.frames_skipped), static_cast<unsigned long long>(s.packets_received),
              static_cast<unsigned long long>(s.packets_recovered), static_cast<unsigned long long>(s.nacks_sent),
              static_cast<unsigned long long>(s.keyframe_requests), s.rtt_ms);

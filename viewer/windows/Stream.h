@@ -37,6 +37,9 @@ public:
     bool createOffer(bool h265, bool h264, std::string& sdp, std::string* err);
     bool connect(const std::string& answer, std::string* err);
     void resized();
+    // Drawn into the picture until an empty one is given. Shows at once, even if the picture stands still.
+    void setLabel(Label label);
+    bool showing() const { return firstShown_; }
     RECT videoRect() const;
     std::string statistics() const;
     // Keeps the times of every frame shown, for measuring, and hands each one over right after it was presented.
@@ -70,13 +73,17 @@ private:
     ComPtr<ID3D11Device> device_;
     tailrtc_viewer_t* rtc_ = nullptr;
     std::thread video_;
-    Event frameEvent_, resizeEvent_, stopEvent_;
-    std::mutex mutex_; // guards frames_ and spare_
+    Event frameEvent_, changeEvent_, stopEvent_;
+    std::mutex mutex_; // guards frames_, spare_ and label_
+    Label label_;
+    std::atomic<bool> resized_ = false, relabelled_ = false;
     std::deque<Frame> frames_;
     std::vector<std::vector<uint8_t>> spare_;
     Codec codec_ = Codec::Hevc;
     std::atomic<uint64_t> rectOrigin_ = 0, rectEnd_ = 0;
     std::atomic<unsigned> shown_ = 0, dropped_ = 0;
+    std::atomic<unsigned> composed_ = 0, direct_ = 0; // how many of the frames shown went through the desktop, and how many did not
+    std::atomic<int> turn_ = 0;
     std::atomic<bool> open_ = false, firstShown_ = false, readySent_ = false, ended_ = false, stopping_ = false;
     bool recording_ = false;
     Shown observer_;

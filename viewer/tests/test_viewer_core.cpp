@@ -2,8 +2,10 @@
 #include "Address.h"
 #include "Bits.h"
 #include "Keys.h"
+#include "Label.h"
 #include "Pacer.h"
 #include "StreamChoice.h"
+#include "Turn.h"
 #include "Wire.h"
 #include <cstdio>
 #include <cstdlib>
@@ -272,6 +274,40 @@ void frameRates() {
     CHECK(chooseFps(0, 0, 1920, 1080) == 60);
 }
 
+void labels() {
+    CHECK((placeLabel(420, 34, 2560, 1440) == Box{1070, 34, 1490, 68}));
+    CHECK((placeLabel(420, 34, 800, 40) == Box{190, 6, 610, 40})); // it must not reach past the bottom edge
+    CHECK((placeLabel(420, 34, 420, 34) == Box{0, 0, 420, 34}));
+    CHECK(placeLabel(420, 34, 419, 200) == Box{} && placeLabel(420, 34, 800, 33) == Box{} && placeLabel(0, 0, 0, 0) == Box{});
+    const Label none, tooFewPixels{{1, 2, 3}, 2, 2}, whole{{1, 2, 3, 4}, 2, 2};
+    CHECK(!none && !tooFewPixels && whole);
+}
+
+void sidewaysMonitors() {
+    // Only a monitor that Windows turns, only when the window covers it, and only with a GPU that can turn the video.
+    CHECK(turnFor(1, true, true) == 0 && turnFor(0, true, true) == 0);
+    CHECK(turnFor(2, true, true) == 3 && turnFor(3, true, true) == 2 && turnFor(4, true, true) == 1);
+    CHECK(turnFor(2, false, true) == 0 && turnFor(2, true, false) == 0 && turnFor(5, true, true) == 0);
+
+    // A picture three wide and two high, by hand.
+    const std::vector<uint32_t> upright{1, 2, 3, 4, 5, 6};
+    CHECK((turned(upright, 3, 2, 0) == upright));
+    CHECK((turned(upright, 3, 2, 1) == std::vector<uint32_t>{4, 1, 5, 2, 6, 3}));
+    CHECK((turned(upright, 3, 2, 2) == std::vector<uint32_t>{6, 5, 4, 3, 2, 1}));
+    CHECK((turned(upright, 3, 2, 3) == std::vector<uint32_t>{3, 6, 2, 5, 1, 4}));
+
+    // Boxes go where the pixels go, keep their size, stay inside, and come back after the opposite turn.
+    const Box label = placeLabel(420, 34, 1080, 1920);
+    CHECK((turned(label, 1080, 1920, 3) == Box{34, 330, 68, 750}));
+    for (int turn = 0; turn < 4; ++turn) {
+        const int width = turn % 2 ? 1920 : 1080, height = turn % 2 ? 1080 : 1920;
+        const Box b = turned(label, 1080, 1920, turn);
+        CHECK(b.left >= 0 && b.top >= 0 && b.right <= width && b.bottom <= height);
+        CHECK((b.right - b.left) * (b.bottom - b.top) == 420 * 34);
+        CHECK(turned(b, width, height, (4 - turn) % 4) == label);
+    }
+}
+
 void pacing() {
     constexpr double period = 40.0 / 3;
     Pacer p;
@@ -320,6 +356,8 @@ int main() {
     messagesMatchTheHost();
     addresses();
     frameRates();
+    labels();
+    sidewaysMonitors();
     pacing();
     bitstreams();
     std::puts("test_viewer_core passed");

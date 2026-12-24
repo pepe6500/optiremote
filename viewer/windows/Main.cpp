@@ -71,6 +71,36 @@ bool onOwnDesktop() {
     return ok;
 }
 
+// The look of a static control. Empty if it could not be drawn.
+Label drawnLabel(const wchar_t* text, HFONT font, int width, int height) {
+    Label label;
+    BITMAPINFO info{};
+    info.bmiHeader = {sizeof(info.bmiHeader), width, -height, 1, 32, BI_RGB};
+    void* bits = nullptr;
+    const HDC dc = CreateCompatibleDC(nullptr);
+    const HBITMAP bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (dc && bitmap) {
+        const HGDIOBJ oldBitmap = SelectObject(dc, bitmap), oldFont = SelectObject(dc, font);
+        RECT r{0, 0, width, height};
+        FillRect(dc, &r, GetSysColorBrush(COLOR_BTNFACE));
+        FrameRect(dc, &r, GetSysColorBrush(COLOR_WINDOWFRAME));
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, GetSysColor(COLOR_BTNTEXT));
+        DrawTextW(dc, text, -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        GdiFlush();
+        const auto* p = static_cast<const uint32_t*>(bits);
+        label.pixels.assign(p, p + size_t(width) * size_t(height));
+        for (uint32_t& c : label.pixels) c |= 0xff000000u;
+        label.width = width;
+        label.height = height;
+        SelectObject(dc, oldFont);
+        SelectObject(dc, oldBitmap);
+    }
+    if (bitmap) DeleteObject(bitmap);
+    if (dc) DeleteDC(dc);
+    return label;
+}
+
 struct Outcome {
     HostClient::Result result = HostClient::Result::Unreachable;
     std::string detail;
@@ -100,6 +130,8 @@ private:
     void say(const std::wstring& text) { SetWindowTextW(GetDlgItem(dialog_, kStatus), text.c_str()); }
     void title(const wchar_t* state = nullptr);
     void hint(const wchar_t* text);
+    void drawHint();
+    void endHint();
 
     void startFromDialog();
     void startConnect(std::wstring secret);
@@ -124,6 +156,7 @@ private:
     Input input_;
     RemoteStatus status_;
     std::string sessionId_, displayId_;
+    std::wstring hintText_;
     WINDOWPLACEMENT placement_{sizeof(placement_)};
     HCURSOR cursor_ = LoadCursorW(nullptr, IDC_ARROW);
     bool busy_ = false, fullscreen_ = false, ready_ = false, cursorDrawn_ = false, away_ = false, shown_ = false, h265Broken_ = false, closing_ = false;
@@ -209,18 +242,42 @@ void App::title(const wchar_t* state) {
 }
 
 void App::hint(const wchar_t* text) {
-    if (hint_) DestroyWindow(hint_);
+    endHint();
+    hintText_ = text;
+    SetTimer(video_, kHint, 3000, nullptr);
+    drawHint();
+}
+
+// Into the picture if there is one. Until then a window of its own has to do; kTick asks again while that one is up.
+void App::drawHint() {
     const UINT dpi = GetDpiForWindow(video_);
+    const int w = MulDiv(420, int(dpi), 96), h = MulDiv(34, int(dpi), 96);
+    if (stream_ && stream_->showing()) {
+        RECT client{};
+        GetClientRect(video_, &client);
+        if (Label label = drawnLabel(hintText_.c_str(), font_, (std::min)(w, int(client.right)), (std::min)(h, int(client.bottom)))) {
+            stream_->setLabel(std::move(label));
+            if (hint_) DestroyWindow(hint_);
+            hint_ = nullptr;
+            return;
+        }
+    }
+    if (hint_) return;
     RECT r{};
     GetWindowRect(video_, &r);
-    const int w = MulDiv(420, int(dpi), 96), h = MulDiv(34, int(dpi), 96);
-    hint_ = CreateWindowExW(WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_LAYERED, L"STATIC", text,
+    hint_ = CreateWindowExW(WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_LAYERED, L"STATIC", hintText_.c_str(),
                             WS_POPUP | WS_BORDER | SS_CENTER | SS_CENTERIMAGE, (r.left + r.right - w) / 2, r.top + h, w, h, video_, nullptr, nullptr, nullptr);
     if (!hint_) return;
     SetLayeredWindowAttributes(hint_, 0, 230, LWA_ALPHA);
     SendMessageW(hint_, WM_SETFONT, WPARAM(font_), FALSE);
     ShowWindow(hint_, SW_SHOWNOACTIVATE);
-    SetTimer(video_, kHint, 3000, nullptr);
+}
+
+void App::endHint() {
+    KillTimer(video_, kHint);
+    if (hint_) DestroyWindow(hint_);
+    hint_ = nullptr;
+    if (stream_) stream_->setLabel({});
 }
 
 void App::later(std::function<void()> work) {
@@ -321,6 +378,7 @@ void App::dropStream() {
     ready_ = false;
     updateCapture();
     input_.setSender(nullptr);
+    if (stream_) OutputDebugStringA(("OptiRemote: " + stream_->statistics() + "\n").c_str()); // counts and times only
     stream_.reset();
 }
 
@@ -366,7 +424,7 @@ void App::setFullscreen(bool on) {
         SetWindowLongW(video_, GWL_STYLE, (style & ~WS_POPUP) | WS_OVERLAPPEDWINDOW);
         SetWindowPlacement(video_, &placement_);
         SetWindowPos(video_, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED | SWP_NOACTIVATE);
-        if (hint_) { DestroyWindow(hint_); hint_ = nullptr; }
+        endHint();
     }
     updateCapture();
 }
@@ -478,12 +536,13 @@ LRESULT App::videoMessage(UINT m, WPARAM w, LPARAM l) {
             GetMonitorInfoW(MonitorFromWindow(video_, MONITOR_DEFAULTTONEAREST), &info);
             const RECT& r = info.rcMonitor;
             SetWindowPos(video_, nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+            if (stream_) stream_->resized(); // it may have been turned without changing its size
         }
         break;
     case WM_TIMER:
-        if (w == kTick) updateCapture();
+        if (w == kTick) { updateCapture(); if (hint_) drawHint(); }
         else if (w == kRetry) { KillTimer(video_, kRetry); if (!busy_) startConnect({}); }
-        else if (w == kHint) { KillTimer(video_, kHint); if (hint_) DestroyWindow(hint_); hint_ = nullptr; }
+        else if (w == kHint) endHint();
         return 0;
     case WM_ERASEBKGND:
         if (!stream_ || !stream_->videoRect().right) FillRect(HDC(w), [&] { static RECT r; GetClientRect(video_, &r); return &r; }(), HBRUSH(GetStockObject(BLACK_BRUSH)));
