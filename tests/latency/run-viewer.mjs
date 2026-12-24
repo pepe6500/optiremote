@@ -154,6 +154,7 @@ async function main() {
     if (bench) {
       await bench.expect('END', 5000).catch((e) => { round.error ??= e.message; });
       round.stats = bench.lines.find((l) => l.startsWith('STATS '))?.slice(6);
+      round.above = bench.lines.find((l) => l.startsWith('ABOVE '))?.slice(6);
       round.frames = bench.lines.filter((l) => l.startsWith('FRAME ')).map((l) => l.split(' ').slice(1).map(Number));
     }
     round.gpu = gpu; round.userBack = userBack;

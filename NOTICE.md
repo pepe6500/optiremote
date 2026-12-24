@@ -26,7 +26,7 @@ OptiRemote was first named KeyTail.
 - An experimental viewer program for Windows was added. It signs in through the same checks as the page,
   decodes and shows the video with Direct3D 11, and sends keys such as Alt+Tab to the other computer in
   full screen (`viewer/`). It is not part of the installers. In full screen it draws its own notices into the
-  video and lies the picture down for a monitor that stands on its side, so that Windows need not compose the desktop.
+  video and lays the picture down for a monitor that stands on its side, so that Windows need not compose the desktop.
 - tailrtc can also be the receiving side of a connection, in a separate library that the hosts do not
   link (`tailrtc/src/viewer*`, `tailrtc/include/tailrtc_viewer.h`).
 - On NVIDIA GPUs the Windows host calls the NVENC encoder directly instead of through Media Foundation, and uses its

@@ -2,8 +2,17 @@
 //   displaybench gen    <hevc|h264> <파일> [프레임 수] [폭 높이] [fps] [비트레이트] [scroll|busy]
 //   displaybench check  <hevc|h264> <파일> [scroll|busy]      디코딩 결과를 원본 무늬와 비교한다(PSNR)
 //   displaybench decode <hevc|h264> <파일> <fps> <프레임 수>   창 없이 GPU 디코딩 시간을 잰다
-//   displaybench show   <hevc|h264> <파일> <fps> <초> <latest|latest-tear|now|now-tear> <full|window>
+//   displaybench show   <hevc|h264> <파일> <fps> <초> <latest|latest-tear|now|now-tear> <full|window> [이름=값]...
 //     latest: Pacer.h의 규칙대로 표시한다(제품이 쓰는 방식). now: 받는 대로 표시 명령을 넣는다
+//     합성되는 조건을 가릴 때 하나씩 바꾼다. 괄호 안이 기본값이다.
+//     front=1 창을 앞 창으로 만든다(0)   top=0 맨 위 창으로 두지 않는다(1)   mon=2 주 모니터가 아닌 모니터(1)
+//     exclude=1 캡처에서 뺀다(0)   capture=1 같은 모니터를 데스크톱 복제로, 2 제품의 호스트가 쓰는 방식(WGC)으로 잡는다.
+//     3 WGC로 다른 모니터를 잡는다. 그림은 읽지 않는다(0)
+//     hint=1 제품의 안내 창과 같은 창을 위에 둔다(0)
+//     hint=<초> 이만큼 지나면 안내 창을 없앤다. 1이면 끝까지 둔다   turn=0 세워 둔 모니터에서도 미리 돌려 그리지 않는다(1)
+//     label=1 제품처럼 안내 문구를 영상 안에 그린다(0)
+//     leave=<초> 이만큼 지나면 원래 앞 창으로 돌려놓고 계속 표시한다(0, 안 함)
+//   displaybench corners <모니터 1|2> <full|window>             그림과 안내 문구가 제자리에 똑바로 나오는지 화면의 점 몇 개로 본다
 //   displaybench idle   <최대 대기 초>                         마지막 입력 후 45초가 지날 때까지 기다린다
 // show는 마지막 입력 후 45초가 지나지 않았으면 창을 띄우지 않고, 20초를 넘기지 않으며, 입력이 들어오면 바로 닫는다.
 // 창은 포커스를 받지 않는다(WS_EX_NOACTIVATE).
@@ -24,7 +33,9 @@
 #include "../windows/Decoder.h"
 #include "../windows/Presenter.h"
 #include "../core/Pacer.h"
+#include "Above.h"
 #include "Quiet.h"
+#include "media/Desktop.h"
 #include "media/Encoder.h"
 using namespace viewer;
 
@@ -214,20 +225,83 @@ static int decodeTime(Codec codec, const char* path, double fps, int count) {
 
 struct Shown { double arrive = 0, submitted = 0, drawn = 0, display = 0; UINT present = 0; };
 
-static int show(Codec codec, const char* path, double fps, double seconds, bool latest, bool tear, bool full) {
+struct Options {
+    int front = 0, top = 1, mon = 1, exclude = 0, capture = 0, hint = 0, label = 0, leave = 0, turn = 1;
+    std::string text;
+    bool set(const std::string& a) {
+        const size_t eq = a.find('=');
+        const std::string k = a.substr(0, eq), v = eq == std::string::npos ? "" : a.substr(eq + 1);
+        struct { const char* name; int* to; } const all[] = {{"front", &front}, {"top", &top}, {"mon", &mon}, {"exclude", &exclude}, {"capture", &capture},
+            {"hint", &hint}, {"label", &label}, {"leave", &leave}, {"turn", &turn}};
+        text += " " + a;
+        for (const auto& o : all) if (k == o.name) { *o.to = atoi(v.c_str()); return true; }
+        return false;
+    }
+};
+
+static HMONITOR monitorAt(int index) {
+    if (index <= 1) return MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    HMONITOR found = nullptr;
+    EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR m, HDC, LPRECT, LPARAM out) -> BOOL {
+        MONITORINFO i{sizeof(i)}; GetMonitorInfoW(m, &i);
+        if (i.dwFlags & MONITORINFOF_PRIMARY) return TRUE;
+        *reinterpret_cast<HMONITOR*>(out) = m; return FALSE;
+    }, LPARAM(&found));
+    return found;
+}
+
+// 모니터를 잡기만 하고 그림은 읽지 않는다.
+static void captureLoop(HMONITOR monitor, std::atomic_bool& stop, std::atomic<int>& frames) {
+    ComPtr<IDXGIFactory1> factory; ComPtr<IDXGIAdapter1> adapter; ComPtr<IDXGIOutput> output; ComPtr<IDXGIOutput1> chosen;
+    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) return;
+    for (UINT a = 0; !chosen && factory->EnumAdapters1(a, &adapter) == S_OK; ++a)
+        for (UINT o = 0; !chosen && adapter->EnumOutputs(o, &output) == S_OK; ++o) {
+            DXGI_OUTPUT_DESC d{}; output->GetDesc(&d);
+            if (d.Monitor == monitor) output.As(&chosen);
+        }
+    ComPtr<ID3D11Device> dev; ComPtr<IDXGIOutputDuplication> dup;
+    if (!chosen || FAILED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &dev, nullptr, nullptr))) return;
+    while (!stop) {
+        if (!dup && FAILED(chosen->DuplicateOutput(dev.Get(), &dup))) { Sleep(50); continue; }
+        DXGI_OUTDUPL_FRAME_INFO info{}; ComPtr<IDXGIResource> r;
+        const HRESULT hr = dup->AcquireNextFrame(50, &info, &r);
+        if (hr == S_OK) { if (info.LastPresentTime.QuadPart) ++frames; dup->ReleaseFrame(); }
+        else if (hr != DXGI_ERROR_WAIT_TIMEOUT) dup.Reset();
+    }
+}
+
+static void hostCaptureLoop(HMONITOR monitor, std::atomic_bool& stop, std::atomic<int>& frames) {
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    std::unique_ptr<tv::Desktop> desktop;
+    for (const auto& d : tv::displays()) if (d.monitor == monitor) desktop = tv::Desktop::create(d);
+    while (desktop && !stop) {
+        const auto r = desktop->captureFrame(50);
+        if (r == tv::CaptureResult::Frame) ++frames;
+        else if (r != tv::CaptureResult::Timeout) break;
+    }
+    if (desktop) std::printf("캡처 방식 %s\n", desktop->captureMode());
+    desktop.reset();
+    CoUninitialize();
+}
+
+static int show(Codec codec, const char* path, double fps, double seconds, bool latest, bool tear, bool full, const Options& o) {
     const DWORD idle = idleMs();
     if (idle < 45000) { std::printf("마지막 입력 후 %.0f초라 창을 띄우지 않음\n", idle / 1000.0); return 3; }
     seconds = std::min(seconds, 20.0);
     Gpu g; const Clip clip = load(path); Decoder dec(g.dev.Get(), codec);
-    MONITORINFO mi{sizeof(mi)}; GetMonitorInfoW(MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY), &mi);
+    const HMONITOR monitor = monitorAt(o.mon);
+    MONITORINFOEXW mi{}; mi.cbSize = sizeof(mi); if (!GetMonitorInfoW(monitor, &mi)) { std::printf("모니터 없음\n"); return 2; }
     RECT r = mi.rcMonitor;
     if (!full) InflateRect(&r, -(r.right - r.left) / 8, -(r.bottom - r.top) / 8);
+    DEVMODEW dm{}; dm.dmSize = sizeof(dm); EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm);
     WNDCLASSW wc{}; wc.lpfnWndProc = DefWindowProcW; wc.hInstance = GetModuleHandleW(nullptr); wc.lpszClassName = L"OptiRemoteDisplayBench"; wc.hbrBackground = HBRUSH(GetStockObject(BLACK_BRUSH));
     RegisterClassW(&wc);
     const HWND before = GetForegroundWindow();
     LASTINPUTINFO start{sizeof(start)}; GetLastInputInfo(&start);
-    HWND hwnd = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_TOOLWINDOW, wc.lpszClassName, L"", WS_POPUP, r.left, r.top, r.right - r.left, r.bottom - r.top, nullptr, nullptr, wc.hInstance, nullptr);
-    Presenter p; std::string err;
+    std::atomic_bool stop{false};
+    HWND hwnd = CreateWindowExW((o.front ? 0 : WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW) | (o.top ? WS_EX_TOPMOST : 0), wc.lpszClassName, L"", WS_POPUP, r.left, r.top, r.right - r.left, r.bottom - r.top, nullptr, nullptr, wc.hInstance, nullptr);
+    if (o.exclude) SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+    Presenter p(o.turn != 0); std::string err;
     if (!p.open(g.dev.Get(), hwnd, &err)) { std::printf("%s\n", err.c_str()); return 1; }
     ComPtr<ID3D11Fence> fence; HR(g.dev5->CreateFence(0, D3D11_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence)));
     struct Mark { Gpu* g; ID3D11Fence* fence; UINT64 v; } mark{&g, fence.Get(), 0};
@@ -235,7 +309,7 @@ static int show(Codec codec, const char* path, double fps, double seconds, bool 
     p.beforePresent = [](void* c) { auto* k = static_cast<Mark*>(c); k->g->ctx4->Signal(k->fence, ++k->v); };
     std::vector<Shown> all; all.reserve(size_t(fps * seconds) + 16);
     std::vector<double> drawn(all.capacity() + 1);
-    std::atomic<UINT64> submitted{0}; std::atomic_bool stop{false};
+    std::atomic<UINT64> submitted{0};
     HANDLE wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     std::thread gpuDone([&] {
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
@@ -245,21 +319,40 @@ static int show(Codec codec, const char* path, double fps, double seconds, bool 
             drawn[size_t(v)] = nowMs();
         }
     });
+    std::atomic<int> captured{0};
+    std::thread capturing; if (o.capture) capturing = std::thread([&] { (o.capture == 1 ? captureLoop : hostCaptureLoop)(o.capture == 3 ? monitorAt(3 - o.mon) : monitor, stop, captured); });
     struct Stat { UINT present, refresh, sync; double qpc; int mode; };
-    std::vector<Stat> stats; UINT lastPresent = 0; Pacer pacer;
+    std::vector<Stat> stats; UINT lastPresent = 0; HRESULT statsError = S_OK; Pacer pacer;
     ComPtr<IDXGISwapChainMedia> media; p.swapChain()->QueryInterface(IID_PPV_ARGS(&media));
     auto poll = [&] {
         DXGI_FRAME_STATISTICS_MEDIA s{};
-        if (!media || FAILED(media->GetFrameStatisticsMedia(&s)) || s.PresentCount == lastPresent) return;
+        const HRESULT hr = media ? media->GetFrameStatisticsMedia(&s) : E_NOINTERFACE;
+        if (FAILED(hr)) { statsError = hr; return; }
+        if (s.PresentCount == lastPresent) return;
         lastPresent = s.PresentCount;
         if (!stats.empty() && s.SyncRefreshCount != stats.front().sync) pacer.setRefresh(qpcMs(s.SyncQPCTime), (qpcMs(s.SyncQPCTime) - stats.front().qpc) / double(s.SyncRefreshCount - stats.front().sync));
         stats.push_back({s.PresentCount, s.PresentRefreshCount, s.SyncRefreshCount, qpcMs(s.SyncQPCTime), int(s.CompositionMode)});
     };
-    ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    if (o.front) {
+        const DWORD other = before ? GetWindowThreadProcessId(before, nullptr) : 0, me = GetCurrentThreadId();
+        const bool attached = other && other != me && AttachThreadInput(me, other, TRUE);
+        ShowWindow(hwnd, SW_SHOW); SetForegroundWindow(hwnd);
+        if (attached) AttachThreadInput(me, other, FALSE);
+    } else ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    HWND hintWindow = nullptr;
+    if (o.hint) {
+        const UINT dpi = GetDpiForWindow(hwnd); const int w = MulDiv(420, int(dpi), 96), h = MulDiv(34, int(dpi), 96);
+        hintWindow = CreateWindowExW(WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_LAYERED, L"STATIC", L"", WS_POPUP | WS_BORDER,
+                                     (r.left + r.right - w) / 2, r.top + h, w, h, hwnd, nullptr, nullptr, nullptr);
+        SetLayeredWindowAttributes(hintWindow, 0, 230, LWA_ALPHA); ShowWindow(hintWindow, SW_SHOWNOACTIVATE);
+    }
+    const bool front = GetForegroundWindow() == hwnd;
+    if (!p.resize(&err)) { std::printf("%s\n", err.c_str()); return 1; } // 제품은 창 크기가 바뀔 때 한다
+    if (o.label) p.setLabel({std::vector<uint32_t>(420 * 34, 0xfff0f0f0u), 420, 34});
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
     bool aborted = false, failed = false;
     FILETIME cpu0[3], cpu1[3]; GetSystemTimes(&cpu0[0], &cpu0[1], &cpu0[2]);
-    const double t0 = nowMs() + 100, end = t0 + seconds * 1000;
+    const double t0 = nowMs() + 1000, end = t0 + seconds * 1000;
     const int warm = int(fps);
     size_t arrived = 0;
     DecodedFrame pending{}; double pendingAt = 0;
@@ -272,9 +365,13 @@ static int show(Codec codec, const char* path, double fps, double seconds, bool 
         all.push_back(s); submitted.store(all.size()); SetEvent(wake);
         pending.texture = nullptr; pacer.presented();
     };
+    std::string over; bool left1 = false;
     for (int i = 0; !aborted && !failed; ++i) {
         const double at = t0 + i * 1000.0 / fps;
         if (at > end) break;
+        if (o.leave && !left1 && at > t0 + o.leave * 1000) { left1 = true; if (before && IsWindow(before)) SetForegroundWindow(before); }
+        if (o.hint > 1 && hintWindow && at > t0 + o.hint * 1000) { DestroyWindow(hintWindow); hintWindow = nullptr; }
+        if (over.empty() && at > t0 + seconds * 900) over = above(hwnd);
         for (double left; !aborted && !failed && (left = at - nowMs()) > 0;) {
             poll();
             MSG m; while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&m);
@@ -299,10 +396,17 @@ static int show(Codec codec, const char* path, double fps, double seconds, bool 
     auto spent = [&](int i) { return double((uint64_t(cpu1[i].dwHighDateTime) << 32 | cpu1[i].dwLowDateTime) - (uint64_t(cpu0[i].dwHighDateTime) << 32 | cpu0[i].dwLowDateTime)); };
     const double cpuUse = 100 * (1 - spent(0) / (std::max)(1.0, spent(1) + spent(2)));
     for (int i = 0; i < 40 && !aborted; ++i) { Sleep(1); poll(); }
+    DEVMODEW during{}; during.dmSize = sizeof(during); EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &during);
+    const bool frontEnd = GetForegroundWindow() == hwnd;
+    CURSORINFO cursor{sizeof(cursor)}; GetCursorInfo(&cursor);
+    if (frontEnd && before && IsWindow(before)) SetForegroundWindow(before);
     ShowWindow(hwnd, SW_HIDE);
-    stop = true; SetEvent(wake); gpuDone.join();
+    stop = true; SetEvent(wake); gpuDone.join(); if (capturing.joinable()) capturing.join();
+    if (hintWindow) DestroyWindow(hintWindow);
     DestroyWindow(hwnd);
     const HWND after = GetForegroundWindow();
+    DEVMODEW later{}; later.dmSize = sizeof(later); EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &later);
+    auto same = [&](const DEVMODEW& m) { return m.dmPelsWidth == dm.dmPelsWidth && m.dmPelsHeight == dm.dmPelsHeight && m.dmDisplayFrequency == dm.dmDisplayFrequency; };
 
     // 화면 주기는 통계의 새로 고침 번호와 시각으로 구한다.
     double period = 0;
@@ -310,7 +414,6 @@ static int show(Codec codec, const char* path, double fps, double seconds, bool 
     for (const Stat& s : stats) for (Shown& f : all) if (f.present == s.present) f.display = s.qpc - double(int(s.sync - s.refresh)) * period;
     std::vector<double> submit, gpu, shownAll, mid, midVsync, afterDraw;
     size_t unseen = 0;
-    DEVMODEW dm{}; dm.dmSize = sizeof(dm); EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &dm);
     int modes[4]{}; for (const Stat& s : stats) ++modes[s.mode & 3];
     // 주사선이 화면 가운데를 지나는 때. 보이지 않는 구간은 전체 줄의 약 3%로 잡는다.
     const double middle = period * 0.97 / 2;
@@ -337,7 +440,43 @@ static int show(Codec codec, const char* path, double fps, double seconds, bool 
     std::printf("  받은 프레임 %zu, 표시 전에 새 프레임으로 바뀐 것 %u, 표시 시각을 못 얻은 것 %zu\n", arrived, pacer.dropped(), unseen);
     std::printf("  그린 뒤 한 주기 넘게 기다린 것 %zu / %zu,  PC 전체 CPU %.0f%%\n", size_t(std::count_if(afterDraw.begin(), afterDraw.end(), [&](double v) { return v > period; })), afterDraw.size(), cpuUse);
     std::printf("  앞 창 유지: %s\n", before == after ? "예" : "아니오");
+    std::printf("  조건%s: 앞 창 %d→%d, 돌려 그림 %d, 화면 설정 %s, 캡처된 프레임 %d, 상태가 바뀐 때(ms)", o.text.c_str(), front, frontEnd, p.turn(), same(during) && same(later) ? "그대로" : "바뀜", captured.load());
+    for (size_t i = 0, n = 0; i < stats.size() && n < 12; ++i) if (!i || stats[i].mode != stats[i - 1].mode) { std::printf(" %.0f:%s", stats[i].qpc - t0, stats[i].mode == 0 ? "합성" : stats[i].mode == 1 ? "오버레이" : "기타"); ++n; }
+    if (statsError != S_OK) std::printf(" (통계 오류 0x%lx)", static_cast<unsigned long>(statsError));
+    std::printf("\n  위에 있던 창: %s,  마우스 포인터 %s\n", over.c_str(), !(cursor.flags & CURSOR_SHOWING) ? "안 보임" : PtInRect(&r, cursor.ptScreenPos) ? "창 안" : "창 밖");
     return aborted ? 4 : 0;
+}
+
+// 네 귀퉁이의 밝기가 다른 그림과 안내 문구를 띄우고, 화면에서 우리 창 안의 점 여섯 개만 읽어 제자리에 똑바로 나오는지 본다.
+static int corners(int mon, bool full) {
+    if (idleMs() < 45000) { std::printf("사용 중이라 창을 띄우지 않음\n"); return 3; }
+    Gpu g; constexpr int W = 1280, H = 720; const uint8_t luma[4] = {60, 110, 160, 210};
+    std::vector<uint8_t> px(W * H * 3 / 2, 128);
+    for (int y = 0; y < H; ++y) for (int x = 0; x < W; ++x) px[size_t(y) * W + x] = luma[(y >= H / 2) * 2 + (x >= W / 2)];
+    D3D11_TEXTURE2D_DESC td{W, H, 1, 1, DXGI_FORMAT_NV12, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_DECODER, 0, 0};
+    const D3D11_SUBRESOURCE_DATA init{px.data(), W, 0}; ComPtr<ID3D11Texture2D> tex; HR(g.dev->CreateTexture2D(&td, &init, &tex));
+    DecodedFrame f{}; f.texture = tex.Get(); f.width = W; f.height = H;
+    MONITORINFO mi{sizeof(mi)}; if (!GetMonitorInfoW(monitorAt(mon), &mi)) return 2;
+    RECT r = mi.rcMonitor; if (!full) InflateRect(&r, -(r.right - r.left) / 8, -(r.bottom - r.top) / 8);
+    WNDCLASSW wc{}; wc.lpfnWndProc = DefWindowProcW; wc.hInstance = GetModuleHandleW(nullptr); wc.lpszClassName = L"OptiRemoteDisplayBench"; RegisterClassW(&wc);
+    const HWND w = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_TOOLWINDOW, wc.lpszClassName, L"", WS_POPUP, r.left, r.top, r.right - r.left, r.bottom - r.top, nullptr, nullptr, wc.hInstance, nullptr);
+    Presenter p; std::string err; bool ok = p.open(g.dev.Get(), w, &err);
+    ShowWindow(w, SW_SHOWNOACTIVATE);
+    p.setLabel({std::vector<uint32_t>(420 * 34, 0xff0000ffu), 420, 34}); // 파랑
+    ok = ok && p.resize(&err);
+    for (int i = 0; ok && i < 20; ++i) { ok = p.show(f, PresentMode::Queue, &err); Sleep(15); }
+    if (!ok) { std::printf("%s\n", err.c_str()); return 1; }
+    const RECT v = p.videoRect(); const int vw = v.right - v.left, vh = v.bottom - v.top;
+    HDC dc = GetDC(nullptr); int bad = 0, last = -1;
+    for (int i = 0; i < 4; ++i) {
+        const COLORREF c = GetPixel(dc, r.left + v.left + vw * (i % 2 ? 3 : 1) / 4, r.top + v.top + vh * (i / 2 ? 3 : 1) / 4);
+        const int want = (luma[i] - 16) * 255 / 219, got = GetGValue(c); bad += std::abs(got - want) > 6 || got <= last; last = got;
+    }
+    const COLORREF label = GetPixel(dc, r.left + (r.right - r.left) / 2, r.top + 51), bar = GetPixel(dc, r.left + 2, r.top + 2);
+    bad += GetBValue(label) < 200 || GetGValue(label) > 60; bad += v.top > 4 && bar != 0;
+    ReleaseDC(nullptr, dc); DestroyWindow(w);
+    std::printf("모니터 %d %s: 돌려 그림 %d, 영상 %dx%d, %s\n", mon, full ? "full" : "window", p.turn(), vw, vh, bad ? "실패" : "통과");
+    return bad ? 1 : 0;
 }
 
 int main(int argc, char** argv) {
@@ -350,6 +489,7 @@ int main(int argc, char** argv) {
         for (const double end = nowMs() + atof(argv[2]) * 1000; nowMs() < end; Sleep(500)) if (quiet()) return 0;
         return 3;
     }
+    if (cmd == "corners" && argc == 4) return corners(atoi(argv[2]), std::string(argv[3]) == "full");
     if (argc < 4) { std::printf("사용법은 displaybench.cpp의 머리말을 본다\n"); return 2; }
     const Codec codec = std::string(argv[2]) == "h264" ? Codec::H264 : Codec::Hevc;
     auto num = [&](int i, double d) { return argc > i ? atof(argv[i]) : d; };
@@ -358,7 +498,9 @@ int main(int argc, char** argv) {
     if (cmd == "decode") return decodeTime(codec, argv[3], num(4, 75), int(num(5, 900)));
     if (cmd == "show" && argc >= 8) {
         const std::string m = argv[6];
-        return show(codec, argv[3], num(4, 74.5), num(5, 15), m.starts_with("latest"), m.ends_with("tear"), std::string(argv[7]) == "full");
+        Options o;
+        for (int i = 8; i < argc; ++i) if (!o.set(argv[i])) { std::printf("모르는 조건 %s\n", argv[i]); return 2; }
+        return show(codec, argv[3], num(4, 74.5), num(5, 15), m.starts_with("latest"), m.ends_with("tear"), std::string(argv[7]) == "full", o);
     }
     return 2;
 }

@@ -6,6 +6,7 @@
 // 표준 입력: 코드, 그다음 press(F20을 한 번 보낸다), stop. 표준 출력: READY, PRESS, 끝날 때 FRAME 줄들. 시각은 QPC 마이크로초다.
 #include "../core/StreamChoice.h"
 #include "../windows/Stream.h"
+#include "Above.h"
 #include "Quiet.h"
 #include <timeapi.h>
 #include <cstdio>
@@ -83,9 +84,11 @@ std::string onLoopback(const std::string& sdp, const char* relay, std::string& h
 }
 
 bool ready, ended, done;
+Stream* current;
 LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (m == Stream::kReady) { ready = true; return 0; }
     if (m == Stream::kEnded) { ended = true; return 0; }
+    if (m == WM_SIZE) { if (current) current->resized(); return 0; }
     if (m == WM_MOUSEACTIVATE) return MA_NOACTIVATEANDEAT;
     if (m == WM_ERASEBKGND) return 1;
     return DefWindowProcW(h, m, w, l);
@@ -108,7 +111,7 @@ int main(int argc, char** argv) {
     c.hInstance = GetModuleHandleW(nullptr);
     c.lpszClassName = L"OptiRemoteViewerBench";
     RegisterClassW(&c);
-    const HWND window = CreateWindowExW(WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, c.lpszClassName, L"OptiRemote viewer bench", WS_POPUP, x, y, w, h, nullptr, nullptr, c.hInstance, nullptr);
+    const HWND window = CreateWindowExW(WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, c.lpszClassName, L"OptiRemote viewer bench", WS_POPUP, x, y, w / 2, h / 2, nullptr, nullptr, c.hInstance, nullptr);
     if (MonitorFromWindow(window, MONITOR_DEFAULTTONULL) == MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY))
         SetWindowDisplayAffinity(window, WDA_EXCLUDEFROMCAPTURE); // 자기 화면이 다시 잡혀 계속 바뀌지 않게 한다
     const bool relayed = argc >= 12 && atoi(argv[11]) > 0;
@@ -149,12 +152,16 @@ int main(int argc, char** argv) {
     }
     if (!stream.connect(answer, &detail)) { std::printf("ERROR %s\n", detail.c_str()); client.end(id); return 1; }
     ShowWindow(window, SW_SHOWNOACTIVATE);
+    current = &stream;
     const DWORD thread = GetCurrentThreadId();
     std::thread([thread] {
         for (std::string line; std::getline(std::cin, line);) PostThreadMessageW(thread, line == "press" ? WM_APP + 60 : WM_APP + 61, 0, 0);
         PostThreadMessageW(thread, WM_APP + 61, 0, 0);
     }).detach();
     SetTimer(window, 1, 20000, nullptr);
+    SetTimer(window, 2, 5000, nullptr);
+    SetTimer(window, 3, 1500, nullptr); // 제품처럼 작은 창으로 뜬 뒤에 정한 크기가 된다
+    std::string over = "확인 전";
     bool said = false;
     for (MSG m; !done && !ended && GetMessageW(&m, nullptr, 0, 0) > 0;) {
         DispatchMessageW(&m);
@@ -166,15 +173,19 @@ int main(int argc, char** argv) {
             std::printf("PRESS %llu\n", static_cast<unsigned long long>(at));
             std::fflush(stdout);
         }
-        if (m.message == WM_APP + 61 || (m.message == WM_TIMER && m.hwnd == window)) done = true;
+        if (m.message == WM_APP + 61 || (m.message == WM_TIMER && m.hwnd == window && m.wParam == 1)) done = true;
+        if (m.message == WM_TIMER && m.hwnd == window && m.wParam == 3) { KillTimer(window, 3); SetWindowPos(window, nullptr, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE); }
+        if (m.message == WM_TIMER && m.hwnd == window && m.wParam == 2) { KillTimer(window, 2); over = above(window); }
     }
     const std::string summary = stream.statistics();
+    current = nullptr;
     stream.stop();
     client.end(id);
     DestroyWindow(window);
     size_t composed = 0;
     for (const FrameTimes& t : stream.times()) composed += t.composed;
     std::printf("STATS %s, composed %zu%s\n", summary.c_str(), composed, ended ? " (끊김)" : "");
+    std::printf("ABOVE %s\n", over.c_str());
     for (const FrameTimes& t : stream.times()) {
         const auto n = numbers.find(t.present);
         std::printf("FRAME %u %d %llu %llu %llu %llu %llu\n", t.rtp, n == numbers.end() ? -9 : n->second, static_cast<unsigned long long>(t.firstPacket),
