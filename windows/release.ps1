@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
     [ValidateSet('x64')][string]$Architecture='x64',
-    [string]$Version='2.0.0',
+    [string]$Version='0.4.0',
     [string]$Cache=(Join-Path $env:LOCALAPPDATA 'TailRemoteBuild'),
     [string]$OutputDir=(Join-Path (Split-Path $PSScriptRoot -Parent) 'dist'),
     [string]$SignThumbprint=$env:SIGN_THUMBPRINT,
@@ -51,14 +51,21 @@ $exePath=Join-Path $out 'TailRemote.exe'
 if (!(Test-Path -LiteralPath $exePath)) {
     throw "Release binaries not found in $out"
 }
+$viewerExe=Join-Path (Split-Path $out -Parent) 'viewer\Release\OptiRemoteViewer.exe'
+if (!(Test-Path -LiteralPath $viewerExe)) {
+    throw "Viewer not found at $viewerExe"
+}
 $expectedVer=($Version -replace '^[vV]','')
 if ($expectedVer -match '^(\d+\.\d+\.\d+)') {
     $numericVer=$Matches[1]
-    $actualVer=(Get-Item -LiteralPath $exePath).VersionInfo.FileVersion
-    if (-not $actualVer -or ($actualVer -ne $numericVer -and -not $actualVer.StartsWith("$numericVer."))) {
-        throw "TailRemote.exe FileVersion mismatch: expected $numericVer, got '$actualVer'"
+    foreach ($path in @($exePath, $viewerExe)) {
+        $actualVer=(Get-Item -LiteralPath $path).VersionInfo.FileVersion
+        if (-not $actualVer -or ($actualVer -ne $numericVer -and -not $actualVer.StartsWith("$numericVer."))) {
+            throw "$(Split-Path $path -Leaf) FileVersion mismatch: expected $numericVer, got '$actualVer'"
+        }
     }
 }
+$docs=@('LICENSE','NOTICE.md','THIRD_PARTY_LICENSES.md')
 
 New-Item -ItemType Directory -Force $OutputDir | Out-Null
 $stage=Join-Path ([System.IO.Path]::GetTempPath()) ("TailRemote-stage-" + [System.Guid]::NewGuid().ToString('N'))
@@ -104,18 +111,15 @@ try {
         & $pythonExe @pythonArgs $minifyScript (Join-Path $bundle 'Web')
         if ($LASTEXITCODE -ne 0) { throw 'Web asset minification failed' }
     }
-    foreach($doc in @('LICENSE','THIRD_PARTY_LICENSES.md')){
-        $src=Join-Path $root $doc
-        if(Test-Path -LiteralPath $src){ Copy-Item -LiteralPath $src -Destination $bundle -Force }
-    }
-    $zipPath=Join-Path (Resolve-Path $OutputDir).Path "TailRemote-$Version-windows-$Architecture.zip"
+    foreach($doc in $docs){ Copy-Item -LiteralPath (Join-Path $root $doc) -Destination $bundle -Force }
+    $zipPath=Join-Path (Resolve-Path $OutputDir).Path "OptiRemote-$Version-windows-$Architecture.zip"
     if(Test-Path -LiteralPath $zipPath){ Remove-Item -LiteralPath $zipPath -Force }
     if ($pythonExe) {
         $zipScript = @'
 import os, struct, sys, zipfile, zlib
 
 root, dst = sys.argv[1], sys.argv[2]
-base = os.path.dirname(root)
+base = sys.argv[3] if len(sys.argv) > 3 else os.path.dirname(root)
 files = [
     (os.path.join(dp, fn), os.path.relpath(os.path.join(dp, fn), base).replace("\\", "/"))
     for dp, _, fs in os.walk(root)
@@ -182,9 +186,21 @@ else:
     }
     Write-Output $zipPath
 
+    # The viewer is a download of its own: the computer you connect from needs nothing else.
+    $viewerBundle=Join-Path $stage 'viewer'
+    New-Item -ItemType Directory -Force $viewerBundle | Out-Null
+    Copy-Item -LiteralPath $viewerExe -Destination $viewerBundle -Force
+    Invoke-CodeSign (Join-Path $viewerBundle 'OptiRemoteViewer.exe')
+    foreach($doc in $docs){ Copy-Item -LiteralPath (Join-Path $root $doc) -Destination $viewerBundle -Force }
+    $viewerZip=Join-Path (Resolve-Path $OutputDir).Path "OptiRemoteViewer-$Version-windows-$Architecture.zip"
+    if(Test-Path -LiteralPath $viewerZip){ Remove-Item -LiteralPath $viewerZip -Force }
+    & $pythonExe @pythonArgs -c $zipScript $viewerBundle $viewerZip $viewerBundle
+    if ($LASTEXITCODE -ne 0) { throw "Failed to create ZIP archive at $viewerZip" }
+    Write-Output $viewerZip
+
     $setupSrc=Join-Path $out 'TailRemote.Setup.exe'
     if(Test-Path -LiteralPath $setupSrc){
-        $setupPath=Join-Path (Resolve-Path $OutputDir).Path "TailRemote-$Version-windows-$Architecture-setup.exe"
+        $setupPath=Join-Path (Resolve-Path $OutputDir).Path "OptiRemote-$Version-windows-$Architecture-setup.exe"
         $setupStage=Join-Path $stage 'setup.exe'
         Copy-Item -LiteralPath $setupSrc -Destination $setupStage -Force
         if (-not ('TailRemoteResEmbed' -as [type])) {
