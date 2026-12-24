@@ -199,9 +199,13 @@ inline std::wstring protectedMachineTempRoot() {
     wchar_t winDir[MAX_PATH]{};
     const UINT n = GetWindowsDirectoryW(winDir, ARRAYSIZE(winDir));
     if (n == 0 || n >= ARRAYSIZE(winDir)) return {};
-    std::wstring dir = join(std::wstring_view(winDir, n), L"Temp");
-    if (!isDirectory(dir) || isPathOrAncestorReparsePoint(dir)) return {};
-    return dir;
+    // SystemTemp is closed to ordinary users. Temp is not, and some PCs even let them rename what others made in it,
+    // but older versions of Windows 10 have nothing else.
+    for (const wchar_t* name : {L"SystemTemp", L"Temp"}) {
+        std::wstring dir = join(std::wstring_view(winDir, n), name);
+        if (isDirectory(dir) && !isPathOrAncestorReparsePoint(dir)) return dir;
+    }
+    return {};
 }
 
 inline std::wstring createProtectedStagingDir(const std::wstring& prefix,

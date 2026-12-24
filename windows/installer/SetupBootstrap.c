@@ -142,6 +142,16 @@ static int is_elevated(void) {
     return elevation.TokenIsElevated != 0;
 }
 
+/* Where only administrators can exchange what is unpacked. Older versions of Windows 10 have no SystemTemp. */
+static DWORD admin_temp_path(wchar_t *path) {
+    const DWORD len = GetWindowsDirectoryW(path, MAX_PATH);
+    if (len == 0 || len >= MAX_PATH - 64 || !wcat_checked(path, MAX_PATH, L"\\SystemTemp\\")) return 0;
+    const DWORD attributes = GetFileAttributesW(path);
+    if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY)) return len;
+    path[len] = 0;
+    return wcat_checked(path, MAX_PATH, L"\\Temp\\") ? len : 0;
+}
+
 static void fail_msg(const wchar_t *msg, int silent) {
     if (!silent) MessageBoxW(NULL, msg, L"OptiRemote Setup", MB_OK | MB_ICONERROR);
 }
@@ -246,16 +256,15 @@ void WINAPI wWinMainCRTStartup(void) {
     }
     SIZE_T actualSize = tarSize;
 
-    /* With administrator rights, unpack where only administrators can write. The temporary folder of the user is open to
-       every program of that user, and what is made in Windows\Temp lets everyone add files unless told otherwise. */
+    /* With administrator rights, unpack into a folder that only administrators can write to. The temporary folder of the
+       user is open to every program of that user. */
     const int elevated = is_elevated();
     PSECURITY_DESCRIPTOR adminOnly = NULL;
     static wchar_t tmpBase[MAX_PATH];
-    DWORD tmpLen = elevated ? GetWindowsDirectoryW(tmpBase, MAX_PATH) : GetTempPathW(MAX_PATH, tmpBase);
+    DWORD tmpLen = elevated ? admin_temp_path(tmpBase) : GetTempPathW(MAX_PATH, tmpBase);
     if (tmpLen == 0 || tmpLen >= MAX_PATH - 64 ||
-        (elevated && (!wcat_checked(tmpBase, MAX_PATH, L"\\Temp\\") ||
-                      !ConvertStringSecurityDescriptorToSecurityDescriptorW(L"O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)",
-                                                                            SDDL_REVISION_1, &adminOnly, NULL)))) {
+        (elevated && !ConvertStringSecurityDescriptorToSecurityDescriptorW(L"O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)",
+                                                                           SDDL_REVISION_1, &adminOnly, NULL))) {
         VirtualFree(tarBuf, 0, MEM_RELEASE);
         fail_msg(L"Could not locate temporary directory.", silent);
         ExitProcess(1);
