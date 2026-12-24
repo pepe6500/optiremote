@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 직접 연결은 암호화 없는 HTTP다. 이 파일은 IP 주소의 범위를 적을 수 없어서 여기서는 모두 열고,
+     사설망 주소에만 쓰게 하는 일은 Address.allowed와 WebPolicy가 한다. -->
+<network-security-config xmlns:tools="http://schemas.android.com/tools">
+    <base-config
+        cleartextTrafficPermitted="true"
+        tools:ignore="InsecureBaseConfiguration" />
+</network-security-config>

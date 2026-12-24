@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name" translatable="false">OptiRemote</string>
+
+    <string name="recent_hosts">Recent PCs</string>
+    <string name="no_hosts">No PC yet.\n\nOpen the OptiRemote window on your PC and turn on the direct connection in the LAN / VPN tab. Then scan the QR code shown there.</string>
+    <string name="host_details">%1$s · %2$s</string>
+    <string name="just_now">Just now</string>
+    <string name="connect_by_qr">Connect with QR code</string>
+    <string name="connect_by_address">Connect with address</string>
+    <string name="delete">Delete</string>
+    <string name="delete_host">Delete %s from the list</string>
+    <string name="delete_question">Delete %s?</string>
+    <string name="delete_explained">This also signs you out of that PC. To connect again you will need the QR code or the access code.</string>
+    <string name="cancel">Cancel</string>
+
+    <string name="address_help">Type the address and the access code shown in the LAN / VPN tab of the OptiRemote window on your PC.</string>
+    <string name="address">PC address</string>
+    <string name="address_example" translatable="false">192.168.0.10</string>
+    <string name="code">Access code (6 characters)</string>
+    <string name="code_example" translatable="false">ABC123</string>
+    <string name="password_later">This is a Tailscale address. The remote password is asked on the next screen, and the app does not save it.</string>
+    <string name="connect">Connect</string>
+
+    <string name="address_missing">Type the PC address.</string>
+    <string name="address_malformed">This is not a valid address. Type it exactly as the PC window shows it, for example 192.168.0.10.</string>
+    <string name="address_broken_ip">The IP address is wrong. It must be four numbers from 0 to 255 with dots between them, for example 192.168.0.10.</string>
+    <string name="address_public">An unencrypted connection (http) is allowed only to a PC on your own network. Use the address that starts with 192.168. or 10., or the Tailscale address.</string>
+    <string name="code_missing">Type the 6-character access code.</string>
+    <string name="code_malformed">The access code is 6 letters and digits. Check the code in the PC window again.</string>
+
+    <string name="signing_in">Checking %s…</string>
+    <string name="connecting">Connecting to %s…</string>
+    <string name="error_code">The access code is wrong. Check the code in the PC window again. It changes when a new code is made on the PC.</string>
+    <plurals name="error_limited">
+        <item quantity="one">Too many wrong codes. The PC accepts a new try in %d second.</item>
+        <item quantity="other">Too many wrong codes. The PC accepts a new try in %d seconds.</item>
+    </plurals>
+    <string name="error_no_answer">%s does not answer.\n\nCheck that the address is right and that this phone is on the same Wi-Fi as the PC. A PC that is off or asleep does not answer either.</string>
+    <string name="error_no_answer_tailscale">%s does not answer.\n\nCheck that Tailscale is on, on this phone and on the PC, and that the PC is not off or asleep.</string>
+    <string name="error_refused">There is a PC at %s, but OptiRemote does not answer.\n\nCheck that OptiRemote is running on the PC, that the direct connection is on, and that the port number is right.</string>
+    <string name="error_name">No PC named %s was found.\n\nCheck the spelling, or type the IP address shown in the PC window.</string>
+    <string name="error_name_tailscale">%s was not found.\n\nCheck the spelling and that Tailscale is on, on this phone.</string>
+    <string name="error_not_optiremote">Something answered at %s, but it is not OptiRemote. Check the address and the port number.</string>
+    <string name="error_direct_off">The direct connection is off on this PC. Turn it on in the LAN / VPN tab of the OptiRemote window.</string>
+    <string name="error_certificate">The certificate of %s could not be verified, so the app did not connect.\n\nCheck the address, and that the date and time of this phone are right.</string>
+    <string name="error_server">OptiRemote on %1$s cannot answer now (error %2$d). Try again in a moment.</string>
+    <string name="error_page_stopped">The screen stopped because of a problem in this phone\'s WebView. Connect again.</string>
+    <string name="retry">Try again</string>
+    <string name="back_to_list">Back to the list</string>
+
+    <string name="scan_help">Point the camera at the QR code in the OptiRemote window on your PC.</string>
+    <string name="scan_other">This is not an OptiRemote QR code. Use the one in the LAN / VPN tab of the OptiRemote window on your PC.</string>
+    <string name="scan_again">Scan again</string>
+    <string name="scan_denied">The QR code cannot be read without the camera. You can type the address and the access code instead.</string>
+    <string name="scan_no_camera">The camera could not be started. You can type the address and the access code instead.</string>
+
+    <string name="leave_question">Disconnect from the PC?</string>
+    <string name="leave">Disconnect</string>
+    <string name="stay">Keep using</string>
+</resources>

@@ -1,0 +1,31 @@
+# 직접 실행할 때만 돈다: gh workflow run build-android.yml --ref <브랜치>
+# 시험하고 서명 없이 빌드되는지만 본다. 설치할 APK는 서명 키가 있는 PC에서 scripts/build-android.ps1로 만든다.
+name: Build Android (Unsigned)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-android:
+    name: Build Android app
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Test, lint and build
+        working-directory: android
+        run: |
+          export JAVA_HOME="$JAVA_HOME_21_X64"
+          ./gradlew --no-daemon testDebugUnitTest lintRelease assembleRelease
+          ls -l app/build/outputs/apk/release/app-release-unsigned.apk

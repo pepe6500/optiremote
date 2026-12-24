@@ -9,6 +9,14 @@ TailRemote builds with the following third-party open-source code:
 | **Mbed TLS** | macOS, Windows | Apache-2.0 OR GPL-2.0-or-later | https://github.com/Mbed-TLS/mbedtls |
 | **nv-codec-headers** (`nvEncodeAPI.h`, NVENC API 12.2) | Windows | MIT | https://github.com/FFmpeg/nv-codec-headers |
 | **NVAPI** (function IDs and one structure) | Windows | MIT | https://github.com/NVIDIA/nvapi |
+| **ZXing core** 3.5.4 | Android | Apache-2.0 | https://github.com/zxing/zxing |
+| **AndroidX** (Activity, Core, CameraX and the libraries they need) | Android | Apache-2.0 | https://github.com/androidx/androidx |
+| **libyuv** (inside CameraX) | Android | BSD-3-Clause | https://chromium.googlesource.com/libyuv/libyuv |
+| **Kotlin** standard library and **kotlinx.coroutines** | Android | Apache-2.0 | https://github.com/JetBrains/kotlin, https://github.com/Kotlin/kotlinx.coroutines |
+| **Guava** ListenableFuture and **JSpecify** | Android | Apache-2.0 | https://github.com/google/guava, https://github.com/jspecify/jspecify |
+
+The Apache License 2.0 is in [android/licenses/Apache-2.0.txt](android/licenses/Apache-2.0.txt). The Android app carries
+these notices and licenses inside the APK, in `assets/licenses`.
 
 ### Optional Runtime Downloads (Not Bundled)
 
@@ -16,6 +24,7 @@ TailRemote builds with the following third-party open-source code:
 
 ### Test & Benchmark Dependencies (Not Bundled in Releases)
 
+- **JUnit 4** (Android unit tests, EPL-1.0, https://github.com/junit-team/junit4) and **JSON-java** (Android unit tests, public domain, https://github.com/stleary/JSON-java).
 - **WebRTC (`stasel/WebRTC` & `RTCAudioDeviceSupport`)** (macOS tests only, BSD-3-Clause, https://github.com/stasel/WebRTC): used solely by `MediaTransportTests` as a reference receiver (see [macos/Sources/RTCAudioDeviceSupport/LICENSE](macos/Sources/RTCAudioDeviceSupport/LICENSE)).
 
 ---
@@ -117,4 +126,38 @@ PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
 LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
 NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+### libyuv BSD-3-Clause License Notice
+
+```text
+Copyright 2011 The LibYuv Project Authors. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+  * Redistributions of source code must retain the above copyright
+    notice, this list of conditions and the following disclaimer.
+
+  * Redistributions in binary form must reproduce the above copyright
+    notice, this list of conditions and the following disclaimer in
+    the documentation and/or other materials provided with the
+    distribution.
+
+  * Neither the name of Google nor the names of its contributors may
+    be used to endorse or promote products derived from this software
+    without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
