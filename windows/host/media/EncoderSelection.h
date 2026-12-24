@@ -68,6 +68,16 @@ inline bool encoderCandidateBetter(const EncoderMetrics& a, const EncoderMetrics
     return encoderRankKey(a, fps) < encoderRankKey(b, fps);
 }
 
+inline constexpr uint32_t kNvidiaVendorId = 0x10DE;
+
+// Backends that call NVENC directly. Media Foundation stays the fallback for the same GPU.
+inline bool isDirectNvencEncoder(std::string_view backend) { return backend.ends_with("_nvenc"); }
+
+// A healthy direct encoder is used as is, without opening Media Foundation on the same GPU to compare.
+inline bool skipRemainingEncoders(std::string_view backend, const EncoderMetrics& metrics, int fps) {
+    return isDirectNvencEncoder(backend) && isEncoderHealthy(metrics, fps);
+}
+
 inline bool isHardwareEncoderImplementation(std::string_view implementation) {
     return !implementation.empty() && implementation != "h264_mf_software";
 }

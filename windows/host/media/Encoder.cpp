@@ -1,4 +1,5 @@
 #include "Encoder.h"
+#include "NvencEncoder.h"
 #include <codecapi.h>
 #include <d3d10.h>
 #include <d3d11.h>
@@ -80,8 +81,11 @@ void Encoder::setCodecU32(ICodecAPI* api, const GUID& prop, UINT32 val) {
     api->SetValue(&prop, &v);
 }
 
-std::vector<std::string> encoders(UINT /*vendor*/, VideoCodec codec) {
-    return {codec == VideoCodec::H265 ? "hevc_mf" : "h264_mf"};
+std::vector<std::string> encoders(UINT vendor, VideoCodec codec) {
+    const bool hevc = codec == VideoCodec::H265;
+    const std::string mediaFoundation = hevc ? "hevc_mf" : "h264_mf";
+    if (vendor != kNvidiaVendorId) return {mediaFoundation};
+    return {hevc ? "hevc_nvenc" : "h264_nvenc", mediaFoundation};
 }
 
 void Encoder::AsyncState::shutdownMftLocked(bool sentEndOfStream) {
@@ -122,6 +126,7 @@ Encoder::AsyncState::~AsyncState() {
 Encoder::Encoder() : st_(std::make_shared<AsyncState>()) {}
 
 Encoder::~Encoder() {
+    nvenc_.reset();
     if (st_) {
         {
             std::lock_guard lk(st_->callbackMutex);
@@ -185,8 +190,9 @@ Encoder::~Encoder() {
 
 bool Encoder::open(ID3D11Device* device, const std::string& backend, int w, int h, int fps, int bitrate,
                    ID3D11Device* encodeDevice, std::string* err, H264Profile h264Profile, bool hdr) {
-    if (st_->mft || eventCallback_) { if (err) *err = "Encoder already open"; return false; }
-    if (!ensureMediaFoundation(err)) return false;
+    if (st_->mft || eventCallback_ || nvenc_) { if (err) *err = "Encoder already open"; return false; }
+    const bool nvenc = isDirectNvencEncoder(backend);
+    if (!nvenc && !ensureMediaFoundation(err)) return false;
 
     software_ = (backend == "h264_mf_software");
     vbrRateControl_ = false;
@@ -235,6 +241,7 @@ bool Encoder::open(ID3D11Device* device, const std::string& backend, int w, int 
         if (!setHrError(device->CreateTexture2D(&desc, nullptr, &staging_), "Create fallback readback surface", err))
             return false;
     }
+    if (nvenc) return openNvenc(hevc, h264Profile, err);
 
     const GUID outSubtype = hevc ? MFVideoFormat_HEVC : MFVideoFormat_H264;
     const GUID inSubtype = hdr_ ? MFVideoFormat_P010 : MFVideoFormat_NV12;
@@ -258,7 +265,7 @@ bool Encoder::open(ID3D11Device* device, const std::string& backend, int w, int 
         LUID luid{};
         if (!adapterInfo(encodeDevice, luid, vendorId, err)) return false;
         vbrRateControl_ = (vendorId == 0x8086);
-        nvencVbr_ = (vendorId == 0x10DE);
+        nvencVbr_ = (vendorId == kNvidiaVendorId);
         if (!requireHr(enumAttrs->SetBlob(MFT_ENUM_ADAPTER_LUID, reinterpret_cast<const UINT8*>(&luid), sizeof(luid)),
                        "Set adapter LUID", err))
             return false;
@@ -464,6 +471,14 @@ bool Encoder::open(ID3D11Device* device, const std::string& backend, int w, int 
     return true;
 }
 
+bool Encoder::openNvenc(bool hevc, H264Profile h264Profile, std::string* err) {
+    ComPtr<ID3D10Multithread> mt;
+    if (encodeDevice_ && SUCCEEDED(encodeDevice_.As(&mt))) mt->SetMultithreadProtected(TRUE);
+    nvenc_ = NvencEncoder::open(encodeDevice_.Get(), {hevc, hdr_, width_, height_, fps_, targetBitrate_, h264Profile}, err);
+    if (nvenc_) friendlyName_ = "NVIDIA NVENC";
+    return nvenc_ != nullptr;
+}
+
 void Encoder::applyBitrate(int bitrate) {
     if (!codecApi_ || bitrate <= 0) return;
     appliedBitrate_ = bitrate;
@@ -474,12 +489,14 @@ void Encoder::applyBitrate(int bitrate) {
 }
 
 void Encoder::setPacketCallback(Packet callback) {
+    if (nvenc_) { nvenc_->setPacketCallback(std::move(callback)); return; }
     std::lock_guard lk(st_->callbackMutex);
     st_->packetCallback = std::move(callback);
 }
 
 void Encoder::setBitrate(int bitrate) {
     if (bitrate <= 0) return;
+    if (nvenc_) { targetBitrate_ = bitrate; nvenc_->setBitrate(bitrate); return; }
     std::lock_guard lk(st_->mftMutex);
     targetBitrate_ = bitrate;
     applyBitrate(bitrate);

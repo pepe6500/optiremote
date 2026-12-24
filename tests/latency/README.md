@@ -52,8 +52,19 @@ py analyze.py out/a.json
 
 DDA를 켜면 GPU 부담이 늘어 인코딩이 느려진다. 기준값은 DDA 없이 잰다.
 
-`batch.sh`는 여러 조건을 차례로 돌린다. `encbench/`는 Media Foundation과 NVENC 직접 호출을 같은 그림으로 비교한다
-(`nvEncodeAPI.h`는 FFmpeg/nv-codec-headers의 MIT 라이선스 파일이며 저장소에 넣지 않는다).
+`batch.sh`는 여러 조건을 차례로 돌린다. `encbench/`는 Media Foundation과 NVENC 직접 호출을 같은 그림으로 비교한다. 창도 입력도 없다.
+
+```sh
+powershell -File encbench/build.ps1 -Source <소스> -Build <build.ps1의 Cache> -Out out/encbench
+out/encbench/encbench.exe enc=product pattern=scroll              # 시간. enc=mf와 번갈아 여러 번 잰다
+out/encbench/encbench.exe enc=product interval=200-400 frames=90 skip=40   # 드문드문 보낼 때
+py encbench/quality.py out/encbench/encbench.exe out/q configs="mf;product"  # PSNR/SSIM. ffmpeg가 필요하다
+```
+
+`enc=product`는 제품의 직접 호출 인코더, `enc=nv`는 설정을 바꿔 보는 시험 코드다. 인자는 `encbench.cpp` 위쪽에 적혀 있다.
+같은 설정도 GPU 클럭에 따라 네 배까지 달라진다. 인코더가 할 일이 줄면 드라이버가 클럭도 낮추므로 시간만 보고 비교하지 않는다.
+`gpu=1 load=product bg=4`로 클럭과 전력을 함께 적고, 시작 전 값이 이미 높으면(P8이 아니면) 다른 프로그램이 클럭을 잡고 있는 것이니 버린다.
+`input=1`은 원격 입력이 있을 때처럼 제품의 클럭 유지(`GpuBoost`)를 켠다.
 
 ## 한계
 

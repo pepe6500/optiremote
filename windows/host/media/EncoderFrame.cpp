@@ -1,4 +1,5 @@
 #include "Encoder.h"
+#include "NvencEncoder.h"
 #include <codecapi.h>
 #include <d3d11.h>
 #include <mfapi.h>
@@ -154,6 +155,7 @@ void Encoder::onAsyncEvent(const std::shared_ptr<AsyncState>& st, IMFAsyncCallba
 }
 
 bool Encoder::waitPending(unsigned timeoutMs, std::string* err) {
+    if (nvenc_) return nvenc_->waitPending(timeoutMs, err);
     if (!async_) return true;
     std::unique_lock lk(st_->stateMutex);
     const bool done = st_->stateCv.wait_for(lk, std::chrono::milliseconds(timeoutMs), [&] {
@@ -172,6 +174,7 @@ bool Encoder::waitPending(unsigned timeoutMs, std::string* err) {
 }
 
 bool Encoder::drain(unsigned timeoutMs, std::string* err) {
+    if (nvenc_) return nvenc_->waitPending(timeoutMs, err);
     if (!st_->mft) return true;
     if (async_) {
         {
@@ -371,6 +374,13 @@ bool Encoder::acquireSoftwareInput(DWORD nv12Size, ComPtr<IMFSample>& sample,
 
 bool Encoder::encode(ID3D11Texture2D* texture, int64_t pts, bool key,
                      std::string* err, bool isStaticSettle) {
+    if (nvenc_) {
+        // isStaticSettle is not needed here. It asks for up to eight times the bitrate on still frames, which the NVIDIA
+        // Media Foundation encoder ignores. NVENC would obey and then spend the saved bits on the next change, making
+        // that frame up to three times larger and later. Still frames sharpen to the same quality without it.
+        ID3D11Texture2D* input = nvenc_->acquire(inputTimeoutMs_, err);
+        return input && copyToEncoderTexture(input, texture, err) && nvenc_->submit(pts, key, err);
+    }
     ComPtr<IMFSample> sample;
     ComPtr<IMFMediaBuffer> buffer;
 
@@ -399,23 +409,26 @@ bool Encoder::encode(ID3D11Texture2D* texture, int64_t pts, bool key,
         if (!requireHr(MFCreateSample(&sample), "MFCreateSample", err)) return false;
         ComPtr<ID3D11Texture2D> dstTex;
         if (!acquirePoolTexture(sample.Get(), dstTex, err)) return false;
-        if (staging_) {
-            captureContext_->CopyResource(staging_.Get(), texture);
-            D3D11_MAPPED_SUBRESOURCE src{};
-            if (!setHrError(captureContext_->Map(staging_.Get(), 0, D3D11_MAP_READ, 0, &src), "Read cross-GPU frame", err))
-                return false;
-            const bool uploaded = uploadNv12ToTexture(
-                dstTex.Get(), static_cast<const uint8_t*>(src.pData), src.RowPitch, err);
-            captureContext_->Unmap(staging_.Get(), 0);
-            if (!uploaded) return false;
-        } else {
-            context_->CopySubresourceRegion(dstTex.Get(), 0, 0, 0, 0, texture, 0, nullptr);
-        }
+        if (!copyToEncoderTexture(dstTex.Get(), texture, err)) return false;
         if (!createDxgiSurfaceBuffer(dstTex.Get(), buffer, err)) return false;
         if (!requireHr(sample->AddBuffer(buffer.Get()), "Add input buffer", err)) return false;
     }
 
     return submitSample(sample.Get(), pts, key, err, isStaticSettle);
+}
+
+bool Encoder::copyToEncoderTexture(ID3D11Texture2D* dstTex, ID3D11Texture2D* texture, std::string* err) {
+    if (!staging_) {
+        context_->CopySubresourceRegion(dstTex, 0, 0, 0, 0, texture, 0, nullptr);
+        return true;
+    }
+    captureContext_->CopyResource(staging_.Get(), texture);
+    D3D11_MAPPED_SUBRESOURCE src{};
+    if (!setHrError(captureContext_->Map(staging_.Get(), 0, D3D11_MAP_READ, 0, &src), "Read cross-GPU frame", err))
+        return false;
+    const bool uploaded = uploadNv12ToTexture(dstTex, static_cast<const uint8_t*>(src.pData), src.RowPitch, err);
+    captureContext_->Unmap(staging_.Get(), 0);
+    return uploaded;
 }
 
 bool Encoder::createPoolTexture(ComPtr<ID3D11Texture2D>& out, std::string* err) {
@@ -500,6 +513,10 @@ bool Encoder::encodeNv12(const uint8_t* nv12, int64_t pts, bool key,
     if (!nv12) {
         if (err) *err = "Missing NV12 frame";
         return false;
+    }
+    if (nvenc_) {
+        ID3D11Texture2D* input = nvenc_->acquire(inputTimeoutMs_, err);
+        return input && uploadNv12ToTexture(input, nv12, static_cast<UINT>(width_), err) && nvenc_->submit(pts, key, err);
     }
     ComPtr<IMFSample> sample;
     ComPtr<IMFMediaBuffer> buffer;

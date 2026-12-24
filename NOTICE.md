@@ -23,6 +23,11 @@ OptiRemote was first named KeyTail.
 - The viewer asks a 75 Hz host for 75 frames a second instead of 60, so the host no longer holds frames
   back, and it still finds the screen's refresh rate when the page is slow to load (`web/stream-fps.js`).
 - The viewer sizes its video buffer from the jitter it measures instead of from distance alone (`web/codec.js`).
+- On NVIDIA GPUs the Windows host calls the NVENC encoder directly instead of through Media Foundation, and uses its
+  fastest preset whenever that does not cost picture quality. Media Foundation is still used on other GPUs and when
+  direct NVENC is not available or fails (`windows/host/media/Nvenc*`).
+- While the viewer is sending input, and for ten seconds after, the Windows host asks an NVIDIA GPU that it encodes on
+  for full clocks. This uses more power during that time and is not done on battery (`windows/host/media/GpuBoost.*`).
 - LAN mode (Direct Network), which does not ask for that password, is never turned on by itself.
 - The hosts no longer ask upstream's server for updates.
 - Translations are served by the host instead of upstream's CDN.

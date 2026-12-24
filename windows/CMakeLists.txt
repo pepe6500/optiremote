@@ -66,9 +66,11 @@ add_library(media STATIC
   host/media/Encoder.cpp
   host/media/EncoderFrame.cpp
   host/media/EncoderSelection.cpp
+  host/media/NvencEncoder.cpp
+  host/media/GpuBoost.cpp
 )
 target_sources(media INTERFACE $<TARGET_OBJECTS:noeh_stubs>)
-target_include_directories(media PUBLIC host host/json)
+target_include_directories(media PUBLIC host host/json third_party)
 target_compile_definitions(media PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
 if(MSVC)
   target_link_options(media PUBLIC $<$<NOT:$<CONFIG:Debug>>:/NODEFAULTLIB:libucrt.lib>)
@@ -97,7 +99,7 @@ target_link_libraries(rtc PUBLIC media tailrtc ws2_32 iphlpapi
 if(MSVC)
   # Keep /Ob1 on hot per-frame / per-packet TUs; compile cold control-plane TUs with /Ob0 for size.
   set(_tv_hot_tus
-    DesktopCapture.cpp DesktopColor.cpp Encoder.cpp EncoderFrame.cpp TailOpus.c
+    DesktopCapture.cpp DesktopColor.cpp Encoder.cpp EncoderFrame.cpp NvencEncoder.cpp TailOpus.c
     tailrtc_crypto.c tailrtc_send.c
     srtp_wrap.c rtp_rtcp.c bwe.c tailrtc_media.c tailrtc_transport.c sctp_data.c
   )
@@ -228,6 +230,10 @@ if(TAILREMOTE_BUILD_TESTS)
   add_executable(test_encoder_async tests/test_encoder_async.cpp)
   target_link_libraries(test_encoder_async PRIVATE media)
   add_test(NAME test_encoder_async COMMAND test_encoder_async)
+
+  add_executable(test_nvenc tests/test_nvenc.cpp)
+  target_link_libraries(test_nvenc PRIVATE media)
+  add_test(NAME test_nvenc COMMAND test_nvenc)
 
   add_executable(test_transfer_path tests/test_transfer_path.cpp)
   target_include_directories(test_transfer_path PRIVATE host)
