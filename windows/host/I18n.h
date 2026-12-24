@@ -69,12 +69,17 @@ enum class Key {
     UpdateCheckMenu,
     UpdateAvailableTitle,
     UpdateUpToDateTitle,
-    UpdateUpToDateBodyFmt, // "You're up to date! TailRemote {version} is the latest version."
+    UpdateUpToDateBodyFmt, // "You're up to date! OptiRemote {version} is the latest version."
     UpdateDownloading,
     UpdateVerifying,
     UpdateInstalling,
     UpdateNowBtn,
     UpdateLaterBtn,
+
+    // About (opened from the version in the footer) and the installer
+    AboutTitle,
+    BasedOn,
+    AboutNoUpdates,
 
     // Virtual Display UI
     VddAddMenu,
@@ -92,7 +97,7 @@ enum class Key {
     InstRemoteUnlockOpt,
     InstDesktopShortcutOpt,
     InstChangeFolder,
-    InstPrivacyLink,
+    InstLicenseLink,
     InstInstallBtn,
     InstInstalling,
     InstDoneTitle,

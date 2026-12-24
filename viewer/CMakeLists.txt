@@ -22,7 +22,7 @@ target_include_directories(viewer_windows PRIVATE ../windows/host/json)
 target_compile_definitions(viewer_windows PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE _WIN32_WINNT=0x0A00)
 target_link_libraries(viewer_windows PUBLIC viewer_core tailrtc_viewer d3d11 dxgi dxguid winhttp user32 normaliz)
 
-add_executable(OptiRemoteViewer WIN32 windows/Main.cpp)
+add_executable(OptiRemoteViewer WIN32 windows/Main.cpp ../windows/Packaging/Icon.rc)
 target_link_libraries(OptiRemoteViewer PRIVATE viewer_windows bcrypt gdi32 imm32 ole32 shell32 winmm)
 tv_add_version_rc(OptiRemoteViewer "OptiRemote Viewer" "OptiRemoteViewer" "OptiRemoteViewer.exe")
 

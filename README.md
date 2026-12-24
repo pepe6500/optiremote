@@ -14,13 +14,25 @@
 | Linux (Wayland) | 지원 |
 | macOS | **지원하지 않음.** 비밀번호 확인을 넣지 않았습니다. 맥에는 비밀번호가 있는 다른 포크 [CokacRemote](https://github.com/kstost/cokactail)가 있습니다. |
 
-접속하는 쪽은 Tailscale과 브라우저만 있으면 됩니다.
+접속하는 쪽은 Tailscale과 브라우저만 있으면 됩니다. 윈도우에서 접속할 때는 브라우저 대신 [접속 프로그램](#윈도우-접속-프로그램)을 쓸 수도 있습니다.
+
+## 내려받기 (Windows x64)
+
+[Releases](https://github.com/pepe6500/optiremote/releases)에서 받습니다. 이름의 `<버전>` 자리에는 `0.4.0` 같은 번호가 들어갑니다.
+
+| 파일 | 어디에 쓰나 |
+| :--- | :--- |
+| `OptiRemote-<버전>-windows-x64-setup.exe` | **접속당하는** 컴퓨터에 설치합니다. |
+| `OptiRemote-<버전>-windows-x64.zip` | 설치하지 않고 쓸 때 받습니다. 압축을 풀고 `TailRemote.exe`를 실행합니다. |
+| `OptiRemoteViewer-<버전>-windows-x64.zip` | **접속하는** 컴퓨터에서 씁니다. 설치할 필요 없이 압축을 풀고 `OptiRemoteViewer.exe`를 실행합니다. |
+
+서명하지 않은 파일이라 실행할 때 SmartScreen 경고가 나옵니다.
 
 ## 사용법
 
 1. 두 기기에 [Tailscale](https://tailscale.com/download)을 설치하고 같은 계정으로 로그인합니다.
 2. Tailscale 관리 화면의 [DNS](https://login.tailscale.com/admin/dns)에서 **MagicDNS**와 **HTTPS Certificates**를 켭니다.
-3. 접속당할 컴퓨터에 OptiRemote를 설치하고, 터미널에서 비밀번호를 정합니다.
+3. 접속당할 컴퓨터에 `OptiRemote-<버전>-windows-x64-setup.exe`로 OptiRemote를 설치하고, 새로 연 터미널에서 비밀번호를 정합니다.
 
    ```powershell
    tailremote password
@@ -34,7 +46,23 @@ tailremote password --clear   # 비밀번호 지우기 (다시 정할 때까지 
 tailremote status             # 비밀번호가 정해졌는지, 주소가 무엇인지 확인
 ```
 
-## 단축키 보내기
+## 윈도우 접속 프로그램
+
+`OptiRemoteViewer.exe`는 브라우저 없이 원격 화면을 보는 윈도우용 프로그램입니다. 아직 시험판입니다.
+
+1. 접속당할 컴퓨터를 위의 1~3번까지 준비합니다. 접속하는 컴퓨터에도 Tailscale이 켜져 있어야 합니다.
+2. `OptiRemoteViewer.exe`를 실행해 주소에 `<컴퓨터 이름>.<tailnet>.ts.net`을 넣고, 원격 비밀번호를 입력한 뒤 **접속**을 누릅니다.
+
+| 키 | 하는 일 |
+| :--- | :--- |
+| `Ctrl+Alt+Shift+F` | 전체 화면을 켜고 끕니다. |
+| `Ctrl+Alt+End` | 원격 컴퓨터에 `Ctrl+Alt+Del`을 보냅니다. 원격 컴퓨터에서 원격 잠금 해제를 켰을 때만 동작합니다. |
+
+- 전체 화면에서는 `Alt+Tab`, `Win` 같은 단축키가 원격 컴퓨터로 갑니다. 나올 때는 `Ctrl+Alt+Shift+F`를 누릅니다.
+- 소리, 클립보드와 파일 전송, 터치는 아직 없습니다. 필요하면 브라우저로 접속하세요.
+- 서로 다른 실제 컴퓨터 두 대를 연결해서 쓰는 것은 아직 확인하지 못했습니다.
+
+## 브라우저에서 단축키 보내기
 
 크롬이나 엣지로 접속해 위쪽 막대의 **전체 화면** 버튼을 누르면, 누른 단축키가 내 컴퓨터가 아니라 원격 컴퓨터에서 동작합니다. 창 상태에서는 브라우저와 내 컴퓨터가 일부 단축키를 먼저 가져갑니다.
 
@@ -55,18 +83,18 @@ tailremote status             # 비밀번호가 정해졌는지, 주소가 무�
 
 ## 빌드 (Windows)
 
-이 저장소를 GitHub에서 포크한 뒤 **Actions → Build Windows (Unsigned) → Run workflow**를 실행하면 설치 파일이 만들어집니다. 직접 빌드하려면 CMake 3.24 이상과 Visual Studio 2022 Build Tools가 필요합니다.
+이 저장소를 GitHub에서 포크한 뒤 **Actions → Build Windows (Unsigned) → Run workflow**를 실행하면 위의 세 파일이 만들어집니다. 직접 빌드하려면 CMake 3.24 이상과 Visual Studio 2022 Build Tools가 필요하고, 설치 파일과 zip까지 만들려면 PowerShell 7과 Python 3도 필요합니다.
 
 ```powershell
-.\windows\build.ps1 -Architecture x64
+.\windows\build.ps1 -Architecture x64     # 실행 파일만
+.\windows\release.ps1 -Architecture x64   # 빌드한 뒤 dist 폴더에 설치 파일과 zip 두 개
 ```
-
-서명하지 않은 파일이라 실행할 때 SmartScreen 경고가 나옵니다.
 
 ## 알아둘 점
 
 - 자동 업데이트를 껐습니다. 공식 업데이트가 설치되면 비밀번호 기능이 사라지기 때문입니다. 새 버전은 이 저장소에서 직접 받아야 합니다.
-- 설치 경로와 명령 이름은 아직 `TailRemote`, `tailremote`입니다. 공식 버전과 함께 설치할 수 없습니다.
+- 화면에 보이는 이름은 OptiRemote지만 설치 폴더, 실행 파일(`TailRemote.exe`), 명령(`tailremote`), 윈도우 서비스와 레지스트리 이름은 원본과 같은 `TailRemote`입니다. 원본의 변경을 받아 오기 쉽게 하려고 남겨 두었습니다. 그래서 공식 버전과 함께 설치할 수 없습니다.
+- 버전 번호는 이 포크의 것입니다. 원본의 버전 번호와 비교할 수 없습니다.
 - TailRemote의 전용 앱(iPad, Android, Steam)은 비밀번호 단계를 모르므로 브라우저로 접속하세요.
 - LAN 모드(Direct Network)는 이 비밀번호를 묻지 않고, 원본 그대로 6자리 접속 코드를 씁니다. 원본은 Tailscale이 없으면 이 모드를 저절로 켜지만 OptiRemote는 직접 켜기 전에는 켜지 않습니다. 공식 버전을 쓰던 컴퓨터라면 `tailremote status`에 `Direct: enabled`가 나오는지 확인하고, 필요 없으면 `tailremote direct off`로 끄세요.
 

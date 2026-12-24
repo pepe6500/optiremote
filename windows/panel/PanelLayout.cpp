@@ -552,7 +552,7 @@ void render(bool forceLayout) {
     } else if (model.updateState == "installing") {
         footerTip = T(tv::i18n::Key::UpdateInstalling);
     } else {
-        footerTip = T(tv::i18n::Key::UpdateCheckMenu);
+        footerTip = T(tv::i18n::Key::AboutTitle);
     }
     if (!c.initialized || footerTip != c.footerTooltip) {
         c.footerTooltip = footerTip;

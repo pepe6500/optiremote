@@ -32,7 +32,7 @@ constexpr UINT kInstallDoneMsg = WM_APP + 1;
 
 enum ControlId {
     IdClose = 10, IdRemoteUnlock = 11, IdDesktopShortcut = 12, IdChangeDir = 13,
-    IdPrivacy = 14, IdAction = 15
+    IdLicense = 14, IdAction = 15
 };
 
 enum class Mode { Install, Uninstall };
@@ -49,7 +49,7 @@ std::wstring gErrorMsg;
 std::string gLang;
 HWND gWnd = nullptr, gHot = nullptr;
 HWND gCloseBtn = nullptr, gRemoteBtn = nullptr, gDesktopBtn = nullptr, gChangeBtn = nullptr,
-     gPrivacyBtn = nullptr, gActionBtn = nullptr;
+     gLicenseBtn = nullptr, gActionBtn = nullptr;
 int gDpi = 96, gTextScale = 100;
 bool gDark = false, gHighContrast = false;
 COLORREF cBg, cCard, cLine, cInk, cMuted, cAccent, cAccentText, cGood, cWarn;
@@ -340,8 +340,8 @@ void layoutControls() {
         MoveWindow(gDesktopBtn, px(48), px(154), cw - px(96), px(28), TRUE);
         MoveWindow(gChangeBtn, cw - px(48) - px(68), px(206), px(68), px(22), TRUE);
     }
-    ShowWindow(gPrivacyBtn, gMode == Mode::Install ? SW_SHOWNA : SW_HIDE);
-    MoveWindow(gPrivacyBtn, px(28), ch - px(58), px(128), px(28), TRUE);
+    ShowWindow(gLicenseBtn, gMode == Mode::Install ? SW_SHOWNA : SW_HIDE);
+    MoveWindow(gLicenseBtn, px(28), ch - px(58), px(128), px(28), TRUE);
 
     int actW = px(144), actH = px(38);
     MoveWindow(gActionBtn, cw - px(28) - actW, ch - px(64), actW, actH, TRUE);
@@ -372,7 +372,7 @@ void pickInstallFolder() {
                     chosen = tv::fs::join(chosen, L"TailRemote");
                 std::wstring err;
                 if (!isSafeInstallDir(chosen, err)) {
-                    MessageBoxW(gWnd, err.c_str(), L"TailRemote Setup", MB_OK | MB_ICONWARNING);
+                    MessageBoxW(gWnd, err.c_str(), L"OptiRemote Setup", MB_OK | MB_ICONWARNING);
                     return;
                 }
                 gInstallDir = chosen;
@@ -455,7 +455,7 @@ void paintWindow() {
 
         // Header: 44x44 brand icon + Title + version + subtitle
         drawBrandIcon(pxf(28.0f), pxf(28.0f), pxf(44.0f), pxf(44.0f));
-        std::wstring heading = gMode == Mode::Install ? L"TailRemote" : T(i18n::Key::InstUninstallTitle);
+        std::wstring heading = gMode == Mode::Install ? L"OptiRemote" : T(i18n::Key::InstUninstallTitle);
         drawText(heading, gFmtTitle.Get(), pxf(86.0f), pxf(27.0f), float(cw) - pxf(144.0f), pxf(24.0f), cInk);
         std::wstring sub = gMode == Mode::Install
             ? (T(i18n::Key::InstSubtitle) + L"  ·  v" + gVersion)
@@ -494,6 +494,9 @@ void paintWindow() {
             drawText(gErrorMsg, gFmtRegular.Get(), pxf(48.0f), pxf(116.0f), float(cw) - pxf(96.0f), pxf(112.0f), cWarn,
                      DWRITE_TEXT_ALIGNMENT_CENTER, true);
         }
+
+        drawText(T(i18n::Key::BasedOn), gFmtSmall.Get(), pxf(30.0f), pxf(250.0f), float(cw) - pxf(60.0f), pxf(36.0f),
+                 cMuted, DWRITE_TEXT_ALIGNMENT_LEADING, true);
 
         if (gRT->EndDraw() == D2DERR_RECREATE_TARGET) discardResources();
     }
@@ -548,7 +551,7 @@ void drawButtonItem(const DRAWITEMSTRUCT &d) {
         gRT->Clear(d2dColor(cCard));
         drawText(txt, gFmtSmall.Get(), 0.0f, 0.0f, float(bw), float(bh), hot ? cAccent : cMuted,
                  DWRITE_TEXT_ALIGNMENT_TRAILING);
-    } else if (d.CtlID == IdPrivacy) {
+    } else if (d.CtlID == IdLicense) {
         gRT->Clear(d2dColor(cBg));
         drawText(txt, gFmtSmall.Get(), 0.0f, 0.0f, float(bw), float(bh), hot ? cInk : cMuted);
     } else if (d.CtlID == IdAction) {
@@ -587,7 +590,7 @@ LRESULT CALLBACK wndProc(HWND w, UINT msg, WPARAM a, LPARAM b) {
         gRemoteBtn = makeBtn(IdRemoteUnlock, T(i18n::Key::InstRemoteUnlockOpt));
         gDesktopBtn = makeBtn(IdDesktopShortcut, T(i18n::Key::InstDesktopShortcutOpt));
         gChangeBtn = makeBtn(IdChangeDir, T(i18n::Key::InstChangeFolder));
-        gPrivacyBtn = makeBtn(IdPrivacy, T(i18n::Key::InstPrivacyLink));
+        gLicenseBtn = makeBtn(IdLicense, T(i18n::Key::InstLicenseLink));
         gActionBtn = makeBtn(IdAction, T(i18n::Key::InstInstallBtn));
         layoutControls();
         return 0;
@@ -654,8 +657,8 @@ LRESULT CALLBACK wndProc(HWND w, UINT msg, WPARAM a, LPARAM b) {
             pickInstallFolder();
             return 0;
         }
-        if (id == IdPrivacy) {
-            ShellExecuteW(w, L"open", L"https://tailremote.com/privacy", nullptr, nullptr, SW_SHOWNORMAL);
+        if (id == IdLicense) {
+            ShellExecuteW(w, L"open", L"https://www.gnu.org/licenses/agpl-3.0.html", nullptr, nullptr, SW_SHOWNORMAL);
             return 0;
         }
         if (id == IdAction) {
@@ -712,13 +715,13 @@ int installer::runInstaller(HINSTANCE instance, int show) {
                  nullptr, &sc, &sz);
     gTextScale = std::clamp<int>(sc, 100, 225);
 
-    int w = px(480), h = px(330);
+    int w = px(480), h = px(366);
     RECT work{};
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
     int x = work.left + (work.right - work.left - w) / 2;
     int y = work.top + (work.bottom - work.top - h) / 2;
 
-    HWND hwnd = CreateWindowExW(0, kClassName, L"TailRemote Setup", WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN,
+    HWND hwnd = CreateWindowExW(0, kClassName, L"OptiRemote Setup", WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN,
                                 x, y, w, h, nullptr, nullptr, instance, nullptr);
     if (!hwnd) { CoUninitialize(); return 1; }
     ShowWindow(hwnd, show);

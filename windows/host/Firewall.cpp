@@ -16,9 +16,11 @@ namespace {
 
 using Microsoft::WRL::ComPtr;
 
-constexpr wchar_t kLegacyRuleName[] = L"TailRemote";
-constexpr wchar_t kUdpRuleName[] = L"TailRemote (UDP)";
-constexpr wchar_t kTcpRuleName[] = L"TailRemote (TCP)";
+constexpr wchar_t kUdpRuleName[] = L"OptiRemote (UDP)";
+constexpr wchar_t kTcpRuleName[] = L"OptiRemote (TCP)";
+// Names used before this program was called OptiRemote. The official TailRemote uses them too, but it
+// installs into the same folder as the same service, so by the time this runs it has been replaced.
+constexpr const wchar_t* kOldRuleNames[] = {L"TailRemote", L"TailRemote (UDP)", L"TailRemote (TCP)"};
 constexpr long kAllProfiles =
     NET_FW_PROFILE2_DOMAIN | NET_FW_PROFILE2_PRIVATE | NET_FW_PROFILE2_PUBLIC;
 
@@ -133,6 +135,17 @@ void removeRulesByName(INetFwRules* rules, const wchar_t* name) {
     }
 }
 
+bool isOldRuleName(const wchar_t* name) {
+    for (const wchar_t* old : kOldRuleNames) {
+        if (_wcsicmp(name, old) == 0) return true;
+    }
+    return false;
+}
+
+void removeOldRules(INetFwRules* rules) {
+    for (const wchar_t* old : kOldRuleNames) removeRulesByName(rules, old);
+}
+
 bool isUnrestrictedString(Bstr& val, const wchar_t* wildcard = L"*") {
     return !val || !*val || _wcsicmp(val, wildcard) == 0;
 }
@@ -210,7 +223,7 @@ bool addAllowRule(INetFwRules* rules,
 bool isOwnedFirewallRuleName(std::wstring_view name) {
     if (name.empty()) return false;
     const std::wstring s(name);
-    return _wcsicmp(s.c_str(), kLegacyRuleName) == 0 ||
+    return isOldRuleName(s.c_str()) ||
            _wcsicmp(s.c_str(), kUdpRuleName) == 0 ||
            _wcsicmp(s.c_str(), kTcpRuleName) == 0;
 }
@@ -252,7 +265,7 @@ bool ensureFirewallRules(const std::wstring& programPath, std::optional<uint16_t
     int udpTotal = 0;
     int tcpMatches = 0;
     int tcpTotal = 0;
-    bool hasLegacy = false;
+    bool hasOldRules = false;
 
     ComPtr<IUnknown> unk;
     if (SUCCEEDED(rules->get__NewEnum(&unk)) && unk) {
@@ -267,8 +280,8 @@ bool ensureFirewallRules(const std::wstring& programPath, std::optional<uint16_t
                     if (SUCCEEDED(var.pdispVal->QueryInterface(IID_PPV_ARGS(&rule))) && rule) {
                         Bstr name;
                         if (SUCCEEDED(rule->get_Name(name.put())) && name && *name) {
-                            if (_wcsicmp(name, kLegacyRuleName) == 0) {
-                                hasLegacy = true;
+                            if (isOldRuleName(name)) {
+                                hasOldRules = true;
                             } else if (_wcsicmp(name, kUdpRuleName) == 0) {
                                 ++udpTotal;
                                 if (ruleMatches(rule.Get(), target, NET_FW_IP_PROTOCOL_UDP, L"*")) ++udpMatches;
@@ -288,7 +301,7 @@ bool ensureFirewallRules(const std::wstring& programPath, std::optional<uint16_t
         }
     }
 
-    if (hasLegacy) removeRulesByName(rules.Get(), kLegacyRuleName);
+    if (hasOldRules) removeOldRules(rules.Get());
 
     bool ok = true;
     if (udpTotal != 1 || udpMatches != 1) {
@@ -329,7 +342,7 @@ bool removeFirewallRules() {
     if (!com.ok) return false;
     auto rules = openFirewallRules();
     if (!rules) return false;
-    removeRulesByName(rules.Get(), kLegacyRuleName);
+    removeOldRules(rules.Get());
     removeRulesByName(rules.Get(), kUdpRuleName);
     removeRulesByName(rules.Get(), kTcpRuleName);
     return true;

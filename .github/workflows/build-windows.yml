@@ -134,6 +134,7 @@ jobs:
         with:
           name: windows-x64-unsigned-packages
           path: |
-            dist/TailRemote-${{ steps.meta.outputs.version }}-windows-x64.zip
-            dist/TailRemote-${{ steps.meta.outputs.version }}-windows-x64-setup.exe
+            dist/OptiRemote-${{ steps.meta.outputs.version }}-windows-x64.zip
+            dist/OptiRemote-${{ steps.meta.outputs.version }}-windows-x64-setup.exe
+            dist/OptiRemoteViewer-${{ steps.meta.outputs.version }}-windows-x64.zip
           if-no-files-found: error

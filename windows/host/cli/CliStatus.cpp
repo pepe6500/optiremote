@@ -332,7 +332,7 @@ int runStatus() {
                 std::fprintf(stderr, "  - %s\n", line.c_str());
             }
         }
-        std::fputs("\nAction required:\n  - TailRemote is not running. Run `tailremote start`.\n", stderr);
+        std::fputs("\nAction required:\n  - OptiRemote is not running. Run `tailremote start`.\n", stderr);
         std::fflush(stderr);
         return 1;
     }

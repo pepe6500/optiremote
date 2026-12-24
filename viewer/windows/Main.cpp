@@ -118,6 +118,7 @@ public:
 private:
     static constexpr UINT kOutcome = WM_APP + 50;
     static constexpr int kAddress = 101, kSecret = 102, kStatus = 103;
+    static constexpr int kAddressLabel = 104, kSecretLabel = 105, kNotice = 106; // 1 and 2 are IDOK and IDCANCEL
     static constexpr UINT kMenuFullscreen = 0x1000, kMenuDisplay = 0x1010, kMenuAttention = 0x1020;
     static constexpr UINT_PTR kTick = 1, kRetry = 2, kHint = 3;
     static constexpr int kMaxRetries = 6;
@@ -177,7 +178,7 @@ bool App::createWindows() {
     c.lpfnWndProc = route;
     c.hInstance = self;
     c.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    c.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+    c.hIcon = LoadIconW(self, MAKEINTRESOURCEW(101)); // from windows/Packaging/Icon.rc
     c.hbrBackground = HBRUSH(COLOR_BTNFACE + 1);
     c.lpszClassName = L"OptiRemoteViewerConnect";
     RegisterClassExW(&c);
@@ -189,13 +190,14 @@ bool App::createWindows() {
     dialog_ = CreateWindowExW(WS_EX_CONTROLPARENT, L"OptiRemoteViewerConnect", L"OptiRemote", WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
                               CW_USEDEFAULT, CW_USEDEFAULT, 100, 100, nullptr, nullptr, self, nullptr);
     struct { const wchar_t* cls; const wchar_t* text; DWORD style; int id; } const controls[] = {
-        {L"STATIC", tr(L"주소", L"Address"), 0, 1},
+        {L"STATIC", tr(L"주소", L"Address"), 0, kAddressLabel},
         {L"EDIT", options_.address.c_str(), WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL, kAddress},
-        {L"STATIC", tr(L"6자리 코드 또는 원격 비밀번호", L"6-character code or remote password"), 0, 2},
+        {L"STATIC", tr(L"6자리 코드 또는 원격 비밀번호", L"6-character code or remote password"), 0, kSecretLabel},
         {L"EDIT", L"", WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL | ES_PASSWORD, kSecret},
         {L"BUTTON", tr(L"접속", L"Connect"), WS_TABSTOP | BS_DEFPUSHBUTTON, IDOK},
         {L"STATIC", L"", 0, kStatus},
-        {L"STATIC", tr(L"TailRemote를 바탕으로 만든 자유 소프트웨어입니다(AGPL-3.0). 보증은 없습니다.", L"Free software based on TailRemote (AGPL-3.0). No warranty."), WS_DISABLED, 3},
+        {L"STATIC", tr(L"Lewis Orton의 TailRemote를 바탕으로 만들었습니다(AGPL-3.0). 공식 TailRemote가 아니며, 보증은 없습니다.",
+                       L"Based on TailRemote by Lewis Orton (AGPL-3.0). Not the official TailRemote. No warranty."), WS_DISABLED, kNotice},
     };
     for (const auto& k : controls)
         CreateWindowExW(0, k.cls, k.text, WS_CHILD | WS_VISIBLE | k.style, 0, 0, 10, 10, dialog_, HMENU(INT_PTR(k.id)), self, nullptr);
@@ -223,7 +225,7 @@ void App::layoutDialog() {
     SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0, dpi);
     const HFONT old = font_;
     font_ = CreateFontIndirectW(&metrics.lfMessageFont);
-    struct { int id, y, h; } const rows[] = {{1, 16, 18}, {kAddress, 36, 26}, {2, 74, 18}, {kSecret, 94, 26}, {IDOK, 136, 30}, {kStatus, 178, 54}, {3, 236, 34}};
+    struct { int id, y, h; } const rows[] = {{kAddressLabel, 16, 18}, {kAddress, 36, 26}, {kSecretLabel, 74, 18}, {kSecret, 94, 26}, {IDOK, 136, 30}, {kStatus, 178, 54}, {kNotice, 236, 34}};
     for (const auto& r : rows) {
         const HWND h = GetDlgItem(dialog_, r.id);
         SetWindowPos(h, nullptr, px(16), px(r.y), px(348), px(r.h), SWP_NOZORDER | SWP_NOACTIVATE);

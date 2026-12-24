@@ -1,4 +1,4 @@
-export const I18N_VERSION = '0e907b7940b2';
+export const I18N_VERSION = 'ae9b26702a04';
 
 export const SUPPORTED_LOCALES = [
   'en',
@@ -47,6 +47,7 @@ const EN_DICT = {
   "conn.connect": "Connect",
   "conn.badToken": "Incorrect passcode.",
   "conn.source": "Source code",
+  "conn.basedOn": "Based on TailRemote by Lewis Orton. Not the official TailRemote.",
   "conn.passwordPrompt": "Enter this computer’s password",
   "conn.passwordPlaceholder": "Password",
   "conn.passwordWrong": "That password isn’t right.",
@@ -64,7 +65,7 @@ const EN_DICT = {
   "conn.diagNoVideo": "Connected · waiting for video…",
   "conn.diagDecode": "Connected · starting video…",
   "conn.addVirtual": "Add virtual display",
-  "conn.sameDevice": "This is your own desktop. Choose another desktop from the TailRemote menu.",
+  "conn.sameDevice": "This is your own desktop. Choose another desktop from the OptiRemote menu.",
   "conn.displayGone": "This display is no longer connected.",
   "conn.needScreenPerm": "Enable Screen Recording on the host to view its desktop.",
   "conn.noDisplay": "No display connected on this device.",
@@ -114,7 +115,7 @@ const EN_DICT = {
   "panel.off": "Off",
   "panel.on": "On",
   "panel.sendCad": "Send Ctrl+Alt+Del",
-  "sas.requiresUnlock": "Enable Remote Unlock in the Windows TailRemote app to send Ctrl+Alt+Del.",
+  "sas.requiresUnlock": "Enable Remote Unlock in the Windows OptiRemote app to send Ctrl+Alt+Del.",
   "panel.advanced": "Advanced & diagnostics",
   "panel.codec": "Codec",
   "panel.hdr": "HDR",
@@ -132,7 +133,7 @@ const EN_DICT = {
   "time.dayAgo": "{n}d ago",
   "wol.sentVia": "Wake packet sent via {host}",
   "wol.failed": "Could not wake device",
-  "panel.relayFixPrompt": "Read https://tailremote.com/SKILL.md and diagnose why TailRemote on {host} is relayed via {path}{detail}, then help me switch to a direct P2P connection.",
+  "panel.relayFixPrompt": "Read https://tailremote.com/SKILL.md and diagnose why OptiRemote on {host} is relayed via {path}{detail}, then help me switch to a direct P2P connection.",
   "mode.retina": "Retina",
   "mode.retinaAria": "Retina scaling",
   "mode.retinaNote": "macOS uses 1× or 2× scaling.",
@@ -442,7 +443,7 @@ export function initLanguage() {
 
 export function localizeError(raw, code, status) {
   if (code === 'vdd-not-installed') {
-    return "Virtual display isn't installed yet. Add it in TailRemote on Windows.";
+    return "Virtual display isn't installed yet. Add it in OptiRemote on Windows.";
   }
   if (code === 'reverse-control') {
     return 'Another device is already controlling this host.';

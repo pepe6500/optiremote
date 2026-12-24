@@ -104,7 +104,7 @@ bool isSafeInstallDir(const std::wstring &dir, std::wstring &errOut) {
     }
     if (fs::isEmptyDir(norm)) return true;
     if (isRegisteredInstallDir(norm)) return true;
-    errOut = L"Selected folder is not empty. Choose an empty folder or the existing TailRemote folder.";
+    errOut = L"Selected folder is not empty. Choose an empty folder or the folder OptiRemote is already installed in.";
     return false;
 }
 
@@ -182,11 +182,14 @@ static void updateSystemPath(const std::wstring &dir, bool add) {
     RegCloseKey(key);
 }
 
+static constexpr wchar_t kShortcutName[] = L"OptiRemote.lnk";
+static constexpr wchar_t kOldShortcutName[] = L"TailRemote.lnk"; // before the program was called OptiRemote
+
 static void createShortcutAt(const KNOWNFOLDERID &folderId, const std::wstring &targetExe) {
     PWSTR folder = nullptr;
     if (FAILED(SHGetKnownFolderPath(folderId, 0, nullptr, &folder)) || !folder)
         return;
-    auto linkPath = fs::join(folder, L"TailRemote.lnk");
+    auto linkPath = fs::join(folder, kShortcutName);
     CoTaskMemFree(folder);
 
     ComPtr<IShellLinkW> link;
@@ -194,7 +197,7 @@ static void createShortcutAt(const KNOWNFOLDERID &folderId, const std::wstring &
         return;
     link->SetPath(targetExe.c_str());
     link->SetWorkingDirectory(fs::parentPath(targetExe).c_str());
-    link->SetDescription(L"TailRemote Remote Desktop");
+    link->SetDescription(L"OptiRemote Remote Desktop");
     link->SetIconLocation(targetExe.c_str(), 0);
     ComPtr<IPersistFile> pf;
     if (SUCCEEDED(link.As(&pf))) {
@@ -202,10 +205,10 @@ static void createShortcutAt(const KNOWNFOLDERID &folderId, const std::wstring &
     }
 }
 
-static void removeShortcutAt(const KNOWNFOLDERID &folderId) {
+static void removeShortcutAt(const KNOWNFOLDERID &folderId, const wchar_t *name) {
     PWSTR folder = nullptr;
     if (SUCCEEDED(SHGetKnownFolderPath(folderId, 0, nullptr, &folder)) && folder) {
-        fs::removePath(fs::join(folder, L"TailRemote.lnk"));
+        fs::removePath(fs::join(folder, name));
         CoTaskMemFree(folder);
     }
 }
@@ -218,10 +221,10 @@ static void createDesktopShortcut(const std::wstring &targetExe) {
     createShortcutAt(FOLDERID_PublicDesktop, targetExe);
 }
 
-static void removeShortcuts() {
-    removeShortcutAt(FOLDERID_CommonPrograms);
-    removeShortcutAt(FOLDERID_PublicDesktop);
-    removeShortcutAt(FOLDERID_Desktop);
+static void removeShortcuts(const wchar_t *name) {
+    removeShortcutAt(FOLDERID_CommonPrograms, name);
+    removeShortcutAt(FOLDERID_PublicDesktop, name);
+    removeShortcutAt(FOLDERID_Desktop, name);
 }
 
 static void stopRunningInstances() {
@@ -442,7 +445,7 @@ bool performInstall(const std::wstring &targetDirStr, bool installService, bool 
         }
         if (!copied) {
             copyFailErr = lastCopyErr;
-            errOut = L"Could not copy all files. Close TailRemote and try again.";
+            errOut = L"Could not copy all files. Close OptiRemote and try again.";
             copyOk = false;
             return false;
         }
@@ -513,6 +516,7 @@ bool performInstall(const std::wstring &targetDirStr, bool installService, bool 
     tv::ensureFirewallRules(hostExe);
 
     // Start Menu shortcut (always) + optional Desktop shortcut & system PATH
+    removeShortcuts(kOldShortcutName);
     createStartMenuShortcut(hostExe);
     if (desktopShortcut) createDesktopShortcut(hostExe);
     updateSystemPath(targetDir, true);
@@ -528,9 +532,9 @@ bool performInstall(const std::wstring &targetDirStr, bool installService, bool 
     constexpr auto kUninstKey = L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\TailRemote";
     setRegSz(HKEY_LOCAL_MACHINE, kAppKey, L"InstallLocation", targetDir);
     setRegSz(HKEY_LOCAL_MACHINE, kAppKey, L"Version", gVersion);
-    setRegSz(HKEY_LOCAL_MACHINE, kUninstKey, L"DisplayName", L"TailRemote");
+    setRegSz(HKEY_LOCAL_MACHINE, kUninstKey, L"DisplayName", L"OptiRemote");
     setRegSz(HKEY_LOCAL_MACHINE, kUninstKey, L"DisplayVersion", gVersion);
-    setRegSz(HKEY_LOCAL_MACHINE, kUninstKey, L"Publisher", L"TailRemote");
+    setRegSz(HKEY_LOCAL_MACHINE, kUninstKey, L"Publisher", L"OptiRemote");
     setRegSz(HKEY_LOCAL_MACHINE, kUninstKey, L"DisplayIcon", hostExe);
     setRegSz(HKEY_LOCAL_MACHINE, kUninstKey, L"InstallLocation", targetDir);
     setRegSz(HKEY_LOCAL_MACHINE, kUninstKey, L"UninstallString",
@@ -588,7 +592,8 @@ bool performUninstall(std::wstring &errOut, uint32_t *codeOut) {
     stopRunningInstances();
     tv::removeFirewallRules();
 
-    removeShortcuts();
+    removeShortcuts(kShortcutName);
+    removeShortcuts(kOldShortcutName);
     updateSystemPath(targetDir, false);
     RegDeleteKeyValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", L"TailRemote");
     RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\TailRemote");
