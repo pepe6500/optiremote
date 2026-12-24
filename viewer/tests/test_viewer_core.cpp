@@ -259,7 +259,8 @@ void addresses() {
     CHECK(is(" 192.168.0.7:8080 ", "http://192.168.0.7:8080"));
     CHECK(is("http://192.168.0.7:7444/#code=123456", "http://192.168.0.7:7444"));
     CHECK(is("desk", "http://desk:7444") && is("Desk.local", "http://desk.local:7444"));
-    CHECK(is("desk.tail1234.ts.net", "https://desk.tail1234.ts.net"));
+    CHECK(is("desk.tail1234.ts.net", "https://desk.tail1234.ts.net:7443") && is("Desk.tail1234.ts.net/", "https://desk.tail1234.ts.net:7443"));
+    CHECK(is("desk.tail1234.ts.net:8443", "https://desk.tail1234.ts.net:8443") && is("desk.example.com", "https://desk.example.com"));
     CHECK(is("https://Desk.tail1234.ts.net/x?y", "https://desk.tail1234.ts.net"));
     CHECK(is("https://desk.tail1234.ts.net:8443", "https://desk.tail1234.ts.net:8443"));
     CHECK(is("http://127.0.0.1:50123", "http://127.0.0.1:50123"));

@@ -5,6 +5,7 @@
 namespace viewer {
 namespace {
 constexpr int kDirectPort = 7444;
+constexpr int kTailscalePort = 7443; // where the hosts put themselves with tailscale serve
 
 bool isIPv4(std::string_view s) {
     int parts = 0, value = -1;
@@ -41,6 +42,7 @@ bool parseAddress(std::string_view text, Address& out) {
     if (s.empty() || s.front() == '.' || s.front() == '-' ||
         !std::all_of(s.begin(), s.end(), [](char c) { return std::isalnum(uint8_t(c)) || c == '.' || c == '-'; })) return false;
     const bool https = scheme == Https || (scheme == None && !isIPv4(s) && s.find('.') != std::string::npos && !s.ends_with(".local"));
+    if (!port && scheme == None && s.ends_with(".ts.net")) port = kTailscalePort;
     out = {https, s, port ? port : https ? 443 : scheme == Http && !isIPv4(s) && s.find('.') != std::string::npos && !s.ends_with(".local") ? 80 : kDirectPort};
     return true;
 }
