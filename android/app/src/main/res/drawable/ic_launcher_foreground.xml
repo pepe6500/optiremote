@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- web/icon.svg와 같은 그림. 고리에서 점 둘레를 파내는 일은 안쪽 원을 거꾸로 그린 clip-path가 한다. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group>
+        <clip-path android:pathData="M0,0h108v108h-108zM54.24,41.96a11.80,11.80 0 1,0 23.60,0a11.80,11.80 0 1,0 -23.60,0z" />
+        <path
+            android:pathData="M34.71,55.29a18.00,18.00 0 1,1 36.00,0a18.00,18.00 0 1,1 -36.00,0z"
+            android:strokeWidth="8.49"
+            android:strokeColor="#FFFFFF" />
+    </group>
+    <path
+        android:fillColor="#FFC83D"
+        android:pathData="M57.98,41.96a8.06,8.06 0 1,1 16.12,0a8.06,8.06 0 1,1 -16.12,0z" />
+</vector>
