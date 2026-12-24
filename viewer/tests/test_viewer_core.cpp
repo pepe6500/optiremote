@@ -1,0 +1,326 @@
+// Everything the viewer decides without Windows: where keys go, what goes on the wire, when a frame is shown.
+#include "Address.h"
+#include "Bits.h"
+#include "Keys.h"
+#include "Pacer.h"
+#include "StreamChoice.h"
+#include "Wire.h"
+#include <cstdio>
+#include <cstdlib>
+#include <random>
+#include <string>
+#include <vector>
+
+using namespace viewer;
+
+#define CHECK(cond)                                                                                  \
+    do {                                                                                             \
+        if (!(cond)) {                                                                               \
+            std::fprintf(stderr, "CHECK failed at %s:%d: %s\n", __FILE__, __LINE__, #cond);          \
+            std::exit(1);                                                                            \
+        }                                                                                            \
+    } while (0)
+
+namespace {
+
+struct Recorder : KeySink {
+    std::string log;
+    std::vector<std::string> down;
+    int toggles = 0, attention = 0;
+    KeyPolicy* policy = nullptr;
+    void remoteKey(const char* code, bool isDown, bool repeat, uint8_t mods) override {
+        log += (isDown ? repeat ? "=" : "+" : "-") + std::string(code) + (isDown && mods ? "/" + std::to_string(mods) : "") + " ";
+        std::erase(down, code);
+        if (isDown) down.push_back(code);
+    }
+    void secureAttention() override { ++attention; log += "SAS "; CHECK(down.empty()); }
+    void toggleFullscreen() override { ++toggles; log += "TOGGLE "; CHECK(down.empty()); }
+    std::string take() { std::string s; s.swap(log); return s; }
+};
+
+struct Rig {
+    Recorder out;
+    KeyPolicy policy{out};
+    explicit Rig(bool capture, bool connected = true) {
+        policy.setConnected(connected);
+        policy.gainFocus({});
+        if (capture) policy.beginCapture({});
+    }
+    bool down(Key k) { return policy.key(k, true); }
+    bool up(Key k) { return policy.key(k, false); }
+    // Presses in order, releases in reverse. True when this PC saw none of it.
+    bool chord(std::initializer_list<Key> list) {
+        bool hidden = true;
+        std::vector<Key> all(list);
+        for (Key k : all) hidden &= down(k);
+        for (auto it = all.rbegin(); it != all.rend(); ++it) hidden &= up(*it);
+        return hidden;
+    }
+};
+
+using namespace keys;
+constexpr Key A = 0x1E, VolumeUp = 0x130;
+
+void systemCombinationsGoRemoteWhileCaptured() {
+    Rig r(true);
+    struct { std::initializer_list<Key> keys; const char* sent; } cases[] = {
+        {{AltLeft, Tab}, "+AltLeft/4 +Tab/4 -Tab -AltLeft "},
+        {{AltLeft, ShiftLeft, Tab}, "+AltLeft/4 +ShiftLeft/5 +Tab/5 -Tab -ShiftLeft -AltLeft "},
+        {{ControlLeft, Escape}, "+ControlLeft/2 +Escape/2 -Escape -ControlLeft "},
+        {{ControlLeft, ShiftLeft, Escape}, "+ControlLeft/2 +ShiftLeft/3 +Escape/3 -Escape -ShiftLeft -ControlLeft "},
+        {{AltLeft, F4}, "+AltLeft/4 +F4/4 -F4 -AltLeft "},
+        {{AltLeft, Space}, "+AltLeft/4 +Space/4 -Space -AltLeft "},
+        {{AltLeft, Escape}, "+AltLeft/4 +Escape/4 -Escape -AltLeft "},
+        {{MetaLeft}, "+MetaLeft/8 -MetaLeft "},
+        {{MetaRight}, "+MetaRight/8 -MetaRight "},
+        {{MetaLeft, 0x20}, "+MetaLeft/8 +KeyD/8 -KeyD -MetaLeft "},
+        {{MetaLeft, Tab}, "+MetaLeft/8 +Tab/8 -Tab -MetaLeft "},
+        {{ControlLeft, AltLeft, Tab}, "+ControlLeft/2 +AltLeft/6 +Tab/6 -Tab -AltLeft -ControlLeft "},
+        {{0x137}, "+PrintScreen -PrintScreen "},
+    };
+    for (const auto& c : cases) {
+        CHECK(r.chord(c.keys));
+        CHECK(r.out.take() == c.sent);
+    }
+    CHECK(!r.policy.anyHeldRemotely() && r.out.toggles == 0 && r.out.attention == 0);
+}
+
+void systemCombinationsStayLocalInAWindow() {
+    for (std::initializer_list<Key> keys : {std::initializer_list<Key>{AltLeft, Tab}, {AltLeft, F4}, {AltLeft, Space}, {AltRight, Escape}}) {
+        Rig r(false);
+        const Key alt = *keys.begin(), other = *(keys.begin() + 1);
+        CHECK(r.down(alt));
+        CHECK(!r.down(other)); // left to Windows
+        CHECK(r.out.down.empty()); // and the remote PC does not keep Alt
+        r.up(other); r.up(alt);
+        r.out.take();
+        CHECK(r.down(alt) && r.out.down.size() == 1); // pressed again it counts again
+    }
+    Rig r(false);
+    CHECK(!r.down(MetaLeft) && r.out.take().empty());
+    r.up(MetaLeft);
+    CHECK(r.chord({ControlLeft, 0x2E}) && r.out.take() == "+ControlLeft/2 +KeyC/2 -KeyC -ControlLeft ");
+}
+
+void leavingFullScreenAlwaysWorks() {
+    for (bool connected : {true, false})
+        for (Key c : {ControlLeft, ControlRight}) for (Key a : {AltLeft, AltRight}) for (Key s : {ShiftLeft, ShiftRight}) {
+            Rig r(connected, connected);
+            r.down(s); r.down(c); r.down(a);
+            CHECK(r.down(F) && r.out.toggles == 1 && r.out.down.empty());
+            r.policy.endCapture();
+            r.out.take();
+            for (int i = 0; i < 5; ++i) CHECK(r.down(F)); // the key still held repeats; nothing may come of it
+            CHECK(r.out.toggles == 1 && r.out.take().empty());
+            r.up(F);
+            CHECK(r.down(F) && r.out.toggles == 2); // pressed again it goes back
+            for (Key k : {F, a, c, s}) r.up(k);
+            CHECK(r.out.down.empty());
+        }
+    Rig r(true);
+    CHECK(r.chord({ControlLeft, AltLeft, F}) && r.out.toggles == 0); // Ctrl+Alt+F is the remote PC's
+    CHECK(r.chord({ControlLeft, ShiftLeft, F}) && r.out.toggles == 0);
+}
+
+void secureAttention() {
+    for (bool capture : {true, false}) {
+        Rig r(capture);
+        r.down(ControlLeft); r.down(AltLeft);
+        CHECK(r.down(End) && r.out.attention == 1);
+        CHECK(r.down(End) && r.out.attention == 1); // held
+        CHECK(r.up(End) && r.up(AltLeft) && r.up(ControlLeft));
+        CHECK(r.out.take() == "+ControlLeft/2 +AltLeft/6 -ControlLeft -AltLeft SAS " || r.out.down.empty());
+        CHECK(r.chord({End}) && r.out.take() == "+End -End ");
+    }
+    Rig r(true); // the real one: Windows takes over and the releases never arrive
+    r.down(ControlLeft); r.down(AltLeft);
+    CHECK(!r.down(Delete) && r.out.attention == 0 && r.out.down.empty());
+    r.policy.loseFocus();
+    r.policy.beginCapture({});
+    r.out.take();
+    CHECK(r.chord({A}) && r.out.take() == "+KeyA -KeyA ");
+}
+
+void releasesFollowTheirPress() {
+    Rig r(false);
+    r.policy.loseFocus();
+    r.policy.beginCapture({AltLeft}); // held since before, as after Alt+Tab into the window
+    CHECK(!r.down(AltLeft)); // its repeats
+    CHECK(r.out.take().empty());
+    CHECK(!r.up(AltLeft)); // this PC must see it go up
+    CHECK(r.down(AltLeft) && r.up(AltLeft) && r.out.take() == "+AltLeft/4 -AltLeft ");
+    CHECK(!r.up(A)); // never seen going down
+    CHECK(r.out.take().empty());
+
+    CHECK(r.down(A) && r.down(A) && r.out.take() == "+KeyA =KeyA ");
+    CHECK(r.up(A) && r.out.take() == "-KeyA ");
+}
+
+void everythingIsReleasedWhenKeysAreGivenBack() {
+    enum How { EndCapture, LoseFocus, Disconnect, ReleaseAll };
+    for (How how : {EndCapture, LoseFocus, Disconnect, ReleaseAll}) {
+        Rig r(true);
+        for (Key k : {MetaLeft, ControlLeft, AltLeft, ShiftLeft, A, Tab, Key(0x14B)}) r.down(k);
+        CHECK(r.out.down.size() == 7);
+        if (how == EndCapture) r.policy.endCapture();
+        else if (how == LoseFocus) r.policy.loseFocus();
+        else if (how == Disconnect) r.policy.setConnected(false);
+        else r.policy.releaseAll();
+        CHECK(r.out.down.empty() && !r.policy.anyHeldRemotely());
+        const std::string log = r.out.take();
+        CHECK(log.find("-KeyA") < log.find("-ControlLeft")); // letters before modifiers
+    }
+}
+
+void localAndUnusualKeys() {
+    Rig r(true);
+    CHECK(!r.down(VolumeUp) && !r.up(VolumeUp) && r.out.take().empty());
+    CHECK(!r.policy.key(5000, true));
+    CHECK(r.down(Hangul) && r.out.take() == "+Lang1 -Lang1 "); // a second press must not be a repeat
+    CHECK(r.down(Hangul) && r.out.take() == "+Lang1 -Lang1 ");
+    r.policy.beginCapture({Hangul}); // Windows may still call it pressed
+    CHECK(r.down(Hangul) && r.out.take() == "+Lang1 -Lang1 ");
+    CHECK(r.down(Synthetic) && r.down(AltRight) && r.up(Synthetic) && r.up(AltRight)); // AltGr
+    CHECK(r.out.take() == "+AltRight/4 -AltRight ");
+    Rig off(true, false);
+    CHECK(!off.down(A) && !off.down(MetaLeft) && off.out.take().empty()); // nothing to send it to
+}
+
+void ownershipDoesNotChangeWhileHeld() {
+    Rig r(true); // Delete is held and repeating when Ctrl+Alt join it, so Windows takes it from there
+    CHECK(r.down(Delete) && r.down(ControlLeft) && r.down(AltLeft));
+    CHECK(!r.down(Delete) && r.out.down.empty());
+    CHECK(!r.up(Delete)); // it has to see the release as well
+    r.up(AltLeft); r.up(ControlLeft);
+    r.out.take();
+    r.down(ControlLeft); r.down(AltLeft); r.down(Delete); r.up(AltLeft); r.up(ControlLeft);
+    r.out.take();
+    CHECK(!r.down(Delete) && !r.up(Delete) && r.out.take().empty()); // still Windows' while it repeats
+}
+
+void randomKeysNeverStick() {
+    std::mt19937 rng(1);
+    const Key pool[] = {ControlLeft, AltLeft, ShiftLeft, MetaLeft, F, End, Delete, Tab, F4, Space, A, Hangul, VolumeUp, AltRight};
+    for (int round = 0; round < 300; ++round) {
+        Rig r(rng() % 2);
+        std::vector<Key> held, seenLocally;
+        for (int i = 0; i < 200; ++i) {
+            const Key k = pool[rng() % std::size(pool)];
+            if (k == Hangul) { r.down(k); continue; } // never reports a release
+            const bool isDown = std::find(held.begin(), held.end(), k) != held.end();
+            const bool captured = r.policy.captured();
+            if (isDown && rng() % 3) {
+                const bool hidden = r.up(k);
+                std::erase(held, k);
+                const bool local = std::find(seenLocally.begin(), seenLocally.end(), k) != seenLocally.end();
+                if (captured && local) CHECK(!hidden); // or it would stay down on this PC
+                std::erase(seenLocally, k);
+            } else {
+                const bool hidden = r.down(k);
+                if (!isDown) held.push_back(k);
+                if (captured ? !hidden : true) { std::erase(seenLocally, k); seenLocally.push_back(k); }
+            }
+            switch (rng() % 40) {
+            case 0: r.policy.beginCapture(seenLocally); break;
+            case 1: r.policy.endCapture(); break;
+            case 2: r.policy.setConnected(false); CHECK(r.out.down.empty()); r.policy.setConnected(true); break;
+            case 3: r.policy.loseFocus(); CHECK(r.out.down.empty()); r.policy.gainFocus(seenLocally); break;
+            }
+        }
+        for (Key k : held) r.up(k);
+        CHECK(r.out.down.empty() && !r.policy.anyHeldRemotely());
+    }
+}
+
+std::string hex(const wire::Message& m) {
+    std::string s; char b[4];
+    for (size_t i = 0; i < m.size; ++i) { std::snprintf(b, sizeof(b), "%02x", m.bytes[i]); s += b; }
+    return s;
+}
+
+void messagesMatchTheHost() {
+    CHECK(hex(wire::move(2, {0x1234, 0xFFFF}, 7)) == "01023412ffff07000000");
+    CHECK(hex(wire::button(true, 0, 2, {1, 2}, 0x01020304)) == "0200020100020004030201");
+    CHECK(hex(wire::button(false, 1, 0, {0, 0}, 1)).substr(0, 6) == "030100");
+    CHECK(hex(wire::wheel(0, {0, 0}, 0, -120)) == "040002" "00000000" "00000000" "0000f0c2");
+    CHECK(hex(wire::key(true, true, 8, "Tab")) == "05080103546162");
+    CHECK(wire::key(true, false, 0, std::string(80, 'x')).size == 0);
+    CHECK(wire::toPoint(100, 50, 100, 50, 2660, 1490).x == 0);
+    CHECK(wire::toPoint(2659, 1489, 100, 50, 2660, 1490).x == 65535 && wire::toPoint(2659, 1489, 100, 50, 2660, 1490).y == 65535);
+    CHECK(wire::toPoint(-5, 9999, 100, 50, 2660, 1490).x == 0 && wire::toPoint(-5, 9999, 100, 50, 2660, 1490).y == 65535);
+    CHECK(wire::toPoint(3, 3, 0, 0, 0, 0).x == 0);
+}
+
+void addresses() {
+    auto is = [](const char* text, const char* origin) { Address a; return parseAddress(text, a) && a.origin() == origin; };
+    CHECK(is("192.168.0.7", "http://192.168.0.7:7444"));
+    CHECK(is(" 192.168.0.7:8080 ", "http://192.168.0.7:8080"));
+    CHECK(is("http://192.168.0.7:7444/#code=123456", "http://192.168.0.7:7444"));
+    CHECK(is("desk", "http://desk:7444") && is("Desk.local", "http://desk.local:7444"));
+    CHECK(is("desk.tail1234.ts.net", "https://desk.tail1234.ts.net"));
+    CHECK(is("https://Desk.tail1234.ts.net/x?y", "https://desk.tail1234.ts.net"));
+    CHECK(is("https://desk.tail1234.ts.net:8443", "https://desk.tail1234.ts.net:8443"));
+    CHECK(is("http://127.0.0.1:50123", "http://127.0.0.1:50123"));
+    Address a;
+    for (const char* bad : {"", "  ", "https://", "a b", "host:", "host:0", "host:99999", "host:12x", "a@b", "ftp://x", "-x", "x\ny"}) CHECK(!parseAddress(bad, a));
+}
+
+void frameRates() {
+    CHECK(chooseFps(74.971, 74.94, 2560, 1440) == 75);
+    CHECK(chooseFps(60, 144, 1920, 1080) == 60 && chooseFps(144, 60, 1920, 1080) == 60);
+    CHECK(chooseFps(75, 75, 3840, 2160) == 60 && chooseFps(144, 120, 3840, 2160) == 120);
+    CHECK(chooseFps(0, 0, 1920, 1080) == 60);
+}
+
+void pacing() {
+    constexpr double period = 40.0 / 3;
+    Pacer p;
+    p.setRefresh(0, period);
+    p.displayReady(0.1);
+    p.frameArrived();
+    CHECK(p.shouldPresent(1)); // nothing queued: show it at once
+    p.presented();
+    p.frameArrived();
+    CHECK(!p.shouldPresent(2)); // one is on its way to the screen already
+    p.displayReady(period + 0.1);
+    CHECK(!p.shouldPresent(period + 0.2)); // it waited, so give a newer one the chance
+    p.frameArrived();
+    CHECK(p.dropped() == 1 && p.shouldPresent(period + 5));
+    p.presented();
+    p.frameArrived();
+    p.displayReady(2 * period + 0.1);
+    CHECK(p.shouldPresent(3 * period - 2.9)); // none came: show it for the coming refresh
+}
+
+void bitstreams() {
+    const uint8_t data[] = {0, 0, 0, 1, 0x40, 1, 2, 0, 0, 1, 0x42, 9, 0, 0, 3, 1, 0, 0, 0, 1, 0x44, 0};
+    const auto nals = splitAnnexB(data, sizeof(data));
+    CHECK(nals.size() == 3 && nals[0].size == 3 && nals[1].data[0] == 0x42 && nals[2].data[0] == 0x44);
+    const uint8_t escaped[] = {0x01, 0, 0, 3, 1, 0xA3, 0x40, 0x80};
+    BitReader b({escaped, sizeof(escaped)}, 1);
+    CHECK(b.bits(24) == 1); // 00 00 03 01 reads as 00 00 01
+    CHECK(b.ue() == 0 && b.ue() == 1 && b.ue() == 5 && b.ok()); // 1 010 00110
+    b.skip(1000);
+    b.bits(8);
+    CHECK(!b.ok());
+}
+
+} // namespace
+
+int main() {
+    systemCombinationsGoRemoteWhileCaptured();
+    systemCombinationsStayLocalInAWindow();
+    leavingFullScreenAlwaysWorks();
+    secureAttention();
+    releasesFollowTheirPress();
+    everythingIsReleasedWhenKeysAreGivenBack();
+    localAndUnusualKeys();
+    ownershipDoesNotChangeWhileHeld();
+    randomKeysNeverStick();
+    messagesMatchTheHost();
+    addresses();
+    frameRates();
+    pacing();
+    bitstreams();
+    std::puts("test_viewer_core passed");
+}

@@ -1,8 +1,10 @@
 # The Windows viewer. Added by windows/CMakeLists.txt so that it shares the host's compiler settings.
 add_library(viewer_core STATIC
+  core/Address.cpp
   core/Bits.cpp
   core/H264.cpp
   core/Hevc.cpp
+  core/Keys.cpp
 )
 target_include_directories(viewer_core PUBLIC core)
 target_compile_options(viewer_core PUBLIC /utf-8)
@@ -21,4 +23,7 @@ endif()
 
 if(TAILREMOTE_BUILD_TESTS)
   tailrtc_add_viewer_test(test_viewer)
+  add_executable(test_viewer_core tests/test_viewer_core.cpp)
+  target_link_libraries(test_viewer_core PRIVATE viewer_core)
+  add_test(NAME test_viewer_core COMMAND test_viewer_core)
 endif()
