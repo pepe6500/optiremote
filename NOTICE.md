@@ -23,6 +23,11 @@ OptiRemote was first named KeyTail.
 - The viewer asks a 75 Hz host for 75 frames a second instead of 60, so the host no longer holds frames
   back, and it still finds the screen's refresh rate when the page is slow to load (`web/stream-fps.js`).
 - The viewer sizes its video buffer from the jitter it measures instead of from distance alone (`web/codec.js`).
+- An experimental viewer program for Windows was added. It signs in through the same checks as the page,
+  decodes and shows the video with Direct3D 11, and sends keys such as Alt+Tab to the other computer in
+  full screen (`viewer/`). It is not part of the installers.
+- tailrtc can also be the receiving side of a connection, in a separate library that the hosts do not
+  link (`tailrtc/src/viewer*`, `tailrtc/include/tailrtc_viewer.h`).
 - LAN mode (Direct Network), which does not ask for that password, is never turned on by itself.
 - The hosts no longer ask upstream's server for updates.
 - Translations are served by the host instead of upstream's CDN.

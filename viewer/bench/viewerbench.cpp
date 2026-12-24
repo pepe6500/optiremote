@@ -1,7 +1,8 @@
 // 실제 호스트에 접속해 입력부터 표시까지 잰다. tests/latency/run-viewer.mjs가 부른다.
 //   viewerbench <http://127.0.0.1:포트> <x> <y> <너비> <높이> <h264|h265> <막대 x> <막대 y> <막대 너비> <막대 수>
-// 창은 포커스를 받지 않고, 입력은 F20 키만 보낸다. 화면은 시험 창의 막대 밝기만 읽고 저장하지 않는다.
-// 표준 입력: press(F20을 한 번 보낸다), stop. 표준 출력: READY, PRESS, 끝날 때 FRAME 줄들. 시각은 QPC 마이크로초다.
+// 호스트의 LAN 모드 서버에 6자리 코드로 로그인한다. 코드는 표준 입력의 첫 줄로 받고 출력하지 않는다.
+// 창은 포커스를 받지 않고 캡처에서도 빠진다. 입력은 F20 키만 보낸다. 화면은 시험 창의 막대 밝기만 읽고 저장하지 않는다.
+// 표준 입력: 코드, 그다음 press(F20을 한 번 보낸다), stop. 표준 출력: READY, PRESS, 끝날 때 FRAME 줄들. 시각은 QPC 마이크로초다.
 #include "../core/StreamChoice.h"
 #include "../windows/Stream.h"
 #include "Quiet.h"
@@ -57,6 +58,24 @@ void shown(ID3D11DeviceContext* c, const DecodedFrame& f, UINT present) {
     r.busy = true;
 }
 
+// 시험용 호스트는 127.0.0.1에만 열리지만 LAN 모드의 응답에는 LAN 주소가 적힌다. 후보의 주소만 바꾼다.
+std::string onLoopback(const std::string& sdp) {
+    std::string out;
+    for (size_t at = 0; at < sdp.size();) {
+        const size_t end = std::min(sdp.find('\n', at), sdp.size() - 1) + 1;
+        std::string line = sdp.substr(at, end - at);
+        at = end;
+        if (line.rfind("a=candidate:", 0) == 0) {
+            size_t from = 0;
+            for (int i = 0; i < 4 && from != std::string::npos; ++i) from = line.find(' ', from + 1);
+            const size_t to = from == std::string::npos ? from : line.find(' ', from + 1);
+            if (to != std::string::npos) line.replace(from + 1, to - from - 1, "127.0.0.1");
+        }
+        out += line;
+    }
+    return out;
+}
+
 bool ready, ended, done;
 LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (m == Stream::kReady) { ready = true; return 0; }
@@ -84,10 +103,18 @@ int main(int argc, char** argv) {
     c.lpszClassName = L"OptiRemoteViewerBench";
     RegisterClassW(&c);
     const HWND window = CreateWindowExW(WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, c.lpszClassName, L"OptiRemote viewer bench", WS_POPUP, x, y, w, h, nullptr, nullptr, c.hInstance, nullptr);
+    SetWindowDisplayAffinity(window, WDA_EXCLUDEFROMCAPTURE); // 자기 화면이 다시 잡혀 계속 바뀌지 않게 한다
 
     HostClient client(address);
     RemoteStatus status;
     std::string detail, sdp, answer, id;
+    if (const auto first = client.status(status, detail); first != HostClient::Result::NeedCode) { std::printf("ERROR 로그인 전인데 %d\n", int(first)); return 1; }
+    std::string line;
+    std::getline(std::cin, line);
+    std::wstring code = widen(line);
+    SecureZeroMemory(line.data(), line.size());
+    if (const auto login = client.login(HostClient::Result::NeedCode, code, detail); login != HostClient::Result::Ok) { std::printf("ERROR 로그인 %d %s\n", int(login), detail.c_str()); return 1; }
+    std::puts("LOGIN ok");
     if (client.status(status, detail) != HostClient::Result::Ok || status.displays.empty()) { std::printf("ERROR %s\n", detail.c_str()); return 1; }
     const RemoteDisplay* d = &status.displays[0];
     for (const auto& each : status.displays) if (each.primary) d = &each;
@@ -104,7 +131,7 @@ int main(int argc, char** argv) {
     if (!stream.createOffer(h265, !h265, sdp, &detail)) { std::printf("ERROR %s\n", detail.c_str()); return 1; }
     const std::string json = "{\"sdp\":" + jsonString(sdp) + ",\"displayID\":" + jsonString(d->id) + ",\"fps\":" + std::to_string(fps) +
                              ",\"audio\":false,\"showCursor\":false,\"clientId\":\"viewer-bench\",\"preferredCodec\":\"" + (h265 ? "H265" : "H264") + "\"}";
-    if (client.offer(json, id, answer, detail) != HostClient::Result::Ok || !stream.connect(answer, &detail)) { std::printf("ERROR %s\n", detail.c_str()); return 1; }
+    if (client.offer(json, id, answer, detail) != HostClient::Result::Ok || !stream.connect(onLoopback(answer), &detail)) { std::printf("ERROR %s\n", detail.c_str()); return 1; }
     ShowWindow(window, SW_SHOWNOACTIVATE);
     const DWORD thread = GetCurrentThreadId();
     std::thread([thread] {

@@ -54,6 +54,26 @@ DDA를 켜면 GPU 부담이 늘어 인코딩이 느려진다. 기준값은 DDA �
 `batch.sh`는 여러 조건을 차례로 돌린다. `encbench/`는 Media Foundation과 NVENC 직접 호출을 같은 그림으로 비교한다
 (`nvEncodeAPI.h`는 FFmpeg/nv-codec-headers의 MIT 라이선스 파일이며 저장소에 넣지 않는다).
 
+## 윈도우 전용 접속 프로그램
+
+`run-viewer.mjs`는 크롬 대신 `viewer/`의 디코딩과 표시 코드를 쓰는 `viewerbench.exe`로 같은 시험을 한다.
+시험 창, 호스트, F20, 안전 규칙은 같다. 호스트의 LAN 모드 서버를 127.0.0.1에 열고 6자리 코드로 로그인한다.
+표시 시각은 DXGI가 알려 주는, 그 프레임이 나온 화면 주기의 시작이다. 보는 창은 주 모니터에 띄우고 캡처에서 뺀다.
+
+```sh
+powershell -File ../../windows/build.ps1 -Architecture x64 -Version 2.4.0 -Cache out/build-viewer -HttpTests -UnitTests
+cmake -DOPTIREMOTE_VIEWER_BENCH=ON out/build-viewer/build-x64
+cmake --build out/build-viewer/build-x64 --config Release --target viewerbench displaybench hooktest
+node run-viewer.mjs --host=out/build-cur/build-x64/Release/tailremote-http-test.exe --web=out/src-cur/web \
+  --viewer=out/build-viewer/build-x64/viewer/Release/viewerbench.exe --out=out/v.json
+py analyze_viewer.py out/v.json out/a.json
+```
+
+`--codec=h265|h264`, `--mode`, `--rounds`, `--seconds`, `--maxcpu`는 위와 같다. `--at=<x,y,너비,높이>`는 보는 창의 자리다.
+시험 창의 막대와 움직이는 무늬(왼쪽 위 1000x650쯤)를 가리지 않게 둔다. `--lock=<파일>`을 주면 그 파일이 있는 동안 기다리고 재는 동안 만들어 둔다.
+
+`displaybench.exe`는 네트워크 없이 디코딩과 표시만 잰다. `hooktest.exe`는 직접 만든 키로 단축키 훅을 시험한다.
+
 ## 한계
 
 - 표시 시각은 브라우저가 알려 주는 예상 표시 시각(`expectedDisplayTime`)이다. 모니터에서 빛이 나오는 시각은 잴 수 없다.
