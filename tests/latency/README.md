@@ -81,8 +81,13 @@ node run-viewer.mjs --host=out/build-cur/build-x64/Release/tailremote-http-test.
 py analyze_viewer.py out/v.json out/a.json
 ```
 
-`--codec=h265|h264`, `--mode`, `--rounds`, `--seconds`, `--maxcpu`는 위와 같다. `--at=<x,y,너비,높이>`는 보는 창의 자리다.
+`--codec=h265|h264`, `--mode`, `--relay`, `--jitter`, `--loss`, `--sweep`, `--rounds`, `--seconds`, `--maxcpu`는 위와 같다. `--at=<x,y,너비,높이>`는 보는 창의 자리다.
 시험 창의 막대와 움직이는 무늬(왼쪽 위 1000x650쯤)를 가리지 않게 둔다. `--lock=<파일>`을 주면 그 파일이 있는 동안 기다리고 재는 동안 만들어 둔다.
+
+한 PC에서 재면 호스트의 캡처와 접속기의 표시가 같은 모니터 주기에 묶여, 접속기가 표시를 기다리는 시간이 늘 같은 값으로 나온다.
+크롬과 견줄 때는 양쪽 모두 `--relay=2 --sweep=13.3`을 준다. `analyze_viewer.py`는 도착 시점이 한 주기에 고르게 퍼졌는지(쏠림),
+두 쪽의 끝점이 실제 화면 주기에 맞는지 함께 적고, 넣은 지연이나 호스트 빌드가 서로 다르면 견주지 않는다.
+CPU 사용률이 40%를 넘은 회차는 뺀다.
 
 `displaybench.exe`는 네트워크 없이 디코딩과 표시만 잰다. `hooktest.exe`는 직접 만든 키로 단축키 훅을 시험한다.
 

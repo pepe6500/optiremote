@@ -224,7 +224,7 @@ async function main() {
     else if (l.startsWith('U ')) userBack = l;
   });
   let counter = 0;
-  const result = { label: opt.label ?? path.basename(outFile, '.json'), hostExe: path.basename(path.dirname(hostExe)), codec, mode, relayOneWayMs: relayMs, jitterMs: Number(opt.jitter ?? 0), lossPct: Number(opt.loss ?? 0), sweepMs: Number(opt.sweep ?? 0), inject: opt.inject ?? null, chrome: version.product, bounds: bounds, display: { hz: display.refreshRate }, clock, freq, rounds: [], tracePath };
+  const result = { label: opt.label ?? path.basename(outFile, '.json'), hostExe: path.basename(path.dirname(hostExe)), host: path.basename(path.dirname(path.dirname(path.dirname(hostExe)))), codec, mode, relayOneWayMs: relayMs, jitterMs: Number(opt.jitter ?? 0), lossPct: Number(opt.loss ?? 0), sweepMs: Number(opt.sweep ?? 0), inject: opt.inject ?? null, chrome: version.product, bounds: bounds, display: { hz: display.refreshRate }, clock, freq, rounds: [], tracePath };
   for (let r = 0; r < rounds; r++) {
     const idle = await waitIdle();
     userBack = null;

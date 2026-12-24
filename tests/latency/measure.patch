@@ -11,28 +11,17 @@ index a5b3888..1693e18 100644
      target_compile_definitions(tailrtc PUBLIC TAILRTC_CRYPTO_OPENSSL=1)
  else()
 diff --git a/tailrtc/src/tailrtc.c b/tailrtc/src/tailrtc.c
-index 8a1fd7c..9c56b09 100644
 --- a/tailrtc/src/tailrtc.c
 +++ b/tailrtc/src/tailrtc.c
-@@ -263,7 +263,8 @@ tailrtc_t *tailrtc_create(const tailrtc_config_t *config)
+@@ -263,7 +263,7 @@ tailrtc_t *tailrtc_create(const tailrtc_config_t *config)
      }
  
      int dual_stack = 0;
--    rtc->sock = socket(AF_INET6, SOCK_DGRAM, 0);
-+    /* 지연 측정 빌드: LAN에 열지 않도록 항상 127.0.0.1에만 묶는다. */
-+    rtc->sock = TAILRTC_INVALID_SOCK;
-     if (tailrtc_sock_is_valid(rtc->sock)) {
-         int v6only = 0;
-         if (tailrtc_setsockopt(rtc->sock, IPPROTO_IPV6, IPV6_V6ONLY, &v6only, sizeof(v6only)) == 0) {
-@@ -294,7 +295,7 @@ tailrtc_t *tailrtc_create(const tailrtc_config_t *config)
-         struct sockaddr_in bind4;
-         memset(&bind4, 0, sizeof(bind4));
-         bind4.sin_family = AF_INET;
--        bind4.sin_addr.s_addr = htonl(INADDR_ANY);
-+        bind4.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-         bind4.sin_port = 0;
-         if (bind(rtc->sock, (struct sockaddr *)&bind4, sizeof(bind4)) != 0) {
-             tailrtc_destroy(rtc);
+-#if defined(TAILRTC_HOST_LOOPBACK_ONLY)
++#if 1 /* 지연 측정 빌드: LAN에 열지 않도록 항상 127.0.0.1에만 묶는다. */
+     const uint32_t bind_v4 = INADDR_LOOPBACK;
+ #else
+     const uint32_t bind_v4 = INADDR_ANY;
 diff --git a/tailrtc/src/tailrtc_media.c b/tailrtc/src/tailrtc_media.c
 index d8e622e..11be846 100644
 --- a/tailrtc/src/tailrtc_media.c

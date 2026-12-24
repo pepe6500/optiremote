@@ -20,6 +20,8 @@ const maxCpu = Number(opt.maxcpu ?? 40);
 const maxWaitMs = Number(opt.maxwait ?? 900) * 1000;
 const [vx, vy, vw, vh] = (opt.at ?? '1100,300,1440,810').split(',');
 const lockFile = opt.lock;
+const relayMs = Number(opt.relay ?? 0), jitterMs = Number(opt.jitter ?? 0), lossPct = Number(opt.loss ?? 0), sweepMs = Number(opt.sweep ?? 0);
+if (!relayMs && (jitterMs || lossPct || sweepMs)) throw new Error('--jitter, --loss, --sweep은 --relay와 함께 쓴다');
 const X = 40, Y = 40;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -96,7 +98,9 @@ async function main() {
   const code = (await direct.json()).token;
   if (!code) throw new Error('코드를 받지 못했다');
 
-  const result = { label: opt.label ?? path.basename(outFile, '.json'), host: path.basename(path.dirname(path.dirname(path.dirname(hostExe)))), codec, mode, at: [vx, vy, vw, vh], rounds: [], keys };
+  const result = { label: opt.label ?? path.basename(outFile, '.json'), host: path.basename(path.dirname(path.dirname(path.dirname(hostExe)))), codec, mode, at: [vx, vy, vw, vh], relayOneWayMs: relayMs, jitterMs, lossPct, sweepMs, rounds: [], keys };
+  const relay = relayMs > 0 ? start(path.join(here, 'out', 'target', 'target.exe'), ['relay', relayMs, jitterMs, lossPct, sweepMs].map(String)) : null;
+  const relayPort = relay ? (await relay.expect('RELAY')).split(' ')[1] : null;
   for (let r = 0; r < rounds; r++) {
     const idle = await waitIdle();
     userBack = null;
@@ -109,9 +113,14 @@ async function main() {
       target.say('focus');
       if ((await target.expect('FOCUS')) !== 'FOCUS ok') { log('시험 창을 앞으로 가져오지 못했다'); continue; }
       target.say('guard'); await target.expect('GUARD');
-      bench = start(benchExe, [`http://127.0.0.1:${directPort}`, vx, vy, vw, vh, codec, String(X), String(Y + 16), String(blockW), String(blocks)]);
+      bench = start(benchExe, [`http://127.0.0.1:${directPort}`, vx, vy, vw, vh, codec, String(X), String(Y + 16), String(blockW), String(blocks), ...(relay ? [relayPort] : [])]);
       bench.onLine = (l) => { if (l.startsWith('PRESS ')) round.presses.push(Number(l.split(' ')[1])); };
       bench.say(code);
+      if (relay) {
+        relay.say('host ' + (await bench.expect('HOST ', 6000)).split(' ')[1]);
+        await relay.expect('HOST ok');
+        bench.say('go');
+      }
       round.ready = await bench.expect('READY', 6000);
       const smi = spawn('nvidia-smi', ['--query-gpu=utilization.gpu,utilization.encoder,utilization.decoder,clocks.sm', '--format=csv,noheader,nounits', '-l', '3'], { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
       children.push(smi);
