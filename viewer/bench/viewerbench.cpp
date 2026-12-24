@@ -1,0 +1,139 @@
+// 실제 호스트에 접속해 입력부터 표시까지 잰다. tests/latency/run-viewer.mjs가 부른다.
+//   viewerbench <http://127.0.0.1:포트> <x> <y> <너비> <높이> <h264|h265> <막대 x> <막대 y> <막대 너비> <막대 수>
+// 창은 포커스를 받지 않고, 입력은 F20 키만 보낸다. 화면은 시험 창의 막대 밝기만 읽고 저장하지 않는다.
+// 표준 입력: press(F20을 한 번 보낸다), stop. 표준 출력: READY, PRESS, 끝날 때 FRAME 줄들. 시각은 QPC 마이크로초다.
+#include "../core/StreamChoice.h"
+#include "../windows/Stream.h"
+#include "Quiet.h"
+#include <timeapi.h>
+#include <cstdio>
+#include <iostream>
+#include <map>
+
+using namespace viewer;
+
+namespace {
+
+int barX, barY, barW, bars;
+std::map<UINT, int> numbers; // 표시 번호 → 막대가 뜻하는 수
+struct Readback { ComPtr<ID3D11Texture2D> texture; UINT present = 0; bool busy = false; } ring[8];
+unsigned nextRead;
+
+void collect(ID3D11DeviceContext* c, bool wait) {
+    for (Readback& r : ring) {
+        D3D11_MAPPED_SUBRESOURCE m{};
+        if (!r.busy || FAILED(c->Map(r.texture.Get(), 0, D3D11_MAP_READ, wait ? 0 : D3D11_MAP_FLAG_DO_NOT_WAIT, &m))) continue;
+        const auto* row = static_cast<const uint8_t*>(m.pData);
+        auto bit = [&](int i) { return row[i * barW + barW / 2] > 125; };
+        int value = 0, parity = 0;
+        for (int i = 0; i < 7; ++i) if (bit(i + 2)) { value |= 1 << i; parity ^= 1; }
+        numbers[r.present] = bit(0) && !bit(1) && parity == int(bit(9)) ? value : -1;
+        c->Unmap(r.texture.Get(), 0);
+        r.busy = false;
+    }
+}
+
+// 막대 줄만 복사해 두고 다음 프레임 때 읽는다. 기다리지 않으므로 표시를 늦추지 않는다.
+void shown(ID3D11DeviceContext* c, const DecodedFrame& f, UINT present) {
+    collect(c, false);
+    Readback& r = ring[nextRead++ % std::size(ring)];
+    if (r.busy) return;
+    if (!r.texture) {
+        ComPtr<ID3D11Device> device;
+        c->GetDevice(&device);
+        D3D11_TEXTURE2D_DESC d{};
+        d.Width = UINT(barW * bars);
+        d.Height = 2;
+        d.MipLevels = d.ArraySize = 1;
+        d.Format = DXGI_FORMAT_NV12;
+        d.SampleDesc = {1, 0};
+        d.Usage = D3D11_USAGE_STAGING;
+        d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        if (FAILED(device->CreateTexture2D(&d, nullptr, &r.texture))) return;
+    }
+    const D3D11_BOX box{UINT(f.left + barX), UINT(f.top + barY), 0, UINT(f.left + barX + barW * bars), UINT(f.top + barY + 2), 1};
+    c->CopySubresourceRegion(r.texture.Get(), 0, 0, 0, 0, f.texture, f.slice, &box);
+    r.present = present;
+    r.busy = true;
+}
+
+bool ready, ended, done;
+LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    if (m == Stream::kReady) { ready = true; return 0; }
+    if (m == Stream::kEnded) { ended = true; return 0; }
+    if (m == WM_MOUSEACTIVATE) return MA_NOACTIVATEANDEAT;
+    if (m == WM_ERASEBKGND) return 1;
+    return DefWindowProcW(h, m, w, l);
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    SetConsoleOutputCP(CP_UTF8);
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    timeBeginPeriod(1);
+    Address address;
+    if (argc != 11 || !parseAddress(argv[1], address) || !address.loopback()) { std::puts("ERROR 인자"); return 2; }
+    if (!quiet()) { std::puts("ERROR 사용 중이거나 화면이 꺼져 있음"); return 3; }
+    const int x = atoi(argv[2]), y = atoi(argv[3]), w = atoi(argv[4]), h = atoi(argv[5]);
+    const bool h265 = std::string(argv[6]) == "h265";
+    barX = atoi(argv[7]) & ~1; barY = atoi(argv[8]) & ~1; barW = atoi(argv[9]); bars = atoi(argv[10]);
+    WNDCLASSW c{};
+    c.lpfnWndProc = proc;
+    c.hInstance = GetModuleHandleW(nullptr);
+    c.lpszClassName = L"OptiRemoteViewerBench";
+    RegisterClassW(&c);
+    const HWND window = CreateWindowExW(WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, c.lpszClassName, L"OptiRemote viewer bench", WS_POPUP, x, y, w, h, nullptr, nullptr, c.hInstance, nullptr);
+
+    HostClient client(address);
+    RemoteStatus status;
+    std::string detail, sdp, answer, id;
+    if (client.status(status, detail) != HostClient::Result::Ok || status.displays.empty()) { std::printf("ERROR %s\n", detail.c_str()); return 1; }
+    const RemoteDisplay* d = &status.displays[0];
+    for (const auto& each : status.displays) if (each.primary) d = &each;
+    MONITORINFOEXW info{};
+    info.cbSize = sizeof(info);
+    DEVMODEW mode{};
+    mode.dmSize = sizeof(mode);
+    GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTOPRIMARY), &info);
+    EnumDisplaySettingsW(info.szDevice, ENUM_CURRENT_SETTINGS, &mode);
+    const int fps = chooseFps(d->refreshRate, mode.dmDisplayFrequency, d->width, d->height);
+
+    Stream stream(window);
+    stream.recordTimes(shown);
+    if (!stream.createOffer(h265, !h265, sdp, &detail)) { std::printf("ERROR %s\n", detail.c_str()); return 1; }
+    const std::string json = "{\"sdp\":" + jsonString(sdp) + ",\"displayID\":" + jsonString(d->id) + ",\"fps\":" + std::to_string(fps) +
+                             ",\"audio\":false,\"showCursor\":false,\"clientId\":\"viewer-bench\",\"preferredCodec\":\"" + (h265 ? "H265" : "H264") + "\"}";
+    if (client.offer(json, id, answer, detail) != HostClient::Result::Ok || !stream.connect(answer, &detail)) { std::printf("ERROR %s\n", detail.c_str()); return 1; }
+    ShowWindow(window, SW_SHOWNOACTIVATE);
+    const DWORD thread = GetCurrentThreadId();
+    std::thread([thread] {
+        for (std::string line; std::getline(std::cin, line);) PostThreadMessageW(thread, line == "press" ? WM_APP + 60 : WM_APP + 61, 0, 0);
+        PostThreadMessageW(thread, WM_APP + 61, 0, 0);
+    }).detach();
+    SetTimer(window, 1, 20000, nullptr);
+    bool said = false;
+    for (MSG m; !done && !ended && GetMessageW(&m, nullptr, 0, 0) > 0; DispatchMessageW(&m)) {
+        if (ready && !said) { said = true; std::printf("READY %d %dx%d\n", fps, d->width, d->height); std::fflush(stdout); }
+        if (m.message == WM_APP + 60) {
+            const uint64_t at = tailrtc_viewer_now_us();
+            stream.send(wire::key(true, false, 0, "F20"), false);
+            stream.send(wire::key(false, false, 0, "F20"), false);
+            std::printf("PRESS %llu\n", static_cast<unsigned long long>(at));
+            std::fflush(stdout);
+        }
+        if (m.message == WM_APP + 61 || (m.message == WM_TIMER && m.hwnd == window)) done = true;
+    }
+    const std::string summary = stream.statistics();
+    stream.stop();
+    client.end(id);
+    DestroyWindow(window);
+    std::printf("STATS %s%s\n", summary.c_str(), ended ? " (끊김)" : "");
+    for (const FrameTimes& t : stream.times()) {
+        const auto n = numbers.find(t.present);
+        std::printf("FRAME %u %d %llu %llu %llu %llu %llu\n", t.rtp, n == numbers.end() ? -9 : n->second, static_cast<unsigned long long>(t.firstPacket),
+                    static_cast<unsigned long long>(t.lastPacket), static_cast<unsigned long long>(t.decoded), static_cast<unsigned long long>(t.presented),
+                    static_cast<unsigned long long>(t.displayed));
+    }
+    std::puts("END");
+}

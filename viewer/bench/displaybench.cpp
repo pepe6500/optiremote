@@ -9,7 +9,6 @@
 // 창은 포커스를 받지 않는다(WS_EX_NOACTIVATE).
 #include <windows.h>
 #include <d3d11_4.h>
-#include <powrprof.h>
 #include <timeapi.h>
 #include <algorithm>
 #include <atomic>
@@ -25,6 +24,7 @@
 #include "../windows/Decoder.h"
 #include "../windows/Presenter.h"
 #include "../core/Pacer.h"
+#include "Quiet.h"
 #include "media/Encoder.h"
 using namespace viewer;
 
@@ -49,10 +49,6 @@ static Pct pct(std::vector<double> v) {
 static void line(const char* name, const std::vector<double>& v) {
     const Pct p = pct(v);
     std::printf("  %-46s 중앙값 %6.2f  p95 %6.2f  최소 %6.2f  최대 %6.2f  n=%zu\n", name, p.p50, p.p95, p.min, p.max, p.n);
-}
-static DWORD idleMs() {
-    LASTINPUTINFO l{sizeof(l)}; GetLastInputInfo(&l);
-    return GetTickCount() - l.dwTime;
 }
 
 struct Gpu {
@@ -262,6 +258,7 @@ static int show(Codec codec, const char* path, double fps, double seconds, bool 
     ShowWindow(hwnd, SW_SHOWNOACTIVATE);
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
     bool aborted = false, failed = false;
+    FILETIME cpu0[3], cpu1[3]; GetSystemTimes(&cpu0[0], &cpu0[1], &cpu0[2]);
     const double t0 = nowMs() + 100, end = t0 + seconds * 1000;
     const int warm = int(fps);
     size_t arrived = 0;
@@ -298,6 +295,9 @@ static int show(Codec codec, const char* path, double fps, double seconds, bool 
         pacer.frameArrived();
         if (!latest || pacer.shouldPresent(nowMs())) present();
     }
+    GetSystemTimes(&cpu1[0], &cpu1[1], &cpu1[2]);
+    auto spent = [&](int i) { return double((uint64_t(cpu1[i].dwHighDateTime) << 32 | cpu1[i].dwLowDateTime) - (uint64_t(cpu0[i].dwHighDateTime) << 32 | cpu0[i].dwLowDateTime)); };
+    const double cpuUse = 100 * (1 - spent(0) / (std::max)(1.0, spent(1) + spent(2)));
     for (int i = 0; i < 40 && !aborted; ++i) { Sleep(1); poll(); }
     ShowWindow(hwnd, SW_HIDE);
     stop = true; SetEvent(wake); gpuDone.join();
@@ -335,21 +335,9 @@ static int show(Codec codec, const char* path, double fps, double seconds, bool 
     if (!tear) line("받은 때부터 화면 가운데 줄까지", midVsync);
     else line("찢어지게 표시할 때 화면 가운데 줄까지(계산)", mid);
     std::printf("  받은 프레임 %zu, 표시 전에 새 프레임으로 바뀐 것 %u, 표시 시각을 못 얻은 것 %zu\n", arrived, pacer.dropped(), unseen);
+    std::printf("  그린 뒤 한 주기 넘게 기다린 것 %zu / %zu,  PC 전체 CPU %.0f%%\n", size_t(std::count_if(afterDraw.begin(), afterDraw.end(), [&](double v) { return v > period; })), afterDraw.size(), cpuUse);
     std::printf("  앞 창 유지: %s\n", before == after ? "예" : "아니오");
     return aborted ? 4 : 0;
-}
-
-// 화면이 꺼져 있으면 표시 통계가 나오지 않는다.
-static bool displayOn() {
-    DWORD state = 0;
-    DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS params{[](void* out, ULONG type, void* data) -> ULONG {
-        if (type == PBT_POWERSETTINGCHANGE) *static_cast<DWORD*>(out) = *reinterpret_cast<DWORD*>(static_cast<POWERBROADCAST_SETTING*>(data)->Data);
-        return 0;
-    }, &state};
-    HPOWERNOTIFY handle = nullptr;
-    if (PowerSettingRegisterNotification(&GUID_CONSOLE_DISPLAY_STATE, DEVICE_NOTIFY_CALLBACK, &params, &handle) != ERROR_SUCCESS) return false;
-    PowerSettingUnregisterNotification(handle); // 등록하면 지금 상태를 바로 한 번 알려 주고, 해제는 그 호출이 끝나기를 기다린다
-    return state == 1;
 }
 
 int main(int argc, char** argv) {
@@ -359,7 +347,7 @@ int main(int argc, char** argv) {
     HR(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
     const std::string cmd = argc > 1 ? argv[1] : "";
     if (cmd == "idle" && argc == 3) {
-        for (const double end = nowMs() + atof(argv[2]) * 1000; nowMs() < end; Sleep(500)) if (idleMs() >= 45000 && displayOn()) return 0;
+        for (const double end = nowMs() + atof(argv[2]) * 1000; nowMs() < end; Sleep(500)) if (quiet()) return 0;
         return 3;
     }
     if (argc < 4) { std::printf("사용법은 displaybench.cpp의 머리말을 본다\n"); return 2; }

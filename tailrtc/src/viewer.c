@@ -542,6 +542,12 @@ static int enqueue(tailrtc_viewer_t *v, uint8_t stream, uint8_t ppid, const void
     }
     int rc = -2;
     tailrtc_mutex_lock(&v->lock);
+    /* A newer move makes a waiting one pointless, and so moves cannot fill the queue while the network stalls.
+     * The entry at the tail may be on its way out already. */
+    if (stream == STREAM_MOUSE && v->queue_head - v->queue_tail >= 2u &&
+        v->queue[(v->queue_head - 1u) % SEND_QUEUE].stream == STREAM_MOUSE) {
+        v->queue_head--;
+    }
     if (v->queue_head - v->queue_tail < SEND_QUEUE) {
         send_slot_t *slot = &v->queue[v->queue_head % SEND_QUEUE];
         slot->stream = stream;

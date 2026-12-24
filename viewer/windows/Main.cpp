@@ -1,0 +1,535 @@
+// OptiRemote for Windows: asks for a host, then shows its screen in a window of its own.
+#include "../core/StreamChoice.h"
+#include "HostClient.h"
+#include "Input.h"
+#include "Stream.h"
+#include <bcrypt.h>
+#include <imm.h>
+#include <shellapi.h>
+#include <timeapi.h>
+#include <windowsx.h>
+#include <cstdio>
+#include <functional>
+
+using namespace viewer;
+
+namespace {
+
+const wchar_t* tr(const wchar_t* ko, const wchar_t* en) {
+    static const bool korean = PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_KOREAN;
+    return korean ? ko : en;
+}
+
+struct Options {
+    std::wstring address, display;
+    bool fullscreen = false, h264 = true, h265 = true;
+    int fps = 0;
+};
+
+Options readOptions() {
+    Options o;
+    int n = 0;
+    LPWSTR* args = CommandLineToArgvW(GetCommandLineW(), &n);
+    for (int i = 1; args && i < n; ++i) {
+        const std::wstring_view a = args[i];
+        auto value = [&] { return i + 1 < n ? std::wstring(args[++i]) : std::wstring(); };
+        if (a == L"--address") o.address = value();          // a code or password is never taken from here:
+        else if (a == L"--display") o.display = value();     // other programs can read a command line
+        else if (a == L"--fps") o.fps = _wtoi(value().c_str());
+        else if (a == L"--codec") { const auto c = value(); o.h264 = c != L"h265"; o.h265 = c != L"h264"; }
+        else if (a == L"--fullscreen") o.fullscreen = true;
+    }
+    LocalFree(args);
+    return o;
+}
+
+std::string newClientId() {
+    uint8_t raw[16]{};
+    BCryptGenRandom(nullptr, raw, sizeof(raw), BCRYPT_USE_SYSTEM_PREFERRED_RNG);
+    std::string s;
+    for (uint8_t b : raw) { char h[3]; snprintf(h, sizeof(h), "%02x", b); s += h; }
+    return s;
+}
+
+double refreshRateOf(HWND window) {
+    MONITORINFOEXW info{};
+    info.cbSize = sizeof(info);
+    DEVMODEW mode{};
+    mode.dmSize = sizeof(mode);
+    if (!GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTOPRIMARY), &info) ||
+        !EnumDisplaySettingsW(info.szDevice, ENUM_CURRENT_SETTINGS, &mode)) return 60;
+    return mode.dmDisplayFrequency > 1 ? mode.dmDisplayFrequency : 60;
+}
+
+// False on the lock screen, the Ctrl+Alt+Del screen and a UAC prompt, where no key release reaches us.
+bool onOwnDesktop() {
+    HDESK desk = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
+    if (!desk) return false;
+    wchar_t name[64]{};
+    const bool ok = GetUserObjectInformationW(desk, UOI_NAME, name, sizeof(name), nullptr) && _wcsicmp(name, L"Default") == 0;
+    CloseDesktop(desk);
+    return ok;
+}
+
+struct Outcome {
+    HostClient::Result result = HostClient::Result::Unreachable;
+    std::string detail;
+    RemoteStatus status;
+    size_t display = 0;
+    std::string sessionId;
+    std::unique_ptr<Stream> stream;
+};
+
+class App {
+public:
+    explicit App(Options options) : options_(std::move(options)), clientId_(newClientId()) {}
+    int run();
+
+private:
+    static constexpr UINT kOutcome = WM_APP + 50;
+    static constexpr int kAddress = 101, kSecret = 102, kStatus = 103;
+    static constexpr UINT kMenuFullscreen = 0x1000, kMenuDisplay = 0x1010, kMenuAttention = 0x1020;
+    static constexpr UINT_PTR kTick = 1, kRetry = 2, kHint = 3;
+    static constexpr int kMaxRetries = 6;
+
+    static LRESULT CALLBACK route(HWND h, UINT m, WPARAM w, LPARAM l);
+    LRESULT dialogMessage(UINT m, WPARAM w, LPARAM l);
+    LRESULT videoMessage(UINT m, WPARAM w, LPARAM l);
+    bool createWindows();
+    void layoutDialog();
+    void say(const std::wstring& text) { SetWindowTextW(GetDlgItem(dialog_, kStatus), text.c_str()); }
+    void title(const wchar_t* state = nullptr);
+    void hint(const wchar_t* text);
+
+    void startFromDialog();
+    void startConnect(std::wstring secret);
+    void finished(std::unique_ptr<Outcome> outcome);
+    void ended(Stream::End why);
+    void dropStream();
+    void backToDialog(const std::wstring& message);
+    void later(std::function<void()> work);
+
+    void setFullscreen(bool on);
+    void updateCapture();
+    void nextDisplay();
+    static void CALLBACK desktopSwitched(HWINEVENTHOOK, DWORD, HWND, LONG, LONG, DWORD, DWORD);
+
+    Options options_;
+    std::string clientId_;
+    HWND dialog_ = nullptr, video_ = nullptr, hint_ = nullptr;
+    HFONT font_ = nullptr;
+    std::shared_ptr<HostClient> client_;
+    std::thread worker_;
+    std::unique_ptr<Stream> stream_;
+    Input input_;
+    RemoteStatus status_;
+    std::string sessionId_, displayId_;
+    WINDOWPLACEMENT placement_{sizeof(placement_)};
+    HCURSOR cursor_ = LoadCursorW(nullptr, IDC_ARROW);
+    bool busy_ = false, fullscreen_ = false, ready_ = false, cursorDrawn_ = false, away_ = false, shown_ = false, h265Broken_ = false, closing_ = false;
+    int retries_ = 0;
+    static App* app_;
+};
+App* App::app_ = nullptr;
+
+LRESULT CALLBACK App::route(HWND h, UINT m, WPARAM w, LPARAM l) {
+    if (h == app_->dialog_) return app_->dialogMessage(m, w, l);
+    if (h == app_->video_) return app_->videoMessage(m, w, l);
+    return DefWindowProcW(h, m, w, l);
+}
+
+bool App::createWindows() {
+    const HINSTANCE self = GetModuleHandleW(nullptr);
+    WNDCLASSEXW c{sizeof(c)};
+    c.lpfnWndProc = route;
+    c.hInstance = self;
+    c.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    c.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+    c.hbrBackground = HBRUSH(COLOR_BTNFACE + 1);
+    c.lpszClassName = L"OptiRemoteViewerConnect";
+    RegisterClassExW(&c);
+    c.hbrBackground = nullptr;
+    c.hCursor = nullptr;
+    c.lpszClassName = L"OptiRemoteViewer";
+    RegisterClassExW(&c);
+
+    dialog_ = CreateWindowExW(WS_EX_CONTROLPARENT, L"OptiRemoteViewerConnect", L"OptiRemote", WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
+                              CW_USEDEFAULT, CW_USEDEFAULT, 100, 100, nullptr, nullptr, self, nullptr);
+    struct { const wchar_t* cls; const wchar_t* text; DWORD style; int id; } const controls[] = {
+        {L"STATIC", tr(L"주소", L"Address"), 0, 1},
+        {L"EDIT", options_.address.c_str(), WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL, kAddress},
+        {L"STATIC", tr(L"6자리 코드 또는 원격 비밀번호", L"6-character code or remote password"), 0, 2},
+        {L"EDIT", L"", WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL | ES_PASSWORD, kSecret},
+        {L"BUTTON", tr(L"접속", L"Connect"), WS_TABSTOP | BS_DEFPUSHBUTTON, IDOK},
+        {L"STATIC", L"", 0, kStatus},
+        {L"STATIC", tr(L"TailRemote를 바탕으로 만든 자유 소프트웨어입니다(AGPL-3.0). 보증은 없습니다.", L"Free software based on TailRemote (AGPL-3.0). No warranty."), WS_DISABLED, 3},
+    };
+    for (const auto& k : controls)
+        CreateWindowExW(0, k.cls, k.text, WS_CHILD | WS_VISIBLE | k.style, 0, 0, 10, 10, dialog_, HMENU(INT_PTR(k.id)), self, nullptr);
+    layoutDialog();
+
+    video_ = CreateWindowExW(0, L"OptiRemoteViewer", L"OptiRemote", WS_OVERLAPPEDWINDOW,
+                             CW_USEDEFAULT, CW_USEDEFAULT, 1280, 760, nullptr, nullptr, self, nullptr);
+    if (!dialog_ || !video_) return false;
+    ImmAssociateContext(video_, nullptr); // keys are for the remote PC's input method, not this one's
+    const HMENU menu = GetSystemMenu(video_, FALSE);
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, kMenuFullscreen, tr(L"전체 화면\tCtrl+Alt+Shift+F", L"Full screen\tCtrl+Alt+Shift+F"));
+    AppendMenuW(menu, MF_STRING, kMenuDisplay, tr(L"다음 모니터", L"Next display"));
+    AppendMenuW(menu, MF_STRING, kMenuAttention, tr(L"Ctrl+Alt+Del 보내기\tCtrl+Alt+End", L"Send Ctrl+Alt+Del\tCtrl+Alt+End"));
+    input_.attach(video_);
+    SetTimer(video_, kTick, 250, nullptr);
+    SetWinEventHook(EVENT_SYSTEM_DESKTOPSWITCH, EVENT_SYSTEM_DESKTOPSWITCH, nullptr, desktopSwitched, 0, 0, WINEVENT_OUTOFCONTEXT);
+    return true;
+}
+
+void App::layoutDialog() {
+    const UINT dpi = GetDpiForWindow(dialog_);
+    auto px = [&](int v) { return MulDiv(v, int(dpi), 96); };
+    NONCLIENTMETRICSW metrics{sizeof(metrics)};
+    SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0, dpi);
+    const HFONT old = font_;
+    font_ = CreateFontIndirectW(&metrics.lfMessageFont);
+    struct { int id, y, h; } const rows[] = {{1, 16, 18}, {kAddress, 36, 26}, {2, 74, 18}, {kSecret, 94, 26}, {IDOK, 136, 30}, {kStatus, 178, 54}, {3, 236, 34}};
+    for (const auto& r : rows) {
+        const HWND h = GetDlgItem(dialog_, r.id);
+        SetWindowPos(h, nullptr, px(16), px(r.y), px(348), px(r.h), SWP_NOZORDER | SWP_NOACTIVATE);
+        SendMessageW(h, WM_SETFONT, WPARAM(font_), TRUE);
+    }
+    if (old) DeleteObject(old);
+    RECT r{0, 0, px(380), px(280)};
+    AdjustWindowRectExForDpi(&r, DWORD(GetWindowLongW(dialog_, GWL_STYLE)), FALSE, 0, dpi);
+    SetWindowPos(dialog_, nullptr, 0, 0, r.right - r.left, r.bottom - r.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+void App::title(const wchar_t* state) {
+    std::wstring t = widen(status_.name.empty() ? "OptiRemote" : status_.name + " - OptiRemote");
+    if (state) t += std::wstring(L" (") + state + L")";
+    SetWindowTextW(video_, t.c_str());
+}
+
+void App::hint(const wchar_t* text) {
+    if (hint_) DestroyWindow(hint_);
+    const UINT dpi = GetDpiForWindow(video_);
+    RECT r{};
+    GetWindowRect(video_, &r);
+    const int w = MulDiv(420, int(dpi), 96), h = MulDiv(34, int(dpi), 96);
+    hint_ = CreateWindowExW(WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_LAYERED, L"STATIC", text,
+                            WS_POPUP | WS_BORDER | SS_CENTER | SS_CENTERIMAGE, (r.left + r.right - w) / 2, r.top + h, w, h, video_, nullptr, nullptr, nullptr);
+    if (!hint_) return;
+    SetLayeredWindowAttributes(hint_, 0, 230, LWA_ALPHA);
+    SendMessageW(hint_, WM_SETFONT, WPARAM(font_), FALSE);
+    ShowWindow(hint_, SW_SHOWNOACTIVATE);
+    SetTimer(video_, kHint, 3000, nullptr);
+}
+
+void App::later(std::function<void()> work) {
+    if (worker_.joinable()) worker_.join();
+    worker_ = std::thread(std::move(work));
+}
+
+void App::startFromDialog() {
+    if (busy_) return;
+    wchar_t text[300]{};
+    GetDlgItemTextW(dialog_, kAddress, text, 300);
+    Address address;
+    if (!parseAddress(narrow(text), address)) return say(tr(L"주소를 확인해 주세요.", L"Check the address."));
+    if (!client_ || client_->address().origin() != address.origin()) client_ = std::make_shared<HostClient>(address);
+    GetDlgItemTextW(dialog_, kSecret, text, 300);
+    std::wstring secret = text;
+    SecureZeroMemory(text, sizeof(text));
+    SetDlgItemTextW(dialog_, kSecret, L"");
+    retries_ = 0;
+    h265Broken_ = false;
+    displayId_ = narrow(options_.display);
+    startConnect(std::move(secret));
+}
+
+void App::startConnect(std::wstring secret) {
+    busy_ = true;
+    say(tr(L"접속하는 중...", L"Connecting..."));
+    EnableWindow(GetDlgItem(dialog_, IDOK), FALSE);
+    const double localHz = refreshRateOf(video_);
+    const bool h265 = options_.h265 && !h265Broken_, h264 = options_.h264;
+    later([this, client = client_, secret = std::move(secret), localHz, h265, h264, wanted = displayId_, fps = options_.fps]() mutable {
+        using R = HostClient::Result;
+        auto out = std::make_unique<Outcome>();
+        out->result = client->status(out->status, out->detail);
+        if ((out->result == R::NeedCode || out->result == R::NeedPassword) && !secret.empty()) {
+            out->result = client->login(out->result, secret, out->detail);
+            if (out->result == R::Ok) out->result = client->status(out->status, out->detail);
+        }
+        SecureZeroMemory(secret.data(), secret.size() * sizeof(wchar_t));
+        if (out->result == R::Ok && out->status.displays.empty()) { out->result = R::Refused; out->detail = "No display"; }
+        if (out->result == R::Ok) {
+            const auto& all = out->status.displays;
+            for (size_t i = 0; i < all.size(); ++i) if (all[i].primary) out->display = i;
+            for (size_t i = 0; i < all.size(); ++i) if (all[i].id == wanted) out->display = i;
+            const RemoteDisplay& d = all[out->display];
+            auto stream = std::make_unique<Stream>(video_);
+            std::string sdp, answer;
+            if (!stream->createOffer(h265 && out->status.h265, h264, sdp, &out->detail)) out->result = R::Refused;
+            else {
+                const int rate = fps ? fps : chooseFps(d.refreshRate, localHz, d.width, d.height);
+                const std::string json = "{\"sdp\":" + jsonString(sdp) + ",\"displayID\":" + jsonString(d.id) + ",\"fps\":" + std::to_string(rate) +
+                                         ",\"audio\":false,\"showCursor\":false,\"clientId\":\"" + clientId_ + "\",\"preferredCodec\":\"" +
+                                         (h265 && out->status.h265 ? "H265" : "H264") + "\"}";
+                out->result = client->offer(json, out->sessionId, answer, out->detail);
+                if (out->result == R::Ok && !stream->connect(answer, &out->detail)) {
+                    client->end(out->sessionId);
+                    out->result = R::Refused;
+                }
+                if (out->result == R::Ok) out->stream = std::move(stream);
+            }
+        }
+        if (!PostMessageW(video_, kOutcome, 0, reinterpret_cast<LPARAM>(out.get()))) return;
+        out.release();
+    });
+}
+
+void App::finished(std::unique_ptr<Outcome> o) {
+    using R = HostClient::Result;
+    busy_ = false;
+    EnableWindow(GetDlgItem(dialog_, IDOK), TRUE);
+    if (closing_) {
+        if (o->stream) { o->stream.reset(); later([client = client_, id = o->sessionId] { client->end(id); }); }
+        return;
+    }
+    if (o->result == R::Ok) {
+        stream_ = std::move(o->stream);
+        status_ = std::move(o->status);
+        sessionId_ = std::move(o->sessionId);
+        displayId_ = status_.displays[o->display].id;
+        say(L"");
+        title();
+        return;
+    }
+    if (retries_ > 0 && (o->result == R::Unreachable || o->result == R::Limited)) return ended(Stream::Lost);
+    const std::wstring detail = widen(o->detail);
+    switch (o->result) {
+    case R::NeedCode: backToDialog(tr(L"호스트에 보이는 6자리 코드를 입력해 주세요.", L"Enter the 6-character code shown on the host.")); break;
+    case R::NeedPassword: backToDialog(tr(L"호스트의 원격 비밀번호를 입력해 주세요.", L"Enter the host's remote password.")); break;
+    case R::PasswordNotSet: backToDialog(tr(L"호스트에 원격 비밀번호가 아직 없습니다. 호스트에서 먼저 정해 주세요.", L"The host has no remote password yet. Set one there first.")); break;
+    case R::Wrong: backToDialog(tr(L"코드나 비밀번호가 맞지 않습니다.", L"The code or password is wrong.")); break;
+    case R::Limited: backToDialog(tr(L"시도가 너무 많습니다. 잠시 뒤에 다시 해 주세요. ", L"Too many attempts. Try again later. ") + detail); break;
+    case R::Unreachable: backToDialog(tr(L"호스트에 연결할 수 없습니다. ", L"Cannot reach the host. ") + detail); break;
+    default: backToDialog(tr(L"호스트가 거절했습니다. ", L"The host refused. ") + detail); break;
+    }
+}
+
+void App::dropStream() {
+    ready_ = false;
+    updateCapture();
+    input_.setSender(nullptr);
+    stream_.reset();
+}
+
+void App::ended(Stream::End why) {
+    dropStream();
+    sessionId_.clear();
+    if (why == Stream::Replaced) return backToDialog(tr(L"다른 곳에서 접속해 이 접속이 끝났습니다.", L"Another connection took over."));
+    if (why == Stream::DecoderFailed) {
+        if (h265Broken_ || !options_.h264) return backToDialog(tr(L"이 PC에서 영상을 풀 수 없습니다.", L"This PC cannot decode the video."));
+        h265Broken_ = true;
+    }
+    if (++retries_ > kMaxRetries) return backToDialog(tr(L"접속이 끊겼습니다.", L"The connection was lost."));
+    title(tr(L"다시 연결하는 중", L"reconnecting"));
+    // The host ends the old session itself when the same client id comes back.
+    SetTimer(video_, kRetry, UINT(500 << (std::min)(retries_ - 1, 4)), nullptr);
+}
+
+void App::backToDialog(const std::wstring& message) {
+    KillTimer(video_, kRetry);
+    if (fullscreen_) setFullscreen(false);
+    ShowWindow(video_, SW_HIDE);
+    shown_ = false;
+    say(message);
+    ShowWindow(dialog_, SW_SHOW);
+    SetForegroundWindow(dialog_);
+    SetFocus(GetDlgItem(dialog_, kSecret));
+}
+
+void App::setFullscreen(bool on) {
+    if (on == fullscreen_) return;
+    if (!on) input_.capture(false); // before anything that could fail
+    fullscreen_ = on;
+    const LONG style = GetWindowLongW(video_, GWL_STYLE);
+    if (on) {
+        GetWindowPlacement(video_, &placement_);
+        MONITORINFO info{sizeof(info)};
+        GetMonitorInfoW(MonitorFromWindow(video_, MONITOR_DEFAULTTONEAREST), &info);
+        const RECT& r = info.rcMonitor;
+        SetWindowLongW(video_, GWL_STYLE, (style & ~WS_OVERLAPPEDWINDOW) | WS_POPUP);
+        SetWindowPos(video_, HWND_TOP, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_FRAMECHANGED | SWP_NOOWNERZORDER);
+        hint(tr(L"전체 화면 나가기: Ctrl+Alt+Shift+F", L"Leave full screen: Ctrl+Alt+Shift+F"));
+    } else {
+        SetWindowLongW(video_, GWL_STYLE, (style & ~WS_POPUP) | WS_OVERLAPPEDWINDOW);
+        SetWindowPlacement(video_, &placement_);
+        SetWindowPos(video_, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED | SWP_NOACTIVATE);
+        if (hint_) { DestroyWindow(hint_); hint_ = nullptr; }
+    }
+    updateCapture();
+}
+
+// The only place that turns the hook on. Everything it depends on is asked again each time.
+void App::updateCapture() {
+    if (away_ && onOwnDesktop()) {
+        away_ = false;
+        if (GetForegroundWindow() == video_) input_.focusChanged(true);
+    }
+    input_.capture(fullscreen_ && ready_ && !away_ && IsWindowVisible(video_) && !IsIconic(video_) && GetForegroundWindow() == video_ && onOwnDesktop());
+}
+
+void CALLBACK App::desktopSwitched(HWINEVENTHOOK, DWORD, HWND, LONG, LONG, DWORD, DWORD) {
+    app_->away_ = true;
+    app_->input_.focusChanged(false);
+    app_->updateCapture();
+}
+
+void App::nextDisplay() {
+    if (busy_ || status_.displays.size() < 2) return;
+    size_t i = 0;
+    while (i < status_.displays.size() && status_.displays[i].id != displayId_) ++i;
+    displayId_ = status_.displays[(i + 1) % status_.displays.size()].id;
+    dropStream();
+    startConnect({}); // the same client id, so the host ends the old session
+}
+
+LRESULT App::dialogMessage(UINT m, WPARAM w, LPARAM l) {
+    switch (m) {
+    case WM_COMMAND:
+        if (LOWORD(w) == IDOK) startFromDialog();
+        else if (LOWORD(w) == IDCANCEL) DestroyWindow(video_);
+        return 0;
+    case WM_CTLCOLORSTATIC: SetBkMode(HDC(w), TRANSPARENT); return LRESULT(GetSysColorBrush(COLOR_BTNFACE));
+    case WM_DPICHANGED: layoutDialog(); return 0;
+    case WM_CLOSE: DestroyWindow(video_); return 0;
+    }
+    return DefWindowProcW(dialog_, m, w, l);
+}
+
+LRESULT App::videoMessage(UINT m, WPARAM w, LPARAM l) {
+    const bool ours = stream_ && l == reinterpret_cast<LPARAM>(stream_.get());
+    auto button = [&](int which, bool down) {
+        input_.mouseButton(which, down, GET_X_LPARAM(l), GET_Y_LPARAM(l), stream_ ? stream_->videoRect() : RECT{});
+        if (down) SetCapture(video_);
+        else if (!input_.anyButton()) ReleaseCapture();
+    };
+    switch (m) {
+    case kOutcome: finished(std::unique_ptr<Outcome>(reinterpret_cast<Outcome*>(l))); return 0;
+    case Stream::kReady:
+        if (!ours) return 0;
+        ready_ = true;
+        retries_ = 0;
+        cursorDrawn_ = false;
+        if (!shown_) {
+            shown_ = true;
+            ShowWindow(dialog_, SW_HIDE);
+            ShowWindow(video_, SW_SHOW);
+            SetForegroundWindow(video_);
+            if (options_.fullscreen) setFullscreen(true);
+        }
+        title();
+        input_.setSender(stream_.get());
+        updateCapture();
+        return 0;
+    case Stream::kEnded: if (ours) ended(Stream::End(w)); return 0;
+    case Stream::kCursor: if (ours) { cursor_ = w ? LoadCursorW(nullptr, reinterpret_cast<LPCWSTR>(w)) : nullptr; PostMessageW(video_, WM_SETCURSOR, WPARAM(video_), MAKELPARAM(HTCLIENT, 0)); } return 0;
+    case Stream::kCursorDrawn: if (ours) cursorDrawn_ = w != 0; return 0;
+    case Stream::kNoAttention: if (ours) hint(tr(L"원격 PC에서 Ctrl+Alt+Del을 실행하지 못했습니다", L"The remote PC could not do Ctrl+Alt+Del")); return 0;
+    case Input::kToggleFullscreen: setFullscreen(!fullscreen_); return 0;
+
+    case WM_KEYDOWN: case WM_KEYUP: case WM_SYSKEYDOWN: case WM_SYSKEYUP: case WM_CHAR: case WM_SYSCHAR: case WM_DEADCHAR: case WM_SYSDEADCHAR:
+        if (input_.keyMessage(m, w, l)) return 0;
+        break;
+    case WM_MOUSEMOVE: if (stream_) input_.mouseMove(GET_X_LPARAM(l), GET_Y_LPARAM(l), stream_->videoRect()); return 0;
+    case WM_LBUTTONDOWN: case WM_LBUTTONUP: button(0, m == WM_LBUTTONDOWN); return 0;
+    case WM_MBUTTONDOWN: case WM_MBUTTONUP: button(1, m == WM_MBUTTONDOWN); return 0;
+    case WM_RBUTTONDOWN: case WM_RBUTTONUP: button(2, m == WM_RBUTTONDOWN); return 0;
+    case WM_XBUTTONDOWN: case WM_XBUTTONUP: button(GET_XBUTTON_WPARAM(w) == XBUTTON2 ? 4 : 3, m == WM_XBUTTONDOWN); return TRUE;
+    case WM_MOUSEWHEEL: input_.mouseWheel(0, GET_WHEEL_DELTA_WPARAM(w)); return 0;
+    case WM_MOUSEHWHEEL: input_.mouseWheel(GET_WHEEL_DELTA_WPARAM(w), 0); return TRUE;
+    case WM_SETCURSOR:
+        if (LOWORD(l) != HTCLIENT) break;
+        SetCursor(!ready_ ? LoadCursorW(nullptr, IDC_WAIT) : cursorDrawn_ ? nullptr : cursor_);
+        return TRUE;
+
+    case WM_ACTIVATE:
+        if (LOWORD(w) == WA_INACTIVE) input_.focusChanged(false);
+        else input_.focusChanged(true);
+        updateCapture();
+        return 0;
+    case WM_EXITMENULOOP: input_.menuClosed(); break;
+    case WM_SYSCOMMAND:
+        if ((w & 0xFFF0) == kMenuFullscreen) { setFullscreen(!fullscreen_); return 0; }
+        if ((w & 0xFFF0) == kMenuDisplay) { nextDisplay(); return 0; }
+        if ((w & 0xFFF0) == kMenuAttention) { input_.releaseAll(); if (stream_) stream_->secureAttention(); return 0; }
+        if ((w & 0xFFF0) == SC_KEYMENU && l != L' ') return 0;
+        break;
+    case WM_SIZE: if (stream_) stream_->resized(); return 0;
+    case WM_DPICHANGED: {
+        const RECT& r = *reinterpret_cast<const RECT*>(l);
+        if (!fullscreen_) SetWindowPos(video_, nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+        return 0;
+    }
+    case WM_DISPLAYCHANGE:
+        if (fullscreen_) { // the monitor may have a new size, or be gone
+            MONITORINFO info{sizeof(info)};
+            GetMonitorInfoW(MonitorFromWindow(video_, MONITOR_DEFAULTTONEAREST), &info);
+            const RECT& r = info.rcMonitor;
+            SetWindowPos(video_, nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        break;
+    case WM_TIMER:
+        if (w == kTick) updateCapture();
+        else if (w == kRetry) { KillTimer(video_, kRetry); if (!busy_) startConnect({}); }
+        else if (w == kHint) { KillTimer(video_, kHint); if (hint_) DestroyWindow(hint_); hint_ = nullptr; }
+        return 0;
+    case WM_ERASEBKGND:
+        if (!stream_ || !stream_->videoRect().right) FillRect(HDC(w), [&] { static RECT r; GetClientRect(video_, &r); return &r; }(), HBRUSH(GetStockObject(BLACK_BRUSH)));
+        return 1;
+    case WM_CLOSE:
+        if (!options_.address.empty() || busy_) { DestroyWindow(video_); return 0; }
+        dropStream();
+        later([client = client_, id = std::exchange(sessionId_, {})] { client->end(id); });
+        backToDialog(L"");
+        return 0;
+    case WM_DESTROY:
+        closing_ = true;
+        dropStream();
+        ShowWindow(dialog_, SW_HIDE);
+        PostQuitMessage(0);
+        return 0;
+    }
+    return DefWindowProcW(video_, m, w, l);
+}
+
+int App::run() {
+    app_ = this;
+    if (!createWindows()) return 1;
+    ShowWindow(dialog_, SW_SHOW);
+    if (!options_.address.empty()) startFromDialog();
+    else SetFocus(GetDlgItem(dialog_, kAddress));
+    MSG m;
+    while (GetMessageW(&m, nullptr, 0, 0) > 0) {
+        if (IsDialogMessageW(dialog_, &m)) continue;
+        TranslateMessage(&m);
+        DispatchMessageW(&m);
+    }
+    if (worker_.joinable()) worker_.join();
+    while (PeekMessageW(&m, nullptr, kOutcome, kOutcome, PM_REMOVE)) { // a connection that came through while closing
+        std::unique_ptr<Outcome> late(reinterpret_cast<Outcome*>(m.lParam));
+        if (sessionId_.empty()) sessionId_ = late->sessionId;
+    }
+    if (client_) client_->end(sessionId_);
+    return 0;
+}
+
+} // namespace
+
+int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    timeBeginPeriod(1);
+    App app(readOptions());
+    return app.run();
+}
