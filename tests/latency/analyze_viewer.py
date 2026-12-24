@@ -136,14 +136,14 @@ def main():
         endpoint("크롬", [x["exp"] for x in s], comp, 1000 / d["display"]["hz"])
     print("조건", conditions[0], "| 뺀 회차:", ", ".join(dropped) or "없음", f"| 뺀 크롬 표본 {bad}")
     timed = [s for s in ours if "exp" in s]
-    if timed:
+    if timed and gaps:
         period = st.median(gaps)  # 모니터 주기만큼의 fps를 받으므로 표시 간격의 중앙값이 접속기 모니터의 한 주기다
         endpoint("접속기", [s["exp"] for s in timed], composed, period)
         spread("받음 → 화면 주기 시작, 모든 프레임", phases, period)
         spread("표시 명령 → 화면 주기 시작, 표본", [s["exp"] - s["pres"] for s in timed], period)
     if not ours or not chrome:
         return
-    if timed:
+    if timed and gaps:
         spread("크롬 받음 → 예상 표시, 표본", [s["exp"] - s["recv"] for s in chrome], period)
     if any(c != conditions[0] for c in conditions):
         sys.exit("조건이 서로 달라 견주지 않는다: " + str(conditions))
