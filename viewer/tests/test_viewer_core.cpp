@@ -1,14 +1,17 @@
 // Everything the viewer decides without Windows: where keys go, what goes on the wire, when a frame is shown.
 #include "Address.h"
 #include "Bits.h"
+#include "ConnectLayout.h"
 #include "Keys.h"
 #include "Label.h"
 #include "Pacer.h"
+#include "RecentHosts.h"
 #include "StreamChoice.h"
 #include "Turn.h"
 #include "Wire.h"
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <random>
 #include <string>
 #include <vector>
@@ -342,6 +345,132 @@ void bitstreams() {
     CHECK(!b.ok());
 }
 
+void addressesReadBack() {
+    const struct { const char *typed, *full, *brief; } cases[] = {
+        {"192.0.2.7", "http://192.0.2.7:7444", "192.0.2.7"},
+        {"http://192.0.2.7:80", "http://192.0.2.7:80", "192.0.2.7:80"},
+        {"192.0.2.7:8000", "http://192.0.2.7:8000", "192.0.2.7:8000"},
+        {"https://192.0.2.7", "https://192.0.2.7:443", "https://192.0.2.7:443"},
+        {"Desk", "http://desk:7444", "desk"},
+        {"desk.example.ts.net", "https://desk.example.ts.net:7443", "desk.example.ts.net"},
+        {"https://desk.example.ts.net", "https://desk.example.ts.net:443", "desk.example.ts.net:443"},
+        {"http://desk.example.com", "http://desk.example.com:80", "http://desk.example.com:80"},
+    };
+    for (const auto& c : cases) {
+        Address a, again;
+        CHECK(parseAddress(c.typed, a) && a.full() == c.full && a.brief() == c.brief);
+        CHECK(parseAddress(a.full(), again) && again == a);
+        CHECK(parseAddress(a.brief(), again) && again == a);
+    }
+}
+
+Address at(const std::string& text) {
+    Address a;
+    CHECK(parseAddress(text, a));
+    return a;
+}
+
+void writeText(const std::filesystem::path& file, const std::string& text) {
+    FILE* f = nullptr;
+    CHECK(_wfopen_s(&f, file.c_str(), L"wb") == 0);
+    CHECK(fwrite(text.data(), 1, text.size(), f) == text.size());
+    fclose(f);
+}
+
+void recentHosts() {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / ("optiremote-test-" + std::to_string(std::random_device{}()));
+    const fs::path file = root / L"새 폴더" / "viewer-hosts.json";
+    {
+        RecentHosts hosts(file); // neither the folder nor the file is there
+        CHECK(hosts.list().empty() && !hosts.find(at("desk")) && !fs::exists(root));
+        CHECK(hosts.remember(at("192.0.2.1"), "First", "c2VhbGVk", 100));
+        CHECK(hosts.remember(at("desk.example.ts.net"), "\xED\x95\x9C\"\\\n", "", 200));
+        CHECK(hosts.list()[0].name == "\xED\x95\x9C\"\\"); // on one line
+        CHECK(!fs::exists(file.wstring() + L".tmp"));
+    }
+    {
+        RecentHosts hosts(file); // latest first, as it was left
+        CHECK(hosts.list().size() == 2 && hosts.list()[0].address == at("desk.example.ts.net") && hosts.list()[0].connectedAt == 200);
+        CHECK(hosts.list()[0].name == "\xED\x95\x9C\"\\" && hosts.list()[0].protectedCode.empty());
+        CHECK(hosts.list()[1].address == at("192.0.2.1") && hosts.list()[1].name == "First" && hosts.list()[1].protectedCode == "c2VhbGVk");
+
+        CHECK(hosts.remember(at("http://192.0.2.1:7444"), "Renamed", "", 300)); // the same address, written another way
+        CHECK(hosts.list().size() == 2 && hosts.list()[0].name == "Renamed" && hosts.list()[0].connectedAt == 300);
+        CHECK(hosts.list()[0].protectedCode == "c2VhbGVk"); // no new code: the old one stays
+        CHECK(hosts.remember(at("192.0.2.1:7445"), "Other port", "", 400) && hosts.list().size() == 3);
+        CHECK(hosts.remember(at("https://192.0.2.1:7444"), "Other scheme", "", 500) && hosts.list().size() == 4);
+        CHECK(hosts.find(at("192.0.2.1:7445"))->protectedCode.empty() && hosts.find(at("https://192.0.2.1:7444"))->protectedCode.empty());
+
+        CHECK(hosts.forgetCode(at("192.0.2.1"), "b3RoZXI=") && hosts.find(at("192.0.2.1"))->protectedCode == "c2VhbGVk"); // not the one that failed
+        CHECK(hosts.forgetCode(at("192.0.2.1"), "c2VhbGVk") && hosts.find(at("192.0.2.1"))->protectedCode.empty());
+        CHECK(RecentHosts(file).find(at("192.0.2.1"))->protectedCode.empty() && hosts.list().size() == 4);
+
+        CHECK(hosts.remember(at("192.0.2.1"), "First", "bmV3", 600));
+        RecentHosts other(file); // a second viewer
+        CHECK(other.remember(at("192.0.2.9"), "Ninth", "", 700));
+        CHECK(hosts.forget(at("192.0.2.1")) && !hosts.find(at("192.0.2.1")) && hosts.find(at("192.0.2.9")));
+        FILE* f = nullptr;
+        CHECK(_wfopen_s(&f, file.c_str(), L"rb") == 0);
+        std::string text(4096, '\0');
+        text.resize(fread(text.data(), 1, text.size(), f));
+        fclose(f);
+        CHECK(text.find("Ninth") != std::string::npos && text.find("bmV3") == std::string::npos); // the code went with it
+
+        for (int i = 0; i < 12; ++i) CHECK(hosts.remember(at("host" + std::to_string(i)), std::string(63, 'n') + "\xED\x95\x9C", "", 1000 + i));
+        CHECK(hosts.list().size() == RecentHosts::kMax && hosts.list()[0].address.host == "host11" && hosts.list()[7].address.host == "host4");
+        CHECK(hosts.list()[0].name == std::string(63, 'n')); // cut between characters
+        CHECK(RecentHosts(file).list().size() == RecentHosts::kMax);
+    }
+    const std::string good = R"({"hosts":[{"name":"A","address":"http://192.0.2.1:7444","connectedAt":5,"protectedCode":"c2VhbGVk"}]})";
+    for (const std::string& broken : {std::string(), std::string("{"), good.substr(0, good.size() / 2), std::string(300, '\0'), std::string("[1,2]"),
+                                      std::string(R"({"hosts":7})"), good + std::string(70000, ' ')}) {
+        writeText(file, broken);
+        RecentHosts hosts(file);
+        CHECK(hosts.list().empty());
+        CHECK(hosts.remember(at("192.0.2.2"), "B", "", 1) && RecentHosts(file).list().size() == 1); // and it works again
+    }
+    writeText(file, R"({"hosts":[3,{"name":"no address"},{"address":"not an address"},{"address":"http://192.0.2.1:7444","name":7,"protectedCode":[]},)"
+                    R"({"address":"192.0.2.1","name":"twice"},{"address":"desk","name":"Desk"}]})");
+    {
+        RecentHosts hosts(file); // what can be used of a damaged list
+        CHECK(hosts.list().size() == 2 && hosts.list()[0].address == at("192.0.2.1") && hosts.list()[0].name.empty() && hosts.list()[1].name == "Desk");
+    }
+    writeText(file, good);
+    writeText(file.wstring() + L".tmp", good.substr(0, 20)); // the last viewer was stopped while writing
+    {
+        RecentHosts hosts(file);
+        CHECK(hosts.list().size() == 1 && hosts.list()[0].protectedCode == "c2VhbGVk");
+        FILE* f = _wfsopen(file.c_str(), L"rb", _SH_DENYRW); // another program is reading it
+        CHECK(f && RecentHosts(file).list().empty());
+        CHECK(!hosts.remember(at("desk"), "Desk", "", 9) && hosts.list().size() == 2); // kept in memory
+        fclose(f);
+        CHECK(RecentHosts(file).list().size() == 1 && !fs::exists(file.wstring() + L".tmp"));
+    }
+    RecentHosts nowhere({});
+    CHECK(!nowhere.remember(at("desk"), "Desk", "", 1) && nowhere.list().size() == 1);
+    fs::remove_all(root);
+}
+
+void connectWindow() {
+    for (const int dpi : {96, 110, 120, 144, 168, 192, 240, 288, 480}) {
+        for (const bool recent : {false, true}) {
+            const ConnectLayout l = connectLayout(recent, dpi);
+            CHECK(l.boxes.size() == (recent ? 10u : 7u));
+            for (size_t i = 0; i < l.boxes.size(); ++i) {
+                const PartBox& a = l.boxes[i];
+                CHECK(a.x > 0 && a.y > 0 && a.w > 0 && a.h > 0 && a.x + a.w < l.width && a.y + a.h < l.height);
+                for (size_t j = i + 1; j < l.boxes.size(); ++j) {
+                    const PartBox& b = l.boxes[j];
+                    CHECK(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y);
+                }
+            }
+        }
+    }
+    const ConnectLayout empty = connectLayout(false, 96);
+    CHECK(empty.width == 380 && empty.height == 280 && empty.boxes[1].id == kAddress && empty.boxes[1].y == 36);
+}
+
 } // namespace
 
 int main() {
@@ -356,6 +485,9 @@ int main() {
     randomKeysNeverStick();
     messagesMatchTheHost();
     addresses();
+    addressesReadBack();
+    recentHosts();
+    connectWindow();
     frameRates();
     labels();
     sidewaysMonitors();
