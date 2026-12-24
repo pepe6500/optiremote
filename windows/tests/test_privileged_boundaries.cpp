@@ -264,6 +264,11 @@ int main() {
 
     // 3. Firewall scope helpers
     {
+        CHECK(isOwnedFirewallRuleName(L"OptiRemote (UDP)"));
+        CHECK(isOwnedFirewallRuleName(L"optiremote (tcp)"));
+        CHECK(!isOwnedFirewallRuleName(L"OptiRemote"));
+        CHECK(!isOwnedFirewallRuleName(L"Block OptiRemote (UDP)"));
+        // Rules left by an earlier build under the old name are cleaned up as well.
         CHECK(isOwnedFirewallRuleName(L"TailRemote"));
         CHECK(isOwnedFirewallRuleName(L"TailRemote (UDP)"));
         CHECK(isOwnedFirewallRuleName(L"tailremote (tcp)"));

@@ -194,6 +194,7 @@ void applyPortFromPopover();
 LRESULT CALLBACK vddProc(HWND w, UINT msg, WPARAM a, LPARAM b);
 void openVddDialog();
 void startUpdateCheck(bool manual);
+void showAbout();
 void promptAvailableUpdate();
 void startUpdateInstall();
 

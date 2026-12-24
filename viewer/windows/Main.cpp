@@ -177,7 +177,7 @@ bool App::createWindows() {
     c.lpfnWndProc = route;
     c.hInstance = self;
     c.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    c.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+    c.hIcon = LoadIconW(self, MAKEINTRESOURCEW(101)); // from windows/Packaging/Icon.rc
     c.hbrBackground = HBRUSH(COLOR_BTNFACE + 1);
     c.lpszClassName = L"OptiRemoteViewerConnect";
     RegisterClassExW(&c);
@@ -195,7 +195,8 @@ bool App::createWindows() {
         {L"EDIT", L"", WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL | ES_PASSWORD, kSecret},
         {L"BUTTON", tr(L"접속", L"Connect"), WS_TABSTOP | BS_DEFPUSHBUTTON, IDOK},
         {L"STATIC", L"", 0, kStatus},
-        {L"STATIC", tr(L"TailRemote를 바탕으로 만든 자유 소프트웨어입니다(AGPL-3.0). 보증은 없습니다.", L"Free software based on TailRemote (AGPL-3.0). No warranty."), WS_DISABLED, 3},
+        {L"STATIC", tr(L"Lewis Orton의 TailRemote를 바탕으로 만들었습니다(AGPL-3.0). 공식 TailRemote가 아니며, 보증은 없습니다.",
+                       L"Based on TailRemote by Lewis Orton (AGPL-3.0). Not the official TailRemote. No warranty."), WS_DISABLED, 3},
     };
     for (const auto& k : controls)
         CreateWindowExW(0, k.cls, k.text, WS_CHILD | WS_VISIBLE | k.style, 0, 0, 10, 10, dialog_, HMENU(INT_PTR(k.id)), self, nullptr);

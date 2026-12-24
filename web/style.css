@@ -235,6 +235,7 @@ body.view-mode {
 #connection.auth .connectionBadge .alertIcon { display: none; }
 .connectionBadge .lockIcon { display: none; width: 22px; height: 22px; }
 #connection.auth .connectionBadge .lockIcon { display: block; }
+.basedOn { margin: 0; font-size: 12px; color: rgba(244, 244, 245, 0.55); }
 .sourceLink { font-size: 12px; color: rgba(244, 244, 245, 0.55); }
 .spinner {
   width: 22px;

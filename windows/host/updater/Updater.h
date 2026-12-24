@@ -9,6 +9,9 @@ namespace tv::updater {
 
 inline constexpr const wchar_t* kManifestUrl = L"https://updates.tailremote.com/latest.json";
 
+// Where this fork's source and new versions are. The web page has its own copy in web/brand.js.
+inline constexpr char kSourceUrl[] = "https://github.com/pepe6500/optiremote";
+
 struct UpdateInfo {
     std::string version;
     std::string notes; // localized for requested language, fallback to English notes

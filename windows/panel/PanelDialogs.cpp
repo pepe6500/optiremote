@@ -476,6 +476,31 @@ void startUpdateCheck(bool manual) {
     }).detach();
 }
 
+// Takes the place of the manual update check, which can only fail: this fork has no update server.
+void showAbout() {
+    const std::wstring title = T(tv::i18n::Key::AboutTitle);
+    const std::wstring instruction =
+        T(tv::i18n::Key::AppTitle) + L" " + tv::i18n::toWide(tv::updater::currentVersion());
+    const std::wstring url = tv::i18n::toWide(tv::updater::kSourceUrl);
+    const std::wstring content = T(tv::i18n::Key::BasedOn) + L"\n\n" + T(tv::i18n::Key::AboutNoUpdates) +
+                                 L"\n<a href=\"" + url + L"\">" + url + L"</a>";
+    TASKDIALOGCONFIG cfg{};
+    cfg.cbSize = sizeof(cfg);
+    cfg.hwndParent = mainWindow;
+    cfg.hInstance = GetModuleHandleW(nullptr);
+    cfg.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW | TDF_ENABLE_HYPERLINKS;
+    cfg.dwCommonButtons = TDCBF_CLOSE_BUTTON;
+    cfg.pszWindowTitle = title.c_str();
+    cfg.pszMainIcon = MAKEINTRESOURCEW(101);
+    cfg.pszMainInstruction = instruction.c_str();
+    cfg.pszContent = content.c_str();
+    cfg.pfCallback = [](HWND, UINT msg, WPARAM, LPARAM link, LONG_PTR) -> HRESULT {
+        if (msg == TDN_HYPERLINK_CLICKED) openUrl(reinterpret_cast<const wchar_t*>(link));
+        return S_OK;
+    };
+    TaskDialogIndirect(&cfg, nullptr, nullptr, nullptr);
+}
+
 void promptAvailableUpdate() {
     if (dialogs.updatePromptOpen || dialogs.updateApplyBusy || model.updateState != "available")
         return;
@@ -552,7 +577,7 @@ void startUpdateInstall() {
                     if (sawInstalling) {
                         result->ok = true;
                     } else {
-                        result->error = "Lost connection to TailRemote host during update.";
+                        result->error = "Lost connection to OptiRemote host during update.";
                     }
                     break;
                 }

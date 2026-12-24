@@ -160,7 +160,7 @@ CheckResult checkForUpdates(const std::string& resolvedLang, bool manual,
     // replace this fork, and its password check, without anyone noticing.
     if (manifestUrlOverride.empty()) {
         res.ok = !manual;
-        if (manual) res.error = "This is a modified build. Get new versions from its own repository.";
+        if (manual) res.error = std::string("OptiRemote does not update itself. Get new versions from ") + kSourceUrl;
         return res;
     }
 

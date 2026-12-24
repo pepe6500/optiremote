@@ -36,7 +36,8 @@ bool focusExistingPeerWindow(const std::wstring &peerName) {
             auto lower = toLowerCopy(title);
             const std::wstring prefix = c->needle + L" \u00B7 ";
             const std::wstring tightPrefix = c->needle + L" \u00B7";
-            if (lower.find(L"tailremote") != std::wstring::npos &&
+            // The page is served by the other computer, which may still run the original program.
+            if ((lower.find(L"optiremote") != std::wstring::npos || lower.find(L"tailremote") != std::wstring::npos) &&
                 (lower.rfind(prefix, 0) == 0 || lower.rfind(tightPrefix, 0) == 0)) {
                 c->found = hwnd;
                 return FALSE;
@@ -472,7 +473,7 @@ void wakePeerAt(size_t i) {
                 : tv::i18n::toWide(res.via);
             payload->text = tv::i18n::format(tv::i18n::tr(lang, tv::i18n::Key::DeviceWakeSentViaFmt), L"{host}", host);
         } else {
-            const bool noRelay = res.error.find("no online TailRemote peer") != std::string::npos
+            const bool noRelay = res.error.find("no online OptiRemote peer") != std::string::npos
                 || res.error.find("Not on ") != std::string::npos;
             payload->text = tv::i18n::tr(lang, noRelay ? tv::i18n::Key::DeviceWakeNoRelay : tv::i18n::Key::DeviceWakeFailed);
         }
@@ -568,7 +569,7 @@ void activate(int id) {
         } else if (model.updateState == "error") {
             startUpdateInstall();
         } else {
-            startUpdateCheck(true);
+            showAbout();
         }
         return;
     }
