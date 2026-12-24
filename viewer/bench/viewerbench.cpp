@@ -155,7 +155,9 @@ int main(int argc, char** argv) {
     stream.stop();
     client.end(id);
     DestroyWindow(window);
-    std::printf("STATS %s%s\n", summary.c_str(), ended ? " (끊김)" : "");
+    size_t composed = 0;
+    for (const FrameTimes& t : stream.times()) composed += t.composed;
+    std::printf("STATS %s, composed %zu%s\n", summary.c_str(), composed, ended ? " (끊김)" : "");
     for (const FrameTimes& t : stream.times()) {
         const auto n = numbers.find(t.present);
         std::printf("FRAME %u %d %llu %llu %llu %llu %llu\n", t.rtp, n == numbers.end() ? -9 : n->second, static_cast<unsigned long long>(t.firstPacket),

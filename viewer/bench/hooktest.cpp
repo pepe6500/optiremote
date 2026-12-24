@@ -102,7 +102,11 @@ void combination(const char* name, std::vector<Key> keys) {
     for (auto it = keys.rbegin(); it != keys.rend(); ++it) inject(*it, false);
     pump(60);
     const bool front = GetForegroundWindow() == window;
-    check(sink.take() == want && !leak && front, name);
+    const std::string got = sink.take(); // 우리가 넣은 키뿐이다. 다른 입력이 오면 pump()가 먼저 끝낸다.
+    check(got == want && !leak && front, name);
+    if (got != want) std::printf("    보낸 것이 다름: %s\n", got.c_str());
+    if (leak) std::puts("    이 PC에 눌린 키가 남음");
+    if (!front) std::puts("    앞 창이 바뀜");
     if (leak || !front) finish("키가 이 PC에 새어 중단");
 }
 
@@ -123,8 +127,9 @@ int main(int argc, char**) {
     const RECT r = mi.rcMonitor;
     other = CreateWindowW(c.lpszClassName, L"OptiRemote hook test 2", WS_POPUP, r.left, r.top, 200, 200, nullptr, nullptr, c.hInstance, nullptr);
     window = CreateWindowW(c.lpszClassName, L"OptiRemote hook test", WS_POPUP, r.left, r.top, r.right - r.left, r.bottom - r.top, nullptr, nullptr, c.hInstance, nullptr);
-    const RAWINPUTDEVICE devices[] = {{1, 2, RIDEV_INPUTSINK, window}, {1, 6, RIDEV_INPUTSINK, window}};
-    if (!RegisterRawInputDevices(devices, 2, sizeof(devices[0]))) return 2;
+    // 마우스만 등록한다. 키보드까지 등록하면 같은 프로그램의 저수준 훅이 불리지 않는다. 키보드는 마지막 입력 시각으로 안다.
+    const RAWINPUTDEVICE mouse{1, 2, RIDEV_INPUTSINK, window};
+    if (!RegisterRawInputDevices(&mouse, 1, sizeof(mouse))) return 2;
     ownInput = lastInput();
     before = GetForegroundWindow();
     const DWORD front = GetWindowThreadProcessId(before, nullptr), me = GetCurrentThreadId();

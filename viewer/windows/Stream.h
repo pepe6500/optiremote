@@ -18,6 +18,7 @@ struct FrameTimes {
     uint32_t rtp = 0;
     uint64_t firstPacket = 0, lastPacket = 0, decoded = 0, presented = 0, displayed = 0;
     UINT present = 0;
+    bool composed = false; // drawn into the desktop by Windows instead of shown straight from our buffer
 };
 
 // One connection to a host: receives, decodes and shows its video in a window, and carries input back.

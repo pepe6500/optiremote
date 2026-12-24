@@ -183,6 +183,7 @@ void Stream::videoLoop() {
         pacer.setRefresh(at, period);
         while (!awaiting.empty() && int(awaiting.front().present - s.PresentCount) <= 0) {
             if (awaiting.front().present == s.PresentCount) {
+                awaiting.front().composed = s.CompositionMode == DXGI_FRAME_PRESENTATION_MODE_COMPOSED;
                 awaiting.front().displayed = uint64_t((at - double(int(s.SyncRefreshCount - s.PresentRefreshCount)) * period) * 1000);
                 times_.push_back(awaiting.front());
             }

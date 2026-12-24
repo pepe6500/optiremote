@@ -10,6 +10,7 @@ namespace viewer {
 // Sees every key before Windows does, on a thread of its own so that nothing else can hold up the keyboard.
 // The hook lets go by itself when the window is no longer in front, when the thread that started it stops
 // responding, or when the handler asks. If the whole program dies, Windows removes it.
+// This program must not register for raw keyboard input: Windows then never calls the hook.
 class KeyboardHook {
 public:
     // Returns true to keep the key from this PC. Runs on the hook's thread.
