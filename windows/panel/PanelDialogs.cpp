@@ -469,27 +469,32 @@ void startUpdateCheck(bool manual) {
             *result = tv::updater::checkForUpdates(lang, manual, skipped);
         } else {
             result->currentVersion = tv::updater::currentVersion();
-            result->error = "Host update check failed.";
+            result->error = tv::i18n::toUtf8(tv::i18n::tr(lang, tv::i18n::Key::UpdateErrUnreachable));
         }
         if (PostMessageW(owner, updateChecked, manual ? 1 : 0, (LPARAM)result.get()))
             result.release();
     }).detach();
 }
 
-// Takes the place of the manual update check, which can only fail: this fork has no update server.
 void showAbout() {
     const std::wstring title = T(tv::i18n::Key::AboutTitle);
     const std::wstring instruction =
         T(tv::i18n::Key::AppTitle) + L" " + tv::i18n::toWide(tv::updater::currentVersion());
     const std::wstring url = tv::i18n::toWide(tv::updater::kSourceUrl);
-    const std::wstring content = T(tv::i18n::Key::BasedOn) + L"\n\n" + T(tv::i18n::Key::AboutNoUpdates) +
+    const std::wstring content = T(tv::i18n::Key::BasedOn) + L"\n\n" + T(tv::i18n::Key::AboutSource) +
                                  L"\n<a href=\"" + url + L"\">" + url + L"</a>";
+    const std::wstring checkLabel = T(tv::i18n::Key::UpdateCheckMenu);
+    constexpr int kBtnCheck = 1001;
+    const TASKDIALOG_BUTTON check{kBtnCheck, checkLabel.c_str()};
     TASKDIALOGCONFIG cfg{};
     cfg.cbSize = sizeof(cfg);
     cfg.hwndParent = mainWindow;
     cfg.hInstance = GetModuleHandleW(nullptr);
     cfg.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW | TDF_ENABLE_HYPERLINKS;
     cfg.dwCommonButtons = TDCBF_CLOSE_BUTTON;
+    cfg.cButtons = 1;
+    cfg.pButtons = &check;
+    cfg.nDefaultButton = IDCLOSE;
     cfg.pszWindowTitle = title.c_str();
     cfg.pszMainIcon = MAKEINTRESOURCEW(101);
     cfg.pszMainInstruction = instruction.c_str();
@@ -498,7 +503,8 @@ void showAbout() {
         if (msg == TDN_HYPERLINK_CLICKED) openUrl(reinterpret_cast<const wchar_t*>(link));
         return S_OK;
     };
-    TaskDialogIndirect(&cfg, nullptr, nullptr, nullptr);
+    int pressed = 0;
+    if (SUCCEEDED(TaskDialogIndirect(&cfg, &pressed, nullptr, nullptr)) && pressed == kBtnCheck) startUpdateCheck(true);
 }
 
 void promptAvailableUpdate() {
@@ -515,7 +521,9 @@ void promptAvailableUpdate() {
     std::wstring instruction = T(tv::i18n::Key::UpdateAvailableTitle);
     if (!verStr.empty())
         instruction += L" (v" + tv::i18n::toWide(verStr) + L")";
-    const std::wstring content = tv::i18n::toWide(notesStr);
+    std::wstring content = tv::i18n::toWide(notesStr);
+    if (!content.empty()) content += L"\n\n";
+    content += T(tv::i18n::Key::UpdateWarning);
     const std::wstring updateNowLabel = T(tv::i18n::Key::UpdateNowBtn);
     const std::wstring updateLaterLabel = T(tv::i18n::Key::UpdateLaterBtn);
 
@@ -533,7 +541,7 @@ void promptAvailableUpdate() {
     cfg.pszWindowTitle = appTitle.c_str();
     cfg.pszMainIcon = MAKEINTRESOURCEW(101);
     cfg.pszMainInstruction = instruction.c_str();
-    cfg.pszContent = content.empty() ? nullptr : content.c_str();
+    cfg.pszContent = content.c_str();
     cfg.cButtons = 2;
     cfg.pButtons = buttons;
     cfg.nDefaultButton = kBtnUpdateNow;
@@ -574,11 +582,7 @@ void startUpdateInstall() {
                 Sleep(250);
                 auto stDoc = fetchHostUpdateState();
                 if (!stDoc) {
-                    if (sawInstalling) {
-                        result->ok = true;
-                    } else {
-                        result->error = "Lost connection to OptiRemote host during update.";
-                    }
+                    result->ok = sawInstalling;
                     break;
                 }
                 auto upd = stDoc->root()["update"];
@@ -600,33 +604,26 @@ void startUpdateInstall() {
                         PostMessageW(owner, updateStageMsg, static_cast<WPARAM>(lastStage), 1000);
                     }
                 } else if (phase == "error") {
-                    result->error = upd.str("error", "Update failed.");
+                    result->error = upd.str("error");
                     break;
                 } else if (phase == "idle" || phase == "available") {
-                    if (sawInstalling) {
-                        result->ok = true;
-                    } else {
-                        result->error = "Update did not complete.";
-                    }
+                    result->ok = sawInstalling;
                     break;
                 }
             }
-            if (!result->ok && result->error.empty()) {
-                result->error = "Update timed out.";
-            }
         } else if (!hostReachable) {
             std::optional<tv::updater::UpdateInfo> offlineInfo = fallbackInfo;
-            if (!offlineInfo || offlineInfo->urls.empty() || offlineInfo->sha256.empty()) {
+            if (!offlineInfo || offlineInfo->package.url.empty()) {
                 auto refreshed = tv::updater::checkForUpdates(lang, true, "");
                 if (refreshed.ok && refreshed.updateAvailable) {
                     offlineInfo = std::move(refreshed.info);
                 } else {
-                    result->error = refreshed.error.empty() ? "No update available." : refreshed.error;
+                    result->error = refreshed.error;
                 }
             }
-            if (offlineInfo && !offlineInfo->urls.empty() && !offlineInfo->sha256.empty()) {
+            if (offlineInfo && !offlineInfo->package.url.empty()) {
                 *result = tv::updater::downloadAndApplyUpdate(
-                    *offlineInfo, true, pid,
+                    *offlineInfo, lang, true, pid,
                     [owner](tv::updater::ApplyStage st) {
                         PostMessageW(owner, updateStageMsg, static_cast<WPARAM>(st), 0);
                     },
@@ -636,8 +633,6 @@ void startUpdateInstall() {
                                      LPARAM(permille));
                     });
             }
-        } else {
-            result->error = "No update available.";
         }
         if (PostMessageW(owner, updateApplied, 0, (LPARAM)result.get()))
             result.release();

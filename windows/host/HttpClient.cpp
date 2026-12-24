@@ -323,7 +323,8 @@ bool downloadFile(const std::wstring& url,
                   uint64_t maxBytes,
                   int connectTimeoutMs,
                   int recvTimeoutMs,
-                  const std::function<void(uint64_t downloaded, uint64_t total)>& onProgress) {
+                  const std::function<void(uint64_t downloaded, uint64_t total)>& onProgress,
+                  const std::function<bool()>& shouldCancel) {
     HttpHandle session(nullptr, WinHttpCloseHandle);
     HttpHandle conn(nullptr, WinHttpCloseHandle);
     HttpHandle req(nullptr, WinHttpCloseHandle);
@@ -357,6 +358,11 @@ bool downloadFile(const std::wstring& url,
         DWORD read = 0;
         uint64_t total = 0;
         while (true) {
+            if (shouldCancel && shouldCancel()) {
+                closeAndRemove();
+                error = "Cancelled";
+                return false;
+            }
             if (!WinHttpReadData(req.get(), buf, sizeof(buf), &read)) {
                 closeAndRemove();
                 error = "Download interrupted";

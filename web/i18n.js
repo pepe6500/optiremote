@@ -180,6 +180,7 @@ const EN_DICT = {
   "update.buttonTitle": "Update host to v{version}",
   "update.panelTitle": "New Version",
   "update.action": "Update Host",
+  "update.warning": "The connection drops while it installs and comes back by itself. Settings stay as they are. The host may need administrator approval.",
   "update.downloading": "Downloading v{version}… {pct}%",
   "update.verifying": "Verifying update…",
   "update.installing": "Installing & restarting…",

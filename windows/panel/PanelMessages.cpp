@@ -229,14 +229,13 @@ LRESULT handlePanelAppMessage(HWND w, UINT msg, WPARAM a, LPARAM b) {
         bool manual = a != 0;
         if (!res->ok) {
             if (manual) {
-                auto body = tv::i18n::format(T(tv::i18n::Key::UpdateCheckFailedBodyFmt), L"{error}",
-                                             tv::i18n::toWide(res->error));
-                MessageBoxW(window, body.c_str(), T(tv::i18n::Key::UpdateCheckFailedTitle).c_str(), MB_ICONWARNING);
+                MessageBoxW(window, tv::i18n::toWide(res->error).c_str(), T(tv::i18n::Key::UpdateFailedTitle).c_str(),
+                            MB_ICONWARNING);
             }
             return 0;
         }
         if (res->updateAvailable) {
-            if (!res->info.urls.empty() && !res->info.sha256.empty()) {
+            if (!res->info.package.url.empty()) {
                 dialogs.activeUpdateInfo = res->info;
             } else {
                 dialogs.activeUpdateInfo.reset();
@@ -299,6 +298,10 @@ LRESULT handlePanelAppMessage(HWND w, UINT msg, WPARAM a, LPARAM b) {
         }
         model.updateState = "error";
         render();
+        {
+            const std::wstring body = res && !res->error.empty() ? tv::i18n::toWide(res->error) : T(tv::i18n::Key::UpdateErrInstall);
+            MessageBoxW(window, body.c_str(), T(tv::i18n::Key::UpdateFailedTitle).c_str(), MB_ICONWARNING);
+        }
         return 0;
     }
     case fetched: {

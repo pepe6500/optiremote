@@ -5,11 +5,13 @@
 #include "Input.h"
 #include "SignIn.h"
 #include "Stream.h"
+#include "Update.h"
 #include <bcrypt.h>
 #include <imm.h>
 #include <shellapi.h>
 #include <timeapi.h>
 #include <windowsx.h>
+#include <atomic>
 #include <cstdio>
 #include <ctime>
 #include <functional>
@@ -59,6 +61,12 @@ std::filesystem::path recentHostsFile() {
     const DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", folder, MAX_PATH);
     if (!n || n >= MAX_PATH) return {};
     return std::filesystem::path(folder) / L"OptiRemote" / L"viewer-hosts.json";
+}
+
+std::wstring ownPath() {
+    wchar_t path[MAX_PATH]{};
+    const DWORD n = GetModuleFileNameW(nullptr, path, MAX_PATH);
+    return n < MAX_PATH ? path : L"";
 }
 
 double refreshRateOf(HWND window) {
@@ -135,7 +143,7 @@ public:
     int run();
 
 private:
-    static constexpr UINT kOutcome = WM_APP + 50;
+    static constexpr UINT kOutcome = WM_APP + 50, kUpdateLooked = WM_APP + 51;
     static_assert(kConnect == IDOK);
     static constexpr UINT kMenuFullscreen = 0x1000, kMenuDisplay = 0x1010, kMenuAttention = 0x1020;
     static constexpr UINT_PTR kTick = 1, kRetry = 2, kHint = 3;
@@ -166,6 +174,9 @@ private:
     void dropStream();
     void backToDialog(const std::wstring& message, bool askSecret = false);
     void later(std::function<void()> work);
+    void lookForUpdate();
+    void updateLooked();
+    bool updateStopped() const { return GetTickCount64() >= updateUntil_; }
 
     void setFullscreen(bool on);
     void updateCapture();
@@ -190,6 +201,12 @@ private:
     HCURSOR cursor_ = LoadCursorW(nullptr, IDC_ARROW);
     bool busy_ = false, fullscreen_ = false, ready_ = false, cursorDrawn_ = false, away_ = false, shown_ = false, h265Broken_ = false, closing_ = false;
     int retries_ = 0;
+
+    const std::wstring exe_ = ownPath();
+    std::thread updater_;
+    std::atomic<ULONGLONG> updateUntil_ = 0; // a time in GetTickCount64(); 0 stops the updater
+    UpdateResult update_;                    // written by updater_
+    bool updateDone_ = false;
     static App* app_;
 };
 App* App::app_ = nullptr;
@@ -393,6 +410,31 @@ void App::later(std::function<void()> work) {
     worker_ = std::thread(std::move(work));
 }
 
+// Only while the connect window waits for the user. Connecting stops it, and it starts again when that window is back.
+void App::lookForUpdate() {
+    updateUntil_ = ULLONG_MAX;
+    if (updateDone_ || updater_.joinable()) return;
+    updater_ = std::thread([this] {
+        SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
+        update_ = updateViewer(exe_, [this] { return updateStopped(); });
+        PostMessageW(video_, kUpdateLooked, 0, 0);
+    });
+}
+
+void App::updateLooked() {
+    updater_.join();
+    updateDone_ = update_.kind != UpdateResult::Cancelled;
+    if (!updateDone_) { if (updateUntil_) lookForUpdate(); return; }
+    if (busy_ || !IsWindowVisible(dialog_) || GetWindowTextLengthW(GetDlgItem(dialog_, kStatus))) return; // that is more important
+    if (update_.kind == UpdateResult::CannotWrite)
+        say(tr(L"새 버전(", L"There is a new version (") + widen(update_.version) + tr(L")이 있지만 이 폴더에 쓸 수 없습니다. 여기서 받아 주세요.\n", L"), but this folder cannot be written to. Get it here:\n") +
+            widen(tv::update::kReleasePage));
+    else if (update_.kind == UpdateResult::Refused)
+        say(tr(L"새 버전의 서명이나 정보가 맞지 않아 설치하지 않았습니다. 지금 버전은 그대로입니다.", L"The signature or the information of the new version is wrong, so it was not installed. This version is unchanged."));
+    else if (update_.kind == UpdateResult::Damaged)
+        say(tr(L"새 버전을 끝까지 받지 못했거나 받은 파일이 원본과 달라 설치하지 않았습니다. 지금 버전은 그대로입니다.", L"The new version did not arrive whole or differs from the original, so it was not installed. This version is unchanged."));
+}
+
 void App::startFromDialog() {
     if (busy_) return;
     Address address;
@@ -415,6 +457,7 @@ void App::startFromDialog() {
 // The saved code comes only from startFromDialog: reconnecting by itself must not repeat a code that may be wrong.
 void App::startConnect(std::shared_ptr<Secret> typed, std::string savedCode) {
     busy_ = true;
+    updateUntil_ = 0;
     say(tr(L"접속하는 중...", L"Connecting..."));
     EnableWindow(GetDlgItem(dialog_, IDOK), FALSE);
     const double localHz = refreshRateOf(video_);
@@ -522,6 +565,7 @@ void App::backToDialog(const std::wstring& message, bool askSecret) {
     SetForegroundWindow(dialog_);
     const bool listed = SendDlgItemMessageW(dialog_, kRecent, LB_GETCURSEL, 0, 0) != LB_ERR;
     SetFocus(GetDlgItem(dialog_, listed && !askSecret ? kRecent : kSecret));
+    lookForUpdate();
 }
 
 void App::setFullscreen(bool on) {
@@ -600,6 +644,7 @@ LRESULT App::videoMessage(UINT m, WPARAM w, LPARAM l) {
     };
     switch (m) {
     case kOutcome: finished(std::unique_ptr<Outcome>(reinterpret_cast<Outcome*>(l))); return 0;
+    case kUpdateLooked: updateLooked(); return 0;
     case Stream::kReady: {
         if (!ours) return 0;
         const bool first = !shown_;
@@ -694,9 +739,13 @@ LRESULT App::videoMessage(UINT m, WPARAM w, LPARAM l) {
 int App::run() {
     app_ = this;
     if (!createWindows()) return 1;
+    if (removeReplacedViewer(exe_)) say(widen(tv::update::fileVersion(exe_)) + tr(L" 버전으로 업데이트했습니다.", L" is installed now."));
     ShowWindow(dialog_, SW_SHOW);
     if (!options_.address.empty()) startFromDialog();
-    else SetFocus(GetDlgItem(dialog_, recent_.list().empty() ? kAddress : kRecent));
+    else {
+        SetFocus(GetDlgItem(dialog_, recent_.list().empty() ? kAddress : kRecent));
+        lookForUpdate();
+    }
     MSG m;
     while (GetMessageW(&m, nullptr, 0, 0) > 0) {
         if (IsDialogMessageW(dialog_, &m)) continue;
@@ -709,6 +758,13 @@ int App::run() {
         if (sessionId_.empty()) sessionId_ = late->sessionId;
     }
     if (client_) client_->end(sessionId_);
+    // Whoever always connects at once and then closes the window gets updates too: now it is in nobody's way.
+    updateUntil_ = GetTickCount64() + 20000;
+    if (updater_.joinable()) {
+        updater_.join();
+        updateDone_ = update_.kind != UpdateResult::Cancelled;
+    }
+    if (!updateDone_) updateViewer(exe_, [this] { return updateStopped(); });
     return 0;
 }
 

@@ -2,6 +2,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <sddl.h>
 #include <stdint.h>
 #include "LzmaBcj.h"
 #include "TarUnpack.h"
@@ -129,6 +130,28 @@ static const wchar_t *skip_argv0(const wchar_t *cmd) {
     return cmd;
 }
 
+static int is_elevated(void) {
+    HANDLE token = NULL;
+    TOKEN_ELEVATION elevation;
+    DWORD size = 0;
+    elevation.TokenIsElevated = 0;
+    if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) {
+        if (!GetTokenInformation(token, TokenElevation, &elevation, sizeof(elevation), &size)) elevation.TokenIsElevated = 0;
+        CloseHandle(token);
+    }
+    return elevation.TokenIsElevated != 0;
+}
+
+/* Where only administrators can exchange what is unpacked. Older versions of Windows 10 have no SystemTemp. */
+static DWORD admin_temp_path(wchar_t *path) {
+    const DWORD len = GetWindowsDirectoryW(path, MAX_PATH);
+    if (len == 0 || len >= MAX_PATH - 64 || !wcat_checked(path, MAX_PATH, L"\\SystemTemp\\")) return 0;
+    const DWORD attributes = GetFileAttributesW(path);
+    if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY)) return len;
+    path[len] = 0;
+    return wcat_checked(path, MAX_PATH, L"\\Temp\\") ? len : 0;
+}
+
 static void fail_msg(const wchar_t *msg, int silent) {
     if (!silent) MessageBoxW(NULL, msg, L"OptiRemote Setup", MB_OK | MB_ICONERROR);
 }
@@ -184,6 +207,8 @@ static void remove_tree(const wchar_t *dir) {
 }
 
 void WINAPI wWinMainCRTStartup(void) {
+    /* This file is run from download folders: never take a DLL from beside it. */
+    SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
     const wchar_t *fullCmd = GetCommandLineW();
     const wchar_t *extraArgs = skip_argv0(fullCmd);
     int silent = is_silent_cmdline(extraArgs);
@@ -231,9 +256,15 @@ void WINAPI wWinMainCRTStartup(void) {
     }
     SIZE_T actualSize = tarSize;
 
+    /* With administrator rights, unpack into a folder that only administrators can write to. The temporary folder of the
+       user is open to every program of that user. */
+    const int elevated = is_elevated();
+    PSECURITY_DESCRIPTOR adminOnly = NULL;
     static wchar_t tmpBase[MAX_PATH];
-    DWORD tmpLen = GetTempPathW(MAX_PATH, tmpBase);
-    if (tmpLen == 0 || tmpLen >= MAX_PATH - 64) {
+    DWORD tmpLen = elevated ? admin_temp_path(tmpBase) : GetTempPathW(MAX_PATH, tmpBase);
+    if (tmpLen == 0 || tmpLen >= MAX_PATH - 64 ||
+        (elevated && !ConvertStringSecurityDescriptorToSecurityDescriptorW(L"O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)",
+                                                                           SDDL_REVISION_1, &adminOnly, NULL))) {
         VirtualFree(tarBuf, 0, MEM_RELEASE);
         fail_msg(L"Could not locate temporary directory.", silent);
         ExitProcess(1);
@@ -241,6 +272,10 @@ void WINAPI wWinMainCRTStartup(void) {
 
     static wchar_t stageDir[512];
     int createdDir = 0;
+    SECURITY_ATTRIBUTES stageAccess;
+    stageAccess.nLength = sizeof(stageAccess);
+    stageAccess.lpSecurityDescriptor = adminOnly;
+    stageAccess.bInheritHandle = FALSE;
     LARGE_INTEGER qpc;
     QueryPerformanceCounter(&qpc);
     uint64_t nonce = ((uint64_t)GetCurrentProcessId() << 32) ^ (uint64_t)qpc.QuadPart ^ (uint64_t)GetTickCount64();
@@ -251,7 +286,7 @@ void WINAPI wWinMainCRTStartup(void) {
             break;
         }
         wappend_u64(stageDir, 512, nonce + attempt * 0x9E3779B97F4A7C15ULL);
-        if (CreateDirectoryW(stageDir, NULL)) {
+        if (CreateDirectoryW(stageDir, elevated ? &stageAccess : NULL)) {
             createdDir = 1;
             break;
         }
@@ -300,9 +335,12 @@ void WINAPI wWinMainCRTStartup(void) {
         ExitProcess(1);
     }
 
+    /* Once elevated the unpacked files are safe to install from. This file is not named then, because it would be read
+       again from a folder where it may have been exchanged since it started. */
     int cmdOk = wcat_quoted(childCmd, cmdCap, exePath) &&
-                wcat_checked(childCmd, cmdCap, L" --setup --from-bootstrap --setup-exe ") &&
-                wcat_quoted(childCmd, cmdCap, selfSetupExe) &&
+                wcat_checked(childCmd, cmdCap, L" --setup --from-bootstrap") &&
+                (elevated || (wcat_checked(childCmd, cmdCap, L" --setup-exe ") &&
+                              wcat_quoted(childCmd, cmdCap, selfSetupExe))) &&
                 wcat_checked(childCmd, cmdCap, L" --payload-dir ") &&
                 wcat_quoted(childCmd, cmdCap, payloadDir);
     if (cmdOk && extraLen > 0) {

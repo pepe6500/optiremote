@@ -1,15 +1,14 @@
 #include "Updater.h"
 #include "UpdaterInternal.h"
 #include "Firewall.h"
-#include "HttpClient.h"
 #include "I18n.h"
 #include "ProtectedFs.h"
 #include "WinFs.h"
 #include <windows.h>
-#include <bcrypt.h>
 #include <wincrypt.h>
 #include <softpub.h>
 #include <wintrust.h>
+#include <objbase.h>
 #include <shellapi.h>
 #include <tlhelp32.h>
 #include <algorithm>
@@ -17,12 +16,6 @@
 
 namespace tv::updater {
 namespace {
-
-bool httpDownloadToFile(const std::wstring& url, const std::wstring& dest, std::string& error,
-                        const std::function<void(uint64_t, uint64_t)>& onProgress = nullptr) {
-    return tv::http::downloadFile(url, dest, error, L"TailRemote-Updater/1.0",
-                                  512ULL * 1024ULL * 1024ULL, 10000, 15000, onProgress);
-}
 
 std::wstring trimWide(std::wstring_view s) {
     size_t start = 0;
@@ -77,37 +70,13 @@ bool verifyPortablePayloadDirectory(const std::wstring& rootDir,
     return enumOk && allValid;
 }
 
+// When this process has more rights than an ordinary program, nobody without them may be able to touch what it is
+// about to run, so that is checked on the folder itself and everything above it.
 std::wstring createUpdateStagingDir() {
-    return fs::createProtectedStagingDir(L"TailRemoteUpdate", false);
-}
-
-bool extractZipWithTar(const std::wstring& zipPath, const std::wstring& destDir, std::string& error) {
-    fs::removeAll(destDir);
-    fs::createDirectories(destDir);
-
-    wchar_t sysDir[MAX_PATH]{};
-    GetSystemDirectoryW(sysDir, ARRAYSIZE(sysDir));
-    auto tarExe = fs::join(sysDir, L"tar.exe");
-    std::wstring cmd = L"\"" + tarExe + L"\" -xf \"" + zipPath + L"\" -C \"" + destDir + L"\"";
-
-    STARTUPINFOW si{};
-    si.cb = sizeof(si);
-    PROCESS_INFORMATION pi{};
-    if (!CreateProcessW(tarExe.c_str(), cmd.data(), nullptr, nullptr, FALSE,
-                        CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
-        error = "Could not launch tar.exe to extract update";
-        return false;
-    }
-    DWORD wait = WaitForSingleObject(pi.hProcess, 60000);
-    DWORD exitCode = 1;
-    GetExitCodeProcess(pi.hProcess, &exitCode);
-    CloseHandle(pi.hThread);
-    CloseHandle(pi.hProcess);
-    if (wait != WAIT_OBJECT_0 || exitCode != 0) {
-        error = "Failed to extract update archive";
-        return false;
-    }
-    return true;
+    const auto dir = fs::createProtectedStagingDir(L"TailRemoteUpdate", false);
+    if (dir.empty() || !fs::isCurrentProcessElevated() || fs::isTrustedServiceDirectory(dir)) return dir;
+    fs::removeAll(dir);
+    return {};
 }
 
 std::wstring locateExtractedRoot(const std::wstring& stageDir) {
@@ -241,78 +210,48 @@ bool copyDirectoryWithRetry(const std::wstring& src, const std::wstring& dst) {
     return enumOk && allOk;
 }
 
-bool waitForInstallerProcess(HANDLE proc, std::string& error) {
-    if (!proc) {
-        error = "Installer process handle unavailable";
-        return false;
-    }
-    DWORD wait = WaitForSingleObject(proc, 180000);
+bool waitForInstallerProcess(HANDLE proc) {
+    if (!proc) return false;
     DWORD exitCode = 1;
-    BOOL gotCode = GetExitCodeProcess(proc, &exitCode);
+    const bool ended = WaitForSingleObject(proc, 180000) == WAIT_OBJECT_0 && GetExitCodeProcess(proc, &exitCode);
     CloseHandle(proc);
-    if (wait == WAIT_TIMEOUT) {
-        error = "Update installer timed out";
-        return false;
+    return ended && exitCode == 0;
+}
+
+// Null if it could not be started. Windows asks for approval only if this process is not elevated yet.
+HANDLE startSetup(const std::wstring& setup, const std::wstring& folder, bool relaunchPanel, bool& declined) {
+    const std::wstring params = relaunchPanel ? L"/VERYSILENT --open-panel" : L"/VERYSILENT";
+    if (fs::isCurrentProcessElevated()) {
+        std::wstring cmd = L"\"" + setup + L"\" " + params;
+        STARTUPINFOW si{};
+        si.cb = sizeof(si);
+        PROCESS_INFORMATION pi{};
+        if (!CreateProcessW(setup.c_str(), cmd.data(), nullptr, nullptr, FALSE,
+                            DETACHED_PROCESS | CREATE_NO_WINDOW, nullptr, folder.c_str(), &si, &pi))
+            return nullptr;
+        CloseHandle(pi.hThread);
+        return pi.hProcess;
     }
-    if (wait != WAIT_OBJECT_0 || !gotCode || exitCode != 0) {
-        error = "Update installer failed or was cancelled (exit code " + std::to_string(exitCode) + ")";
-        return false;
-    }
-    return true;
+    // Elevate the checked file itself, not something it would first unpack where other programs of this user can write.
+    const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    SHELLEXECUTEINFOW sei{sizeof sei};
+    sei.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
+    sei.lpVerb = L"runas";
+    sei.lpFile = setup.c_str();
+    sei.lpParameters = params.c_str();
+    sei.lpDirectory = folder.c_str();
+    sei.nShow = SW_SHOWNORMAL;
+    const BOOL started = ShellExecuteExW(&sei);
+    declined = !started && GetLastError() == ERROR_CANCELLED;
+    if (SUCCEEDED(com)) CoUninitialize();
+    return started ? sei.hProcess : nullptr;
 }
 
 } // namespace
 
 std::string computeFileSha256(const std::wstring& filePath) {
-    HANDLE f = CreateFileW(filePath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
-                           FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
-    if (f == INVALID_HANDLE_VALUE) return {};
-
-    BCRYPT_ALG_HANDLE hAlg = nullptr;
-    BCRYPT_HASH_HANDLE hHash = nullptr;
-    if (BCryptOpenAlgorithmProvider(&hAlg, BCRYPT_SHA256_ALGORITHM, nullptr, 0) != 0) {
-        CloseHandle(f);
-        return {};
-    }
-
-    DWORD hashObjSize = 0, cbData = 0, hashLen = 0;
-    bool ok = (BCryptGetProperty(hAlg, BCRYPT_OBJECT_LENGTH, reinterpret_cast<PUCHAR>(&hashObjSize), sizeof(hashObjSize), &cbData, 0) == 0) &&
-              (BCryptGetProperty(hAlg, BCRYPT_HASH_LENGTH, reinterpret_cast<PUCHAR>(&hashLen), sizeof(hashLen), &cbData, 0) == 0);
-    std::vector<uint8_t> hashObj(hashObjSize);
-    std::vector<uint8_t> digest(hashLen);
-
-    if (ok && BCryptCreateHash(hAlg, &hHash, hashObj.data(), hashObjSize, nullptr, 0, 0) == 0) {
-        char buf[65536];
-        for (;;) {
-            DWORD got = 0;
-            if (!ReadFile(f, buf, sizeof(buf), &got, nullptr)) {
-                ok = false;
-                break;
-            }
-            if (got == 0) break;
-            if (BCryptHashData(hHash, reinterpret_cast<PUCHAR>(buf), got, 0) != 0) {
-                ok = false;
-                break;
-            }
-        }
-        if (ok) ok = (BCryptFinishHash(hHash, digest.data(), hashLen, 0) == 0);
-    } else {
-        ok = false;
-    }
-    CloseHandle(f);
-
-    if (hHash) BCryptDestroyHash(hHash);
-    if (hAlg) BCryptCloseAlgorithmProvider(hAlg, 0);
-    if (!ok || digest.size() != 32) return {};
-
-    static constexpr char hex[] = "0123456789abcdef";
-    std::string out;
-    out.reserve(64);
-    for (uint8_t b : digest) {
-        out.push_back(hex[b >> 4]);
-        out.push_back(hex[b & 0x0f]);
-    }
-    return out;
+    update::LockedFile file;
+    return file.open(filePath) ? update::sha256(file.handle()) : std::string{};
 }
 
 long verifyAuthenticodeSignature(const std::wstring& filePath) {
@@ -430,142 +369,67 @@ bool verifyTrustedUpdateBinary(const std::wstring& filePath, const SignerIdentit
 }
 
 ApplyResult downloadAndApplyUpdate(const UpdateInfo& info,
+                                   const std::string& resolvedLang,
                                    bool relaunchPanel,
                                    unsigned long panelPid,
                                    const std::function<void(ApplyStage)>& onStage,
                                    const std::function<void(double)>& onProgress) {
     ApplyResult res;
-    if (info.urls.empty() || !detail::isValidSha256Hex(info.sha256)) {
-        res.error = "Invalid update metadata";
-        return res;
-    }
-
     const auto updateDir = createUpdateStagingDir();
-    if (updateDir.empty()) {
-        res.error = "Could not prepare update folder";
+    auto fail = [&](update::Failure failure) {
+        if (!updateDir.empty()) fs::removeAll(updateDir);
+        res.error = detail::describe(failure, resolvedLang);
         return res;
-    }
-    const std::wstring filename = info.isSetup
-        ? (L"TailRemote-" + i18n::toWide(info.version) + L"-setup.exe")
-        : (L"TailRemote-" + i18n::toWide(info.version) + L"-portable.zip");
-    const auto downloadPath = fs::join(updateDir, filename);
+    };
+    if (!update::isNewerVersion(info.version, currentVersion())) return fail(update::Failure::Untrusted);
+    if (updateDir.empty()) return fail(update::Failure::Folder);
 
+    const std::wstring name = L"OptiRemote-" + i18n::toWide(info.version) + (info.isSetup ? L"-setup.exe" : L".zip");
+    const auto downloadPath = fs::join(updateDir, name);
     if (onStage) onStage(ApplyStage::Downloading);
-    bool downloaded = false;
-    std::string lastErr;
-    for (const auto& u : info.urls) {
-        std::string err;
-        ULONGLONG lastEmit = 0;
-        auto progCb = [&](uint64_t got, uint64_t total) {
-            if (!onProgress) return;
-            const ULONGLONG now = GetTickCount64();
-            if (now - lastEmit < 120 && (total == 0 || got < total)) return;
-            lastEmit = now;
-            double p = total > 0 ? std::clamp(static_cast<double>(got) / static_cast<double>(total), 0.0, 1.0) : 0.0;
-            onProgress(p);
-        };
-        if (httpDownloadToFile(i18n::toWide(u), downloadPath, err, progCb)) {
-            if (onProgress) onProgress(1.0);
-            downloaded = true;
-            break;
-        }
-        lastErr = err;
-    }
-    if (!downloaded) {
-        fs::removeAll(updateDir);
-        res.error = lastErr.empty() ? "All download mirrors failed" : lastErr;
-        return res;
-    }
-
+    ULONGLONG lastEmit = 0;
+    update::LockedFile file; // stays open until the setup or the unpacking is done with it
+    const auto failure = update::download(info.package, downloadPath, file, [&](uint64_t got, uint64_t total) {
+        const ULONGLONG now = GetTickCount64();
+        if (!onProgress || (now - lastEmit < 120 && got < total)) return;
+        lastEmit = now;
+        onProgress(total > 0 ? std::clamp(static_cast<double>(got) / static_cast<double>(total), 0.0, 1.0) : 0.0);
+    });
+    if (failure != update::Failure::None) return fail(failure);
     if (onStage) onStage(ApplyStage::Verifying);
-    if (fs::isReparsePoint(downloadPath) || !fs::isRegularFile(downloadPath)) {
-        fs::removeAll(updateDir);
-        res.error = "Downloaded update file is invalid";
-        return res;
-    }
-    const std::string actualSha = computeFileSha256(downloadPath);
-    if (actualSha.empty() || detail::toLowerAscii(actualSha) != detail::toLowerAscii(info.sha256)) {
-        fs::removeAll(updateDir);
-        res.error = "SHA-256 verification failed";
-        return res;
-    }
 
     const std::wstring selfPath = detail::selfExecutablePath();
     const bool requireSignature = isAuthenticodeSigned(selfPath);
     const SignerIdentity installedSelf = requireSignature ? queryAuthenticodeSigner(selfPath) : SignerIdentity{};
     if (info.isSetup) {
         if (requireSignature && !verifyTrustedUpdateBinary(downloadPath, installedSelf)) {
-            fs::removeAll(updateDir);
-            res.error = "Authenticode signature verification failed";
-            return res;
+            file.close();
+            return fail(update::Failure::Untrusted);
         }
         if (onStage) onStage(ApplyStage::Installing);
-        const std::wstring setupParams = relaunchPanel ? L"/VERYSILENT --open-panel" : L"/VERYSILENT";
-        std::wstring setupCmd = L"\"" + downloadPath + L"\" " + setupParams;
-        STARTUPINFOW si{};
-        si.cb = sizeof(si);
-        PROCESS_INFORMATION pi{};
-        HANDLE childProc = nullptr;
-        if (CreateProcessW(downloadPath.c_str(), setupCmd.data(), nullptr, nullptr, FALSE,
-                           DETACHED_PROCESS | CREATE_NO_WINDOW, nullptr, updateDir.c_str(), &si, &pi)) {
-            CloseHandle(pi.hThread);
-            childProc = pi.hProcess;
-        } else {
-            SHELLEXECUTEINFOW sei{sizeof sei};
-            sei.fMask = SEE_MASK_NOCLOSEPROCESS;
-            sei.lpVerb = L"open";
-            sei.lpFile = downloadPath.c_str();
-            sei.lpParameters = setupParams.c_str();
-            sei.lpDirectory = updateDir.c_str();
-            sei.nShow = SW_SHOWNORMAL;
-            if (!ShellExecuteExW(&sei)) {
-                fs::removeAll(updateDir);
-                res.error = GetLastError() == ERROR_CANCELLED ? "Update cancelled." : "Failed to launch installer";
-                return res;
-            }
-            childProc = sei.hProcess;
-        }
-        const bool ok = waitForInstallerProcess(childProc, res.error);
+        bool declined = false;
+        res.ok = waitForInstallerProcess(startSetup(downloadPath, updateDir, relaunchPanel, declined));
+        file.close();
         fs::removeAll(updateDir);
-        if (!ok) return res;
-        res.ok = true;
+        if (!res.ok) res.error = i18n::toUtf8(i18n::tr(resolvedLang, declined ? i18n::Key::UpdateErrDeclined : i18n::Key::UpdateErrInstall));
         return res;
     }
 
     // Portable zip update flow
-    const auto stageDir = fs::join(updateDir, L"stage-" + std::to_wstring(GetCurrentProcessId()));
-    std::string extractErr;
-    if (!extractZipWithTar(downloadPath, stageDir, extractErr)) {
-        fs::removeAll(updateDir);
-        res.error = extractErr;
-        return res;
-    }
-    if (fs::hasReparsePointInTree(stageDir)) {
-        fs::removeAll(updateDir);
-        res.error = "Extracted update archive contains unsupported links";
-        return res;
-    }
-    const auto sourceRoot = locateExtractedRoot(stageDir);
-    if (sourceRoot.empty()) {
-        fs::removeAll(updateDir);
-        res.error = "Extracted archive does not contain TailRemote.exe";
-        return res;
-    }
-    if (!verifyPortablePayloadDirectory(sourceRoot, requireSignature, installedSelf)) {
-        fs::removeAll(updateDir);
-        res.error = "Authenticode signature verification failed";
-        return res;
+    const std::wstring stageName = L"stage-" + std::to_wstring(GetCurrentProcessId());
+    const auto stageDir = fs::join(updateDir, stageName);
+    const bool unpacked = update::unzip(updateDir, name, stageName);
+    file.close();
+    const auto sourceRoot = unpacked ? locateExtractedRoot(stageDir) : std::wstring{};
+    if (sourceRoot.empty() || !verifyPortablePayloadDirectory(sourceRoot, requireSignature, installedSelf)) {
+        return fail(update::Failure::Damaged);
     }
 
     if (onStage) onStage(ApplyStage::Installing);
     const auto targetDir = detail::selfExecutableDir();
-    const auto hostExe = fs::join(targetDir, L"TailRemote.exe");
+    // The new program does the copying: it has been checked, and the one in targetDir may have been changed since it started.
     const auto helperExe = fs::join(updateDir, L"TailRemote-updater.exe");
-    if (!fs::copyFileNoReparse(hostExe, helperExe)) {
-        fs::removeAll(updateDir);
-        res.error = "Could not prepare update helper";
-        return res;
-    }
+    if (!fs::copyFileNoReparse(fs::join(sourceRoot, L"TailRemote.exe"), helperExe)) return fail(update::Failure::Folder);
 
     std::wstring cmd = L"\"" + helperExe + L"\" --apply-update \"" +
                        sourceRoot + L"\" \"" + targetDir + L"\" " +
@@ -575,15 +439,10 @@ ApplyResult downloadAndApplyUpdate(const UpdateInfo& info,
     PROCESS_INFORMATION pi{};
     if (!CreateProcessW(helperExe.c_str(), cmd.data(), nullptr, nullptr, FALSE,
                         DETACHED_PROCESS | CREATE_NO_WINDOW, nullptr, updateDir.c_str(), &si, &pi)) {
-        fs::removeAll(updateDir);
-        res.error = "Could not launch update helper";
-        return res;
+        return fail(update::Failure::Folder);
     }
     CloseHandle(pi.hThread);
-    if (!waitForInstallerProcess(pi.hProcess, res.error)) {
-        fs::removeAll(updateDir);
-        return res;
-    }
+    if (!waitForInstallerProcess(pi.hProcess)) return fail(update::Failure::Folder);
     res.ok = true;
     return res;
 }

@@ -80,7 +80,16 @@ enum class Key {
     // About (opened from the version in the footer) and the installer
     AboutTitle,
     BasedOn,
-    AboutNoUpdates,
+    AboutSource,
+
+    // Before and after an update
+    UpdateWarning,
+    UpdateFailedTitle,
+    UpdateErrUnreachable,
+    UpdateErrUntrusted,
+    UpdateErrDamaged,
+    UpdateErrDeclined,
+    UpdateErrInstall,
 
     // Virtual Display UI
     VddAddMenu,
@@ -138,8 +147,6 @@ enum class Key {
     ErrUpdateLogin,
     ErrEnableRemoteUnlock,
     ErrDisableRemoteUnlock,
-    UpdateCheckFailedTitle,
-    UpdateCheckFailedBodyFmt, // "Could not check for updates: {error}"
     VddFailedTitle,
     VddFailedBodyFmt, // "Could not set up virtual display: {error}"
     AiDirectFailed,

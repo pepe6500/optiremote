@@ -152,6 +152,7 @@
   "update.buttonTitle": "Host auf v{version} aktualisieren",
   "update.panelTitle": "Neue Version",
   "update.action": "Host aktualisieren",
+  "update.warning": "Während der Installation wird die Verbindung getrennt und danach automatisch wiederhergestellt. Die Einstellungen bleiben erhalten. Auf dem Host kann die Zustimmung eines Administrators nötig sein.",
   "update.downloading": "v{version} wird heruntergeladen… {pct}%",
   "update.verifying": "Update wird überprüft…",
   "update.installing": "Wird installiert & neu gestartet…",

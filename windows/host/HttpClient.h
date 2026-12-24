@@ -107,6 +107,7 @@ bool downloadFile(const std::wstring& url,
                   uint64_t maxBytes = 256ULL * 1024ULL * 1024ULL,
                   int connectTimeoutMs = 10000,
                   int recvTimeoutMs = 30000,
-                  const std::function<void(uint64_t downloaded, uint64_t total)>& onProgress = nullptr);
+                  const std::function<void(uint64_t downloaded, uint64_t total)>& onProgress = nullptr,
+                  const std::function<bool()>& shouldCancel = nullptr);
 
 } // namespace tv::http

@@ -1,10 +1,10 @@
 cmake_minimum_required(VERSION 3.24)
-set(TAILREMOTE_VERSION "0.4.1" CACHE STRING "Release version (e.g. 1.0.2 or v1.0.2)")
+set(TAILREMOTE_VERSION "0.5.0" CACHE STRING "Release version (e.g. 1.0.2 or v1.0.2)")
 string(REGEX REPLACE "^[vV]" "" _tv_ver "${TAILREMOTE_VERSION}")
 if(_tv_ver MATCHES "^([0-9]+\\.[0-9]+\\.[0-9]+)")
   set(TV_NUMERIC_VERSION "${CMAKE_MATCH_1}")
 else()
-  set(TV_NUMERIC_VERSION "0.4.1")
+  set(TV_NUMERIC_VERSION "0.5.0")
 endif()
 project(TailRemoteWindows VERSION ${TV_NUMERIC_VERSION} LANGUAGES C CXX RC)
 function(tv_add_version_rc target desc internal orig)
@@ -152,6 +152,8 @@ add_library(host STATIC
   host/Firewall.cpp
   host/WakeOnLAN.cpp
   host/I18n.cpp
+  host/updater/SignedUpdate.cpp
+  host/updater/UpdateTrust.cpp
   host/updater/Updater.cpp
   host/updater/UpdaterApply.cpp
   host/VirtualDisplay.cpp
@@ -205,7 +207,7 @@ tv_add_version_rc(TailRemote.Setup "OptiRemote Setup" "TailRemote.Setup" "OptiRe
 target_compile_options(TailRemote.Setup PRIVATE /O1 /GS- /utf-8)
 target_compile_definitions(TailRemote.Setup PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
 target_link_options(TailRemote.Setup PRIVATE /NODEFAULTLIB /ENTRY:wWinMainCRTStartup /SUBSYSTEM:WINDOWS /OPT:REF /OPT:ICF=10 /INCREMENTAL:NO)
-target_link_libraries(TailRemote.Setup PRIVATE kernel32 user32)
+target_link_libraries(TailRemote.Setup PRIVATE advapi32 kernel32 user32)
 
 option(TAILREMOTE_HTTP_TESTS "Build isolated raw TCP HTTP contract fixture" OFF)
 if(TAILREMOTE_HTTP_TESTS)
@@ -289,6 +291,10 @@ if(TAILREMOTE_BUILD_TESTS)
   add_executable(test_privileged_boundaries tests/test_privileged_boundaries.cpp)
   target_link_libraries(test_privileged_boundaries PRIVATE host)
   add_test(NAME test_privileged_boundaries COMMAND test_privileged_boundaries)
+
+  add_executable(test_signed_update tests/test_signed_update.cpp)
+  target_link_libraries(test_signed_update PRIVATE host)
+  add_test(NAME test_signed_update COMMAND test_signed_update)
 
   add_executable(test_password_auth ../tests/test_password_auth.c)
   target_link_libraries(test_password_auth PRIVATE host)

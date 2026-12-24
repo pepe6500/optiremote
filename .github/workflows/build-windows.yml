@@ -112,6 +112,10 @@ jobs:
           python tests/windows/test_http_contract.py --host "$httpHost"
           if ($LASTEXITCODE -ne 0) { throw 'Windows HTTP contract tests failed' }
 
+      - name: Test the update signing tool with a throwaway key
+        shell: powershell
+        run: ./tests/windows/test_sign_update.ps1
+
       - name: Package unsigned Windows x64 release artifacts
         shell: pwsh
         run: |

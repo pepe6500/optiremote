@@ -1,13 +1,11 @@
 #include "Updater.h"
 #include "UpdaterInternal.h"
-#include "HttpClient.h"
+#include "I18n.h"
+#include "Tailnet.h"
 #include "WinFs.h"
 #include <windows.h>
-#include "Json.h"
 #include <algorithm>
-#include <cctype>
 #include <condition_variable>
-#include <cstdio>
 #include <cwchar>
 #include <memory>
 #include <mutex>
@@ -28,19 +26,6 @@ std::wstring selfExecutableDir() {
     return fs::parentPath(selfExecutablePath());
 }
 
-std::string toLowerAscii(std::string s) {
-    for (auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return s;
-}
-
-bool isValidSha256Hex(const std::string& s) {
-    if (s.size() != 64) return false;
-    for (unsigned char c : s) {
-        if (!std::isxdigit(c)) return false;
-    }
-    return true;
-}
-
 bool pathsEquivalent(const std::wstring& a, const std::wstring& b) {
     if (a.empty() || b.empty()) return false;
     if (fs::equivalent(a, b)) return true;
@@ -53,39 +38,6 @@ bool pathsEquivalent(const std::wstring& a, const std::wstring& b) {
 
 namespace {
 
-struct SemVer {
-    int major = 0, minor = 0, patch = 0;
-    std::string prerelease;
-    bool valid = false;
-};
-
-SemVer parseSemVer(std::string s) {
-    SemVer v;
-    if (!s.empty() && (s.front() == 'v' || s.front() == 'V')) s.erase(s.begin());
-    auto plus = s.find('+');
-    if (plus != std::string::npos) s.erase(plus);
-    auto dash = s.find('-');
-    if (dash != std::string::npos) {
-        v.prerelease = s.substr(dash + 1);
-        s.erase(dash);
-    }
-    int a = 0, b = 0, c = 0;
-    int count = std::sscanf(s.c_str(), "%d.%d.%d", &a, &b, &c);
-    if (count < 2) return v;
-    v.major = a;
-    v.minor = b;
-    v.patch = (count >= 3) ? c : 0;
-    v.valid = true;
-    return v;
-}
-
-bool httpGetToString(const std::wstring& url, std::string& body, std::string& error,
-                     int connectTimeoutMs = 10000, int recvTimeoutMs = 15000) {
-    return tv::http::getString(url, body, error, L"TailRemote-Updater/1.0",
-                               L"Accept: application/json\r\nCache-Control: no-cache\r\n",
-                               2 * 1024 * 1024, connectTimeoutMs, recvTimeoutMs);
-}
-
 std::wstring regReadString(HKEY root, const wchar_t* subkey, const wchar_t* valueName) {
     DWORD size = 0;
     if (RegGetValueW(root, subkey, valueName, RRF_RT_REG_SZ, nullptr, nullptr, &size) != ERROR_SUCCESS || size == 0)
@@ -97,44 +49,11 @@ std::wstring regReadString(HKEY root, const wchar_t* subkey, const wchar_t* valu
     return out;
 }
 
-std::string archKeyBase() {
-    return "windows-x64";
-}
-
 } // namespace
 
 std::string currentVersion() {
-    auto self = detail::selfExecutablePath();
-    if (!self.empty()) {
-        DWORD handle = 0;
-        DWORD size = GetFileVersionInfoSizeW(self.c_str(), &handle);
-        if (size > 0) {
-            std::vector<uint8_t> buf(size);
-            if (GetFileVersionInfoW(self.c_str(), 0, size, buf.data())) {
-                VS_FIXEDFILEINFO* fi = nullptr;
-                UINT len = 0;
-                if (VerQueryValueW(buf.data(), L"\\", reinterpret_cast<void**>(&fi), &len) && fi) {
-                    int major = HIWORD(fi->dwFileVersionMS);
-                    int minor = LOWORD(fi->dwFileVersionMS);
-                    int patch = HIWORD(fi->dwFileVersionLS);
-                    return std::to_string(major) + "." + std::to_string(minor) + "." + std::to_string(patch);
-                }
-            }
-        }
-    }
-    return "1.0.0";
-}
-
-bool isNewerVersion(const std::string& remote, const std::string& current) {
-    auto r = parseSemVer(remote);
-    auto c = parseSemVer(current);
-    if (!r.valid || !c.valid) return false;
-    if (r.major != c.major) return r.major > c.major;
-    if (r.minor != c.minor) return r.minor > c.minor;
-    if (r.patch != c.patch) return r.patch > c.patch;
-    // Stable release > prerelease for same numeric version
-    if (r.prerelease.empty() != c.prerelease.empty()) return r.prerelease.empty();
-    return r.prerelease > c.prerelease;
+    auto version = update::fileVersion(detail::selfExecutablePath());
+    return version.empty() ? "1.0.0" : version;
 }
 
 bool isInstalledBuild() {
@@ -150,113 +69,31 @@ bool isInstalledBuild() {
     return false;
 }
 
+std::string detail::describe(update::Failure failure, const std::string& lang) {
+    using i18n::Key;
+    const Key key = failure == update::Failure::Unreachable ? Key::UpdateErrUnreachable
+                  : failure == update::Failure::Untrusted   ? Key::UpdateErrUntrusted
+                  : failure == update::Failure::Damaged     ? Key::UpdateErrDamaged
+                                                            : Key::UpdateErrInstall;
+    return i18n::toUtf8(i18n::tr(lang, key));
+}
+
 CheckResult checkForUpdates(const std::string& resolvedLang, bool manual,
-                            const std::string& skippedVersion,
-                            const std::wstring& manifestUrlOverride) {
+                            const std::string& skippedVersion) {
     CheckResult res;
     res.currentVersion = currentVersion();
-
-    // Upstream's manifest only knows the official build. Installing it from here would
-    // replace this fork, and its password check, without anyone noticing.
-    if (manifestUrlOverride.empty()) {
-        res.ok = !manual;
-        if (manual) res.error = std::string("OptiRemote does not update itself. Get new versions from ") + kSourceUrl;
+    const bool setup = isInstalledBuild();
+    update::Release release;
+    const auto failure = update::fetchRelease(setup ? update::kHostSetup : update::kHostZip, release);
+    if (failure != update::Failure::None) {
+        res.error = detail::describe(failure, resolvedLang);
         return res;
     }
-
-    std::string body, err;
-    const std::wstring url = manifestUrlOverride.empty() ? std::wstring(kManifestUrl) : manifestUrlOverride;
-    if (!httpGetToString(url, body, err)) {
-        res.error = err;
-        return res;
-    }
-
-    auto doc = JsonDoc::parse(body);
-    auto j = doc.root();
-    if (!j.isObject()) {
-        res.error = "Invalid update manifest";
-        return res;
-    }
-
-    auto platforms = j["platforms"];
-    if (!platforms.isObject()) {
-        res.error = "Manifest missing platforms section";
-        return res;
-    }
-
-    auto trimWS = [](std::string s) {
-        const auto first = s.find_first_not_of(" \t\r\n");
-        if (first == std::string::npos) return std::string{};
-        return s.substr(first, s.find_last_not_of(" \t\r\n") - first + 1);
-    };
-    const std::string topVer = trimWS(j.str("version"));
-
-    const std::string baseKey = archKeyBase();
-    const std::string setupKey = baseKey + "-setup";
-    const bool installed = isInstalledBuild();
-
-    JsonVal plat;
-    bool chosenSetup = false;
-    if (installed && platforms[setupKey].isObject()) {
-        plat = platforms[setupKey];
-        chosenSetup = true;
-    } else if (platforms[baseKey].isObject()) {
-        plat = platforms[baseKey];
-        chosenSetup = false;
-    } else if (platforms[setupKey].isObject()) {
-        plat = platforms[setupKey];
-        chosenSetup = true;
-    } else {
-        if (topVer.empty()) {
-            res.error = "Invalid update manifest";
-            return res;
-        }
-        res.ok = true;
-        return res;
-    }
-
-    std::string remoteVer = trimWS(plat.str("version"));
-    if (remoteVer.empty()) remoteVer = topVer;
-    if (remoteVer.empty()) {
-        res.error = "Invalid update manifest";
-        return res;
-    }
-
     res.ok = true;
-    if (!isNewerVersion(remoteVer, res.currentVersion)) {
-        return res;
-    }
-    if (!manual && !skippedVersion.empty() && remoteVer == skippedVersion) {
-        return res;
-    }
-
-    std::vector<std::string> urls;
-    plat["urls"].forEachArray([&](JsonVal u) {
-        if (u.isString()) {
-            auto s = u.str();
-            if (!s.empty()) urls.push_back(std::move(s));
-        }
-    });
-    std::string sha = plat.str("sha256");
-    if (urls.empty() || !detail::isValidSha256Hex(sha)) {
-        res.ok = false;
-        res.error = "Manifest platform entry is incomplete";
-        return res;
-    }
-
-    std::string notes;
-    if (auto i18nNotes = j["notesI18n"]; i18nNotes.isObject()) {
-        if (auto localized = i18nNotes[resolvedLang]; localized.isString())
-            notes = localized.str();
-    }
-    if (notes.empty()) notes = j.str("notes");
-
+    if (!update::isNewerVersion(release.version, res.currentVersion)) return res;
+    if (!manual && release.version == skippedVersion) return res;
     res.updateAvailable = true;
-    res.info.version = std::move(remoteVer);
-    res.info.notes = std::move(notes);
-    res.info.urls = std::move(urls);
-    res.info.sha256 = detail::toLowerAscii(std::move(sha));
-    res.info.isSetup = chosenSetup;
+    res.info = {std::move(release.version), std::move(release.notes), std::move(release.package), setup};
     return res;
 }
 
@@ -509,6 +346,7 @@ bool RemoteManager::installAvailable(bool relaunchPanel,
 
         auto res = downloadAndApplyUpdate(
             release,
+            resolvedLanguage(),
             relaunchPanel,
             panelPid,
             [&](ApplyStage stage) {
@@ -536,7 +374,7 @@ bool RemoteManager::installAvailable(bool relaunchPanel,
             });
 
         if (!res.ok) {
-            emitPhase(RemotePhase::Error, 0.0, res.error.empty() ? "Update failed." : res.error);
+            emitPhase(RemotePhase::Error, 0.0, res.error);
         }
     }).detach();
     return true;

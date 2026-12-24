@@ -79,6 +79,36 @@ bool launchTrayInActiveUserSession(const std::wstring &app, const std::wstring &
     return ok != FALSE;
 }
 
+// The program must not keep this installer's administrator rights, so it is started with those of the user's desktop.
+bool launchTrayAsDesktopUser(const std::wstring &app, const std::wstring &installDir, bool openPanel) {
+    DWORD pid = 0;
+    GetWindowThreadProcessId(GetShellWindow(), &pid);
+    HANDLE shell = pid ? OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid) : nullptr;
+    HANDLE shellToken = nullptr, token = nullptr;
+    LPVOID env = nullptr;
+    BOOL ok = FALSE;
+    if (shell && OpenProcessToken(shell, TOKEN_DUPLICATE, &shellToken) &&
+        DuplicateTokenEx(shellToken, TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT | TOKEN_ADJUST_SESSIONID,
+                         nullptr, SecurityImpersonation, TokenPrimary, &token) &&
+        CreateEnvironmentBlock(&env, token, FALSE)) {
+        std::wstring cmd = quoteWin32Arg(app);
+        if (!openPanel) cmd += L" --tray";
+        STARTUPINFOW si{};
+        si.cb = sizeof(si);
+        PROCESS_INFORMATION pi{};
+        ok = CreateProcessWithTokenW(token, 0, app.c_str(), cmd.data(), CREATE_UNICODE_ENVIRONMENT, env, installDir.c_str(), &si, &pi);
+        if (ok) {
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+        }
+    }
+    if (env) DestroyEnvironmentBlock(env);
+    if (token) CloseHandle(token);
+    if (shellToken) CloseHandle(shellToken);
+    if (shell) CloseHandle(shell);
+    return ok != FALSE;
+}
+
 } // namespace
 
 InstallerLaunchArgs parseInstallerCommandLine(const std::wstring &defaultDir, std::string &langOut) {
@@ -179,7 +209,7 @@ std::optional<int> runInstallerWorkerOrSilent(const InstallerLaunchArgs &args, c
             if (tv::fs::exists(app)) {
                 if (isRunningAsSystem()) {
                     launchTrayInActiveUserSession(app, installDir, args.openPanelAfterSilent);
-                } else {
+                } else if (!launchTrayAsDesktopUser(app, installDir, args.openPanelAfterSilent)) {
                     ShellExecuteW(nullptr, L"open", app.c_str(), args.openPanelAfterSilent ? nullptr : L"--tray",
                                   installDir.c_str(), SW_SHOWNORMAL);
                 }

@@ -36,7 +36,12 @@ OptiRemote was first named KeyTail.
 - While the viewer is sending input, and for ten seconds after, the Windows host asks an NVIDIA GPU that it encodes on
   for full clocks. This uses more power during that time and is not done on battery (`windows/host/media/GpuBoost.*`).
 - LAN mode (Direct Network), which does not ask for that password, is never turned on by itself.
-- The hosts no longer ask upstream's server for updates.
+- The hosts no longer ask upstream's server for updates. The Windows host and the viewer look for new versions in the
+  releases of this repository instead, and only install what is signed with this fork's own key
+  (`windows/host/updater/SignedUpdate.*`, `viewer/windows/Update.*`, `scripts/sign-update.ps1`). The macOS and Linux
+  hosts do not look for updates.
+- The Windows installer unpacks into a folder that only administrators can write to when it runs as one, and starts
+  the tray program without administrator rights after a silent installation.
 - Translations are served by the host instead of upstream's CDN.
 - The name shown by the Windows host, its installer, its command line and the web page is now OptiRemote, with a new
   icon, its own version numbers and a note that this is not the official TailRemote. File, command, service and

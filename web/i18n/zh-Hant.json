@@ -152,6 +152,7 @@
   "update.buttonTitle": "將主機更新至 v{version}",
   "update.panelTitle": "發現新版本",
   "update.action": "更新主機",
+  "update.warning": "安裝時連線會中斷，之後自動重新連線。設定保持不變。主機上可能需要系統管理員核准。",
   "update.downloading": "正在下載 v{version}… {pct}%",
   "update.verifying": "正在驗證更新…",
   "update.installing": "正在安裝並重新啟動…",
