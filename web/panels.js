@@ -113,6 +113,7 @@ export function installPanels({
     }
     if (update.state === 'error') card.append(el('div', update.error ? localizeError(update.error) : t('update.failed'), 'updateError'));
     if (!busyUpdate()) {
+      card.append(el('div', t('update.warning'), 'updateStatus'));
       const button = el('button', t('update.action'), 'updatePrimary');
       button.onclick = async () => {
         button.disabled = true;

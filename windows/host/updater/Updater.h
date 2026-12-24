@@ -1,4 +1,5 @@
 #pragma once
+#include "SignedUpdate.h"
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -7,16 +8,13 @@
 
 namespace tv::updater {
 
-inline constexpr const wchar_t* kManifestUrl = L"https://updates.tailremote.com/latest.json";
-
 // Where this fork's source and new versions are. The web page has its own copy in web/brand.js.
 inline constexpr char kSourceUrl[] = "https://github.com/pepe6500/optiremote";
 
 struct UpdateInfo {
     std::string version;
-    std::string notes; // localized for requested language, fallback to English notes
-    std::vector<std::string> urls;
-    std::string sha256;
+    std::string notes;
+    update::Package package; // empty when this only repeats what the host said is available
     bool isSetup = false;
 };
 
@@ -93,9 +91,6 @@ private:
 // Reads FILEVERSION from the current executable's version resource (fallback "1.0.0").
 std::string currentVersion();
 
-// Compares two semver strings; returns true if remote > current.
-bool isNewerVersion(const std::string& remote, const std::string& current);
-
 // Returns true if this executable appears to be an installed build (vs portable zip).
 bool isInstalledBuild();
 
@@ -126,14 +121,14 @@ bool isExecutablePayloadPath(const std::wstring& filePath);
 // Verifies WinVerifyTrust signature and publisher pinning for an update binary.
 bool verifyTrustedUpdateBinary(const std::wstring& filePath, const SignerIdentity& installedSelf);
 
-// Checks https://updates.tailremote.com/latest.json for an update.
+// Looks for a newer release signed with our key. A failure is described in resolvedLang.
 CheckResult checkForUpdates(const std::string& resolvedLang, bool manual,
-                            const std::string& skippedVersion,
-                            const std::wstring& manifestUrlOverride = L"");
+                            const std::string& skippedVersion);
 
-// Downloads (with URL fallback), verifies SHA-256 (+ Authenticode if current binary is signed),
-// and launches either the silent setup installer or the portable --apply-update helper.
+// Downloads, checks size and SHA-256 (+ Authenticode if current binary is signed), and with the
+// checked file held open launches either the silent setup installer or the portable --apply-update helper.
 ApplyResult downloadAndApplyUpdate(const UpdateInfo& info,
+                                   const std::string& resolvedLang,
                                    bool relaunchPanel,
                                    unsigned long panelPid,
                                    const std::function<void(ApplyStage)>& onStage = nullptr,

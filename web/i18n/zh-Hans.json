@@ -152,6 +152,7 @@
   "update.buttonTitle": "将主机更新至 v{version}",
   "update.panelTitle": "发现新版本",
   "update.action": "更新主机",
+  "update.warning": "安装时连接会断开，之后自动重新连接。设置保持不变。主机上可能需要管理员批准。",
   "update.downloading": "正在下载 v{version}… {pct}%",
   "update.verifying": "正在校验更新…",
   "update.installing": "正在安装并重启…",

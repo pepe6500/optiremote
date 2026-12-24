@@ -152,6 +152,7 @@
   "update.buttonTitle": "Actualizar host a v{version}",
   "update.panelTitle": "Nueva versión",
   "update.action": "Actualizar host",
+  "update.warning": "La conexión se corta durante la instalación y después se restablece automáticamente. Los ajustes se conservan. Puede ser necesaria la aprobación de un administrador en el host.",
   "update.downloading": "Descargando v{version}… {pct}%",
   "update.verifying": "Verificando actualización…",
   "update.installing": "Instalando y reiniciando…",

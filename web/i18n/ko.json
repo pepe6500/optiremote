@@ -154,6 +154,7 @@
   "update.buttonTitle": "호스트를 v{version}(으)로 업데이트",
   "update.panelTitle": "새 버전",
   "update.action": "호스트 업데이트",
+  "update.warning": "설치하는 동안 접속이 끊기고 자동으로 다시 연결됩니다. 설정은 그대로 남습니다. 호스트에서 관리자 승인을 해야 할 수도 있습니다.",
   "update.downloading": "v{version} 다운로드 중… {pct}%",
   "update.verifying": "업데이트 검증 중…",
   "update.installing": "설치 및 재시작 중…",

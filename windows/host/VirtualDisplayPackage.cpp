@@ -144,9 +144,10 @@ DriverSpec mergeRemoteDriverManifest(const DriverSpec& pinned, std::string_view 
 }
 
 DriverSpec resolveDriverSpec() {
+    // Upstream's list of places that have the driver. It cannot change which file is accepted.
     auto spec = pinnedDriverSpec();
     std::string body;
-    if (httpGetString(updater::kManifestUrl, body, 3000)) {
+    if (httpGetString(L"https://updates.tailremote.com/latest.json", body, 3000)) {
         spec = mergeRemoteDriverManifest(spec, body);
     }
     return spec;

@@ -215,8 +215,9 @@ inline std::wstring createProtectedStagingDir(const std::wstring& prefix,
         return {};
     }
 
-    const std::wstring sddl =
+    std::wstring sddl =
         buildProtectedStagingSddl(useAdminOnly, useAdminOnly ? std::wstring{} : currentUserSidString());
+    if (useAdminOnly) sddl.insert(0, L"O:BA"); // an owner can always change the permissions
     if (sddl.empty()) {
         if (winErrOut) *winErrOut = ERROR_ACCESS_DENIED;
         return {};

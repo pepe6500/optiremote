@@ -152,6 +152,7 @@
   "update.buttonTitle": "Mettre à jour l’hôte vers v{version}",
   "update.panelTitle": "Nouvelle version",
   "update.action": "Mettre à jour l’hôte",
+  "update.warning": "La connexion est coupée pendant l’installation, puis rétablie automatiquement. Les réglages sont conservés. L’accord d’un administrateur peut être nécessaire sur l’hôte.",
   "update.downloading": "Téléchargement de v{version}… {pct}%",
   "update.verifying": "Vérification de la mise à jour…",
   "update.installing": "Installation et redémarrage…",
