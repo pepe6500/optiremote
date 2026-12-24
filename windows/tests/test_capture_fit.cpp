@@ -38,7 +38,7 @@ static void testApple5kH264() {
     CHECK(l51.maxDimension == 4096);
     CHECK(l50.maxDimension == 4096);
 
-    for (int fps : {30, 60, 120}) {
+    for (int fps : {30, 60, 75, 120}) {
         const auto s52 = fittedPixelSize(5120, 2880, fps, l52);
         CHECK(withinBudget(s52, fps, l52));
         CHECK(s52.width <= 4096);

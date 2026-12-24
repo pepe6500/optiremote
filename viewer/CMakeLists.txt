@@ -1,0 +1,47 @@
+# The Windows viewer. Added by windows/CMakeLists.txt so that it shares the host's compiler settings.
+add_library(viewer_core STATIC
+  core/Address.cpp
+  core/Bits.cpp
+  core/H264.cpp
+  core/Hevc.cpp
+  core/Keys.cpp
+)
+target_include_directories(viewer_core PUBLIC core)
+target_compile_options(viewer_core PUBLIC /utf-8)
+
+add_library(viewer_windows STATIC
+  windows/Decoder.cpp
+  windows/HostClient.cpp
+  windows/Input.cpp
+  windows/KeyboardHook.cpp
+  windows/Presenter.cpp
+  windows/Stream.cpp
+  ../windows/host/json/Json.cpp
+)
+target_include_directories(viewer_windows PRIVATE ../windows/host/json)
+target_compile_definitions(viewer_windows PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE _WIN32_WINNT=0x0A00)
+target_link_libraries(viewer_windows PUBLIC viewer_core tailrtc_viewer d3d11 dxgi dxguid winhttp user32 normaliz)
+
+add_executable(OptiRemoteViewer WIN32 windows/Main.cpp)
+target_link_libraries(OptiRemoteViewer PRIVATE viewer_windows bcrypt gdi32 imm32 ole32 shell32 winmm)
+tv_add_version_rc(OptiRemoteViewer "OptiRemote Viewer" "OptiRemoteViewer" "OptiRemoteViewer.exe")
+
+if(OPTIREMOTE_VIEWER_BENCH)
+  add_executable(hooktest bench/hooktest.cpp)
+  target_link_libraries(hooktest PRIVATE viewer_windows gdi32 powrprof)
+  add_executable(viewerbench bench/viewerbench.cpp)
+  target_link_libraries(viewerbench PRIVATE viewer_windows dwmapi ole32 powrprof winmm)
+  add_executable(displaybench bench/displaybench.cpp)
+  target_link_libraries(displaybench PRIVATE viewer_windows media dwmapi winmm user32 gdi32 powrprof)
+endif()
+
+if(TAILREMOTE_BUILD_TESTS)
+  tailrtc_add_viewer_test(test_viewer)
+  add_executable(test_viewer_core tests/test_viewer_core.cpp)
+  target_link_libraries(test_viewer_core PRIVATE viewer_core)
+  add_test(NAME test_viewer_core COMMAND test_viewer_core)
+  # Links the host itself, whose login code it talks to, so it takes the client's sources instead of viewer_windows.
+  add_executable(test_host_client tests/test_host_client.cpp windows/HostClient.cpp core/Address.cpp)
+  target_link_libraries(test_host_client PRIVATE host winhttp normaliz)
+  add_test(NAME test_host_client COMMAND test_host_client)
+endif()

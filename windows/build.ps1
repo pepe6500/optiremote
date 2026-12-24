@@ -20,6 +20,7 @@ $buildUnitTests=if($Tests -or $UnitTests){'ON'}else{'OFF'}
 $buildHttpTests=if($HttpTests){'ON'}else{'OFF'}
 & cmake -S "$root/windows" -B $build -A $platform `
     "-DTAILREMOTE_BUILD_TESTS=$buildUnitTests" `
+    "-DOPTIREMOTE_VIEWER=$buildUnitTests" `
     "-DTAILREMOTE_HTTP_TESTS=$buildHttpTests" `
     "-DTAILREMOTE_VERSION=$Version" | Out-Host
 if($LASTEXITCODE -ne 0){throw 'CMake configure failed'}

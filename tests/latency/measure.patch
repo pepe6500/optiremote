@@ -1,0 +1,420 @@
+diff --git a/tailrtc/CMakeLists.txt b/tailrtc/CMakeLists.txt
+index a5b3888..1693e18 100644
+--- a/tailrtc/CMakeLists.txt
++++ b/tailrtc/CMakeLists.txt
+@@ -100,6 +100,7 @@ target_include_directories(tailrtc
+     PUBLIC include
+     PRIVATE src
+ )
++target_link_libraries(tailrtc PUBLIC lat_trace)
+ if(TAILRTC_CRYPTO_BACKEND STREQUAL "openssl")
+     target_compile_definitions(tailrtc PUBLIC TAILRTC_CRYPTO_OPENSSL=1)
+ else()
+diff --git a/tailrtc/src/tailrtc.c b/tailrtc/src/tailrtc.c
+--- a/tailrtc/src/tailrtc.c
++++ b/tailrtc/src/tailrtc.c
+@@ -263,7 +263,7 @@ tailrtc_t *tailrtc_create(const tailrtc_config_t *config)
+     }
+ 
+     int dual_stack = 0;
+-#if defined(TAILRTC_HOST_LOOPBACK_ONLY)
++#if 1 /* 지연 측정 빌드: LAN에 열지 않도록 항상 127.0.0.1에만 묶는다. */
+     const uint32_t bind_v4 = INADDR_LOOPBACK;
+ #else
+     const uint32_t bind_v4 = INADDR_ANY;
+diff --git a/tailrtc/src/tailrtc_media.c b/tailrtc/src/tailrtc_media.c
+index d8e622e..11be846 100644
+--- a/tailrtc/src/tailrtc_media.c
++++ b/tailrtc/src/tailrtc_media.c
+@@ -1,4 +1,5 @@
+ #include "tailrtc_internal.h"
++#include "lat_trace.h"
+ 
+ #include <errno.h>
+ #include <string.h>
+@@ -576,6 +577,7 @@ int tailrtc_drain_tx_slab(tailrtc_t *rtc)
+                     wait_us = 15000ULL;
+                 }
+                 rtc->pacer_next_wait_us = wait_us;
++                lat_mark(LM_PACED, wait_us, 0);
+                 backpressure = 3;
+                 break;
+             }
+@@ -680,6 +682,8 @@ int tailrtc_drain_tx_slab(tailrtc_t *rtc)
+             continue;
+         }
+         rtc->socket_stall_since_ms = 0;
++        lat_mark(LM_SEND, rtp_header_ts(slot->data),
++                 (uint64_t)sent | ((uint64_t)(slot->data[1] >> 7) << 31));
+ 
+         if (rtc->protected_slot_has_twcc) {
+             tailrtc_bwe_on_packet_sent(&rtc->bwe,
+diff --git a/tailrtc/src/tailrtc_transport.c b/tailrtc/src/tailrtc_transport.c
+index 13a254e..c712ce4 100644
+--- a/tailrtc/src/tailrtc_transport.c
++++ b/tailrtc/src/tailrtc_transport.c
+@@ -1,4 +1,5 @@
+ #include "tailrtc_internal.h"
++#include "lat_trace.h"
+ 
+ #include <errno.h>
+ #include <string.h>
+@@ -647,6 +648,7 @@ static void *io_thread_main(void *arg)
+                         break;
+                     }
+                 } else if (kind == TAILRTC_PKT_DTLS) {
++                    lat_mark(LM_RX_UDP, (uint64_t)n, 0);
+                     handle_rx_dtls(rtc, rx_buf, (size_t)n, &from, from_len);
+                 } else if (kind == TAILRTC_PKT_RTCP) {
+                     tailrtc_handle_rtcp_packet(rtc, rx_buf, (size_t)n);
+diff --git a/tests/latency/trace/lat_trace.c b/tests/latency/trace/lat_trace.c
+new file mode 100644
+index 0000000..b08d034
+--- /dev/null
++++ b/tests/latency/trace/lat_trace.c
+@@ -0,0 +1,60 @@
++#include "lat_trace.h"
++#define WIN32_LEAN_AND_MEAN
++#include <windows.h>
++#include <stdio.h>
++#include <stdlib.h>
++
++/* 화면 내용이나 입력 값은 기록하지 않는다. 시각, 크기, 스레드 사용량만 남긴다. */
++typedef struct { uint64_t qpc, a, b, cycles; uint32_t tag, tid; } lat_rec_t;
++#define LAT_CAP (1u << 19)
++static lat_rec_t *g_recs;
++static volatile LONG g_count;
++static INIT_ONCE g_once = INIT_ONCE_STATIC_INIT;
++static wchar_t g_path[1024];
++
++static void lat_dump(void)
++{
++    LONG n = InterlockedCompareExchange(&g_count, 0, 0);
++    if (!g_recs || n <= 0) return;
++    if (n > (LONG)LAT_CAP) n = LAT_CAP;
++    HANDLE f = CreateFileW(g_path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
++    if (f == INVALID_HANDLE_VALUE) return;
++    LARGE_INTEGER freq;
++    QueryPerformanceFrequency(&freq);
++    uint64_t head[2] = { (uint64_t)freq.QuadPart, (uint64_t)n };
++    DWORD w = 0;
++    WriteFile(f, head, sizeof(head), &w, NULL);
++    WriteFile(f, g_recs, (DWORD)((size_t)n * sizeof(lat_rec_t)), &w, NULL);
++    CloseHandle(f);
++}
++
++static BOOL CALLBACK lat_init(PINIT_ONCE once, PVOID p, PVOID *ctx)
++{
++    (void)once; (void)p; (void)ctx;
++    DWORD n = GetEnvironmentVariableW(L"OPTI_LAT_TRACE", g_path, 1024);
++    if (n == 0 || n >= 1024) return TRUE;
++    lat_rec_t *r = (lat_rec_t *)VirtualAlloc(NULL, sizeof(lat_rec_t) * LAT_CAP, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
++    if (!r) return TRUE;
++    g_recs = r;
++    atexit(lat_dump);
++    return TRUE;
++}
++
++void lat_mark(uint32_t tag, uint64_t a, uint64_t b)
++{
++    InitOnceExecuteOnce(&g_once, lat_init, NULL, NULL);
++    if (!g_recs) return;
++    LARGE_INTEGER q;
++    QueryPerformanceCounter(&q);
++    LONG i = InterlockedIncrement(&g_count) - 1;
++    if (i < 0 || i >= (LONG)LAT_CAP) return;
++    lat_rec_t *r = &g_recs[i];
++    ULONG64 cyc = 0;
++    if (tag != LM_SEND) QueryThreadCycleTime(GetCurrentThread(), &cyc);
++    r->qpc = (uint64_t)q.QuadPart;
++    r->a = a;
++    r->b = b;
++    r->cycles = cyc;
++    r->tid = GetCurrentThreadId();
++    r->tag = tag;
++}
+diff --git a/tests/latency/trace/lat_trace.h b/tests/latency/trace/lat_trace.h
+new file mode 100644
+index 0000000..059a791
+--- /dev/null
++++ b/tests/latency/trace/lat_trace.h
+@@ -0,0 +1,30 @@
++/* 지연 측정 전용. 제품 빌드에는 들어가지 않는다(measure.patch를 적용한 브랜치에만 있다). */
++#pragma once
++#include <stdint.h>
++#ifdef __cplusplus
++extern "C" {
++#endif
++enum {
++    LM_RX_UDP = 1,        /* a=len: DTLS(데이터 채널) UDP 패킷을 꺼낸 순간 */
++    LM_DC_MSG = 2,        /* a=op b=len: 데이터 채널 메시지 처리 시작 */
++    LM_INJECT_BEGIN = 3,  /* SendInput 직전 */
++    LM_INJECT_END = 4,    /* SendInput 직후 */
++    LM_WGC_ARRIVED = 5,   /* FrameArrived 콜백 */
++    LM_WGC_FRAME = 6,     /* a=SystemRelativeTime(100ns, QPC 기준) b=버린 프레임 수 */
++    LM_CONVERT_BEGIN = 7,
++    LM_CONVERT_END = 8,
++    LM_FRAME = 9,         /* a=rtp ts b=bit0 changed, bit1 key: 인코더에 넘기기 직전 */
++    LM_ENC_CREDIT = 10,   /* a=rtp ts: 인코더 입력 차례를 얻은 순간 */
++    LM_ENC_SUBMIT = 11,   /* a=rtp ts: ProcessInput 또는 nvEncEncodePicture 반환 */
++    LM_ENC_OUT = 12,      /* a=rtp ts b=바이트: 비트스트림이 준비된 순간 */
++    LM_PKT_BEGIN = 13,    /* a=rtp ts b=바이트 */
++    LM_PKT_END = 14,      /* a=rtp ts b=패킷 수 */
++    LM_SEND = 15,         /* a=rtp ts b=len | marker<<31: sendto 반환 */
++    LM_PACED = 16,        /* a=기다릴 us */
++    LM_GATE_BEGIN = 17,   /* a=기다릴 us: 프레임 간격 맞추기 */
++    LM_GATE_END = 18
++};
++void lat_mark(uint32_t tag, uint64_t a, uint64_t b);
++#ifdef __cplusplus
++}
++#endif
+diff --git a/windows/CMakeLists.txt b/windows/CMakeLists.txt
+index e62f337..60ae180 100644
+--- a/windows/CMakeLists.txt
++++ b/windows/CMakeLists.txt
+@@ -56,6 +56,9 @@ if(MSVC)
+ endif()
+ 
+ add_library(noeh_stubs OBJECT host/NoEhStubs.cpp)
++# 지연 측정 전용(measure.patch)
++add_library(lat_trace STATIC ../tests/latency/trace/lat_trace.c)
++target_include_directories(lat_trace PUBLIC ../tests/latency/trace)
+ add_library(media STATIC
+   host/media/SehGuard.c
+   host/media/WgcTrayBridge.cpp
+@@ -71,6 +74,7 @@ add_library(media STATIC
+ )
+ target_sources(media INTERFACE $<TARGET_OBJECTS:noeh_stubs>)
+ target_include_directories(media PUBLIC host host/json third_party)
++target_link_libraries(media PUBLIC lat_trace)
+ target_compile_definitions(media PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
+ if(MSVC)
+   target_link_options(media PUBLIC $<$<NOT:$<CONFIG:Debug>>:/NODEFAULTLIB:libucrt.lib>)
+@@ -265,7 +269,7 @@ if(TAILREMOTE_BUILD_TESTS)
+   if(MSVC)
+     target_link_options(test_input PRIVATE $<$<NOT:$<CONFIG:Debug>>:/NODEFAULTLIB:libucrt.lib>)
+   endif()
+-  target_link_libraries(test_input PRIVATE $<$<NOT:$<CONFIG:Debug>>:ucrt.lib> user32)
++  target_link_libraries(test_input PRIVATE lat_trace $<$<NOT:$<CONFIG:Debug>>:ucrt.lib> user32)
+   add_test(NAME test_input COMMAND test_input)
+ 
+   add_executable(test_tailnet_serve tests/test_tailnet_serve.cpp host/json/Json.cpp)
+diff --git a/windows/host/media/DesktopColor.cpp b/windows/host/media/DesktopColor.cpp
+index 82e1d76..ea46fb3 100644
+--- a/windows/host/media/DesktopColor.cpp
++++ b/windows/host/media/DesktopColor.cpp
+@@ -1,4 +1,5 @@
+ #include "Desktop.h"
++#include "lat_trace.h"
+ #include <d3d11_1.h>
+ #include <d3dcompiler.h>
+ 
+@@ -451,6 +452,10 @@ bool Desktop::convertWithShader(ID3D11Texture2D* texture, std::string* err) {
+ }
+ 
+ bool Desktop::convert(ID3D11Texture2D* texture, std::string* err) {
++    struct LatScope {
++        LatScope() { lat_mark(LM_CONVERT_BEGIN, 0, 0); }
++        ~LatScope() { lat_mark(LM_CONVERT_END, 0, 0); }
++    } latScope;
+     if (yRtv_ && uvRtv_ && fullscreenVs_ && yPs_ && uvPs_ && colorParamsCb_) {
+         return convertWithShader(texture, err);
+     }
+diff --git a/windows/host/media/EncoderFrame.cpp b/windows/host/media/EncoderFrame.cpp
+index 5c1e02b..fcbd73d 100644
+--- a/windows/host/media/EncoderFrame.cpp
++++ b/windows/host/media/EncoderFrame.cpp
+@@ -1,5 +1,6 @@
+ #include "Encoder.h"
+ #include "NvencEncoder.h"
++#include "lat_trace.h"
+ #include <codecapi.h>
+ #include <d3d11.h>
+ #include <mfapi.h>
+@@ -299,6 +300,7 @@ bool Encoder::drainOutput(AsyncState& st, std::string* err, bool* producedOut) {
+         }
+     }
+ 
++    lat_mark(LM_ENC_OUT, static_cast<uint64_t>(outPts), 0);
+     ComPtr<IMFMediaBuffer> contig;
+     if (!requireHr(sample->ConvertToContiguousBuffer(&contig), "ConvertToContiguousBuffer", err)) return false;
+     BYTE* ptr = nullptr;
+@@ -592,12 +594,14 @@ bool Encoder::submitSample(IMFSample* sample, int64_t pts, bool key,
+                 return false;
+             }
+             --st_->inputCredits;
++            lat_mark(LM_ENC_CREDIT, static_cast<uint64_t>(pts), 0);
+             st_->ptsRing[st_->ptsWrite++ & 63u] = {mfTime, pts, std::chrono::steady_clock::now(), true};
+         }
+         std::lock_guard mlk(st_->mftMutex);
+         applyEffectiveBitrateLocked();
+         if (key) setCodecU32(codecApi_.Get(), CODECAPI_AVEncVideoForceKeyFrame, 1);
+         if (!requireHr(st_->mft->ProcessInput(inStreamId_, sample, 0), "ProcessInput (async)", err)) return false;
++        lat_mark(LM_ENC_SUBMIT, static_cast<uint64_t>(pts), 0);
+         std::lock_guard slk(st_->stateMutex);
+         ++st_->pendingOutputs;
+         return true;
+diff --git a/windows/host/media/GraphicsCapture.h b/windows/host/media/GraphicsCapture.h
+index ee237c1..375fe86 100644
+--- a/windows/host/media/GraphicsCapture.h
++++ b/windows/host/media/GraphicsCapture.h
+@@ -1,6 +1,7 @@
+ #pragma once
+ 
+ #include "Desktop.h"
++#include "lat_trace.h"
+ #include <objidl.h>
+ #include <roapi.h>
+ #include <winstring.h>
+@@ -146,6 +147,7 @@ class GraphicsCapture {
+             return n;
+         }
+         HRESULT STDMETHODCALLTYPE Invoke(IFramePool*, IInspectable*) override {
++            lat_mark(LM_WGC_ARRIVED, 0, 0);
+             if (event_) SetEvent(event_);
+             return S_OK;
+         }
+@@ -412,6 +414,7 @@ public:
+                 return false;
+             }
+             if (!frame) return false;
++            uint64_t latDropped = 0;
+             // Drain queued frames and keep the newest one.
+             for (;;) {
+                 ComPtr<ICaptureFrame> newer;
+@@ -425,6 +428,7 @@ public:
+                 if (!newer) break;
+                 closeClosable(frame.Get());
+                 frame = std::move(newer);
++                ++latDropped;
+             }
+             ComPtr<ABI::Windows::Graphics::DirectX::Direct3D11::IDirect3DSurface> surface;
+             hr = frame->get_Surface(&surface);
+@@ -458,6 +462,9 @@ public:
+                 setHrError(hr, "WGC frame ContentSize", err);
+                 return false;
+             }
++            ABI::Windows::Foundation::TimeSpan latSys{};
++            frame->get_SystemRelativeTime(&latSys);
++            lat_mark(LM_WGC_FRAME, static_cast<uint64_t>(latSys.Duration), latDropped);
+             convert(texture.Get(), contentSize);
+             closeClosable(frame.Get());
+             return true;
+diff --git a/windows/host/media/NvencEncoder.cpp b/windows/host/media/NvencEncoder.cpp
+index 4afe2e0..3daa262 100644
+--- a/windows/host/media/NvencEncoder.cpp
++++ b/windows/host/media/NvencEncoder.cpp
+@@ -1,4 +1,5 @@
+ #include "NvencEncoder.h"
++#include "lat_trace.h"
+ #include <d3d11.h>
+ #include <atomic>
+ #include <chrono>
+@@ -93,6 +94,7 @@ struct NvencEncoder::State {
+             if (err) *err = "Timed out waiting for NVENC output";
+             return false;
+         }
++        lat_mark(LM_ENC_OUT, static_cast<uint64_t>(slot.pts), 0);
+         NV_ENC_LOCK_BITSTREAM lock{NV_ENC_LOCK_BITSTREAM_VER};
+         lock.outputBitstream = slot.bitstream;
+         if (!nvencOk(api.nvEncLockBitstream(session, &lock), "Read NVENC output", err)) return false;
+@@ -346,6 +348,7 @@ bool NvencEncoder::submit(int64_t pts, bool key, std::string* err) {
+         slot = &st.slots[index % kMaxInFlight];
+         lastFrameQp = st.lastFrameQp;
+     }
++    lat_mark(LM_ENC_CREDIT, static_cast<uint64_t>(pts), 0);
+     const bool fast = preset_.next(key, lastFrameQp);
+     if ((fast != preset_.fast || targetBitrate_ != appliedBitrate_) && !reconfigure(targetBitrate_, fast, err)) return false;
+ 
+@@ -368,6 +371,7 @@ bool NvencEncoder::submit(int64_t pts, bool key, std::string* err) {
+     picture.frameIdx = static_cast<uint32_t>(index);
+     if (key) picture.encodePicFlags = NV_ENC_PIC_FLAG_FORCEIDR | NV_ENC_PIC_FLAG_OUTPUT_SPSPPS;
+     if (!nvencOk(st.api.nvEncEncodePicture(st.session, &picture), "Encode with NVENC", err)) return false;
++    lat_mark(LM_ENC_SUBMIT, static_cast<uint64_t>(pts), 0);
+     {
+         std::lock_guard lk(st.mutex);
+         ++st.submitted;
+diff --git a/windows/host/rtc/Input.cpp b/windows/host/rtc/Input.cpp
+index 84cc726..b2e5ad0 100644
+--- a/windows/host/rtc/Input.cpp
++++ b/windows/host/rtc/Input.cpp
+@@ -1,4 +1,5 @@
+ #include "Input.h"
++#include "lat_trace.h"
+ #include "media/DesktopSync.h"
+ #include <algorithm>
+ #include <chrono>
+@@ -137,10 +138,12 @@ void Input::sendInputs(UINT count, INPUT* events) {
+         sink_(sinkCtx_, count, events);
+         return;
+     }
++    lat_mark(LM_INJECT_BEGIN, count, 0);
+     if (SendInput(count, events, sizeof(INPUT)) == 0) {
+         syncDesktop(true);
+         SendInput(count, events, sizeof(INPUT));
+     }
++    lat_mark(LM_INJECT_END, count, 0);
+ }
+ void Input::mouse(DWORD flags, LONG x, LONG y, DWORD data) {
+     INPUT e{};
+diff --git a/windows/host/rtc/RtcMedia.cpp b/windows/host/rtc/RtcMedia.cpp
+index dff6f62..647fb92 100644
+--- a/windows/host/rtc/RtcMedia.cpp
++++ b/windows/host/rtc/RtcMedia.cpp
+@@ -1,4 +1,5 @@
+ #include "RtcMedia.h"
++#include "lat_trace.h"
+ #include "../media/CapturePolicy.h"
+ #include "../media/DesktopSync.h"
+ #include <roapi.h>
+@@ -429,6 +430,7 @@ VideoPipeline::VideoPipeline(Display display,
+                                 }
+                                 const uint32_t rtpTs90k = static_cast<uint32_t>((static_cast<uint64_t>(pacedTsUs) * 90ULL) / 1000ULL);
+                                 const bool isStaticSettle = !changed && !key;
++                                lat_mark(LM_FRAME, rtpTs90k, (changed ? 1u : 0u) | (key ? 2u : 0u));
+                                 encOk = desktop->texture()
+                                     ? encoder->encode(desktop->texture(), rtpTs90k, key, &encErr, isStaticSettle)
+                                     : encoder->encodeNv12(desktop->nv12Data(), rtpTs90k, key, &encErr, isStaticSettle);
+@@ -489,10 +491,12 @@ VideoPipeline::VideoPipeline(Display display,
+                             }
+                             lastPacedFps = fps;
+                             if (next > afterEncode) {
++                                lat_mark(LM_GATE_BEGIN, static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(next - afterEncode).count()), 0);
+                                 std::unique_lock lk(switchMutex_);
+                                 switchCv_.wait_until(lk, next, [&] {
+                                     return stop.stop_requested() || pendingDisplay_.has_value();
+                                 });
++                                lat_mark(LM_GATE_END, 0, 0);
+                                 if (pendingDisplay_) {
+                                     switchRequested = true;
+                                     break;
+diff --git a/windows/host/rtc/Session.cpp b/windows/host/rtc/Session.cpp
+index 75ea7e3..101bb95 100644
+--- a/windows/host/rtc/Session.cpp
++++ b/windows/host/rtc/Session.cpp
+@@ -1,4 +1,5 @@
+ #include "Session.h"
++#include "lat_trace.h"
+ #include "media/GpuBoost.h"
+ #include "media/TimerResolution.h"
+ #include "Service.h"
+@@ -157,6 +158,7 @@ void Session::onDataChannelMessageCb(void* ud, const uint8_t* data, size_t len)
+     if (!data || len == 0 || self->closed_.load(std::memory_order_acquire)) return;
+     self->peerEventCount_.fetch_add(1, std::memory_order_relaxed);
+     if (data[0] >= 0x01 && data[0] <= 0x08) {
++        lat_mark(LM_DC_MSG, data[0], len);
+         GpuBoost::inputReceived();
+         self->input_.receiveBinary(data, len);
+         return;
+@@ -214,7 +216,9 @@ void Session::startVideoLocked(VideoCodec codec, H264Profile h264Profile, Captur
+             vf.is_avcc = 0; // WMF outputs Annex-B start-code NAL units
+             vf.rtp_timestamp_90khz = rtpTs90k;
+             vf.is_keyframe = p.key ? 1 : 0;
+-            tailrtc_send_video_frame_ex(transport_, &vf);
++            lat_mark(LM_PKT_BEGIN, rtpTs90k, p.size);
++            const int sentPkts = tailrtc_send_video_frame_ex(transport_, &vf);
++            lat_mark(LM_PKT_END, rtpTs90k, static_cast<uint64_t>(std::max(0, sentPkts)));
+         },
+         [this](RECT b) { input_.setBounds(b); },
+         [this] { closeSession(); },

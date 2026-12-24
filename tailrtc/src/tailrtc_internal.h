@@ -233,6 +233,15 @@ int tailrtc_stun_build_binding_request(const char *remote_ufrag,
                                        const uint8_t tx_id[12],
                                        uint8_t *out_buf,
                                        size_t out_cap);
+/* controlling = 1 for the peer that made the offer: it also nominates the pair it checks. */
+int tailrtc_stun_build_binding_request_as(int controlling,
+                                          const char *remote_ufrag,
+                                          const char *local_ufrag,
+                                          const char *remote_pwd,
+                                          uint64_t tie_breaker,
+                                          const uint8_t tx_id[12],
+                                          uint8_t *out_buf,
+                                          size_t out_cap);
 
 /* ---- DTLS ---- */
 #define TAILRTC_SRTP_AES128_CM_HMAC_SHA1_80 0x0001u
@@ -458,6 +467,14 @@ int tailrtc_sctp_send_message(tailrtc_sctp_t *sctp,
                               const uint8_t *data,
                               size_t len,
                               uint64_t now_ms);
+
+/* I/O-thread send of one chunk (<= 1024 bytes) that the peer may deliver ahead of earlier, lost ones. */
+int tailrtc_sctp_send_unordered(tailrtc_sctp_t *sctp,
+                                uint16_t stream_id,
+                                uint32_t ppid,
+                                const uint8_t *data,
+                                size_t len,
+                                uint64_t now_ms);
 
 int tailrtc_sctp_is_established(const tailrtc_sctp_t *sctp);
 int tailrtc_sctp_is_dc_open(const tailrtc_sctp_t *sctp);

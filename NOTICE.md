@@ -20,6 +20,20 @@ OptiRemote was first named KeyTail.
 - The viewer has a sign-in form for that password (`web/overlay.js`).
 - The viewer's full screen button stays visible when the browser or macOS already fills the screen,
   because only that button lets the page send keys such as Alt+Tab (`web/fullscreen-keys.js`).
+- The viewer asks a 75 Hz host for 75 frames a second instead of 60, so the host no longer holds frames
+  back, and it still finds the screen's refresh rate when the page is slow to load (`web/stream-fps.js`).
+- The viewer sizes its video buffer from the jitter it measures instead of from distance alone (`web/codec.js`).
+- An experimental viewer program for Windows was added. It signs in through the same checks as the page,
+  decodes and shows the video with Direct3D 11, and sends keys such as Alt+Tab to the other computer in
+  full screen (`viewer/`). It is not part of the installers. In full screen it draws its own notices into the
+  video and lays the picture down for a monitor that stands on its side, so that Windows need not compose the desktop.
+- tailrtc can also be the receiving side of a connection, in a separate library that the hosts do not
+  link (`tailrtc/src/viewer*`, `tailrtc/include/tailrtc_viewer.h`).
+- On NVIDIA GPUs the Windows host calls the NVENC encoder directly instead of through Media Foundation, and uses its
+  fastest preset whenever that does not cost picture quality. Media Foundation is still used on other GPUs and when
+  direct NVENC is not available or fails (`windows/host/media/Nvenc*`).
+- While the viewer is sending input, and for ten seconds after, the Windows host asks an NVIDIA GPU that it encodes on
+  for full clocks. This uses more power during that time and is not done on battery (`windows/host/media/GpuBoost.*`).
 - LAN mode (Direct Network), which does not ask for that password, is never turned on by itself.
 - The hosts no longer ask upstream's server for updates.
 - Translations are served by the host instead of upstream's CDN.

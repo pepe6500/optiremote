@@ -12,7 +12,7 @@ function(tv_add_version_rc target desc internal orig)
   set(TV_INTERNAL_NAME "${internal}")
   set(TV_ORIGINAL_FILENAME "${orig}")
   set(rc_file "${CMAKE_CURRENT_BINARY_DIR}/${target}_version.rc")
-  configure_file("${CMAKE_CURRENT_SOURCE_DIR}/Version.rc.in" "${rc_file}" @ONLY)
+  configure_file("${PROJECT_SOURCE_DIR}/Version.rc.in" "${rc_file}" @ONLY)
   target_sources(${target} PRIVATE "${rc_file}")
 endfunction()
 set(CMAKE_MSVC_RUNTIME_LIBRARY MultiThreaded)
@@ -66,9 +66,11 @@ add_library(media STATIC
   host/media/Encoder.cpp
   host/media/EncoderFrame.cpp
   host/media/EncoderSelection.cpp
+  host/media/NvencEncoder.cpp
+  host/media/GpuBoost.cpp
 )
 target_sources(media INTERFACE $<TARGET_OBJECTS:noeh_stubs>)
-target_include_directories(media PUBLIC host host/json)
+target_include_directories(media PUBLIC host host/json third_party)
 target_compile_definitions(media PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
 if(MSVC)
   target_link_options(media PUBLIC $<$<NOT:$<CONFIG:Debug>>:/NODEFAULTLIB:libucrt.lib>)
@@ -77,6 +79,8 @@ target_link_libraries(media PUBLIC $<$<NOT:$<CONFIG:Debug>>:ucrt.lib> advapi32 d
 
 set(TAILRTC_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(TAILRTC_DTLS_SERVER_ONLY ON CACHE BOOL "" FORCE)
+option(OPTIREMOTE_VIEWER "Build the OptiRemote viewer for Windows" OFF)
+set(TAILRTC_VIEWER ${OPTIREMOTE_VIEWER} CACHE BOOL "" FORCE)
 add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../tailrtc" "${CMAKE_CURRENT_BINARY_DIR}/tailrtc")
 
 add_library(rtc STATIC
@@ -97,7 +101,7 @@ target_link_libraries(rtc PUBLIC media tailrtc ws2_32 iphlpapi
 if(MSVC)
   # Keep /Ob1 on hot per-frame / per-packet TUs; compile cold control-plane TUs with /Ob0 for size.
   set(_tv_hot_tus
-    DesktopCapture.cpp DesktopColor.cpp Encoder.cpp EncoderFrame.cpp TailOpus.c
+    DesktopCapture.cpp DesktopColor.cpp Encoder.cpp EncoderFrame.cpp NvencEncoder.cpp TailOpus.c
     tailrtc_crypto.c tailrtc_send.c
     srtp_wrap.c rtp_rtcp.c bwe.c tailrtc_media.c tailrtc_transport.c sctp_data.c
   )
@@ -229,6 +233,10 @@ if(TAILREMOTE_BUILD_TESTS)
   target_link_libraries(test_encoder_async PRIVATE media)
   add_test(NAME test_encoder_async COMMAND test_encoder_async)
 
+  add_executable(test_nvenc tests/test_nvenc.cpp)
+  target_link_libraries(test_nvenc PRIVATE media)
+  add_test(NAME test_nvenc COMMAND test_nvenc)
+
   add_executable(test_transfer_path tests/test_transfer_path.cpp)
   target_include_directories(test_transfer_path PRIVATE host)
   add_test(NAME test_transfer_path COMMAND test_transfer_path)
@@ -295,4 +303,9 @@ if(TAILREMOTE_BUILD_TESTS)
       target_compile_options(${_tv_test} PRIVATE /utf-8)
     endforeach()
   endif()
+endif()
+
+option(OPTIREMOTE_VIEWER_BENCH "Build the viewer's decode and display timing tool" OFF)
+if(OPTIREMOTE_VIEWER)
+  add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../viewer" "${CMAKE_CURRENT_BINARY_DIR}/viewer")
 endif()

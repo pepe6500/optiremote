@@ -301,6 +301,23 @@ export async function setAudioOffer(pc) {
   await applyOfferCandidates(pc, offer, [applyOpusStereo(offer.sdp), offer.sdp]);
 }
 
+// Returns fps, or 60 when streaming at 75 would not fit the offered decoder level at full size. The host would
+// shrink the picture in that case, and a sharp picture matters more than the shorter wait.
+export function fpsKeepingSize(sdp, display, fps, codec) {
+  if (fps !== 75) return fps;
+  const hevc = codec === 'H265';
+  const offered = hevc
+    ? [...sdp.matchAll(/^a=fmtp:\d+ .*\blevel-id=(\d+)/gim)].map((m) => Number(m[1]))
+    : [...sdp.matchAll(/profile-level-id=[0-9a-f]{4}([0-9a-f]{2})\b/gi)].map((m) => parseInt(m[1], 16));
+  const best = Math.max(0, ...offered);
+  const limits = (hevc ? hevcLevels : levels).filter(([level]) => level <= best).at(-1);
+  if (!limits) return 60;
+  const [, frame, second] = limits;
+  const [w, h] = fittedSize(display.pixelWidth, display.pixelHeight, fps, hevc ? 1 : 16, frame, second);
+  const [w60, h60] = fittedSize(display.pixelWidth, display.pixelHeight, 60, hevc ? 1 : 16, frame, second);
+  return w < w60 || h < h60 ? 60 : fps;
+}
+
 export async function setViewerOffer(pc, display, fps, codec, preferHdr = false) {
   const offer = await pc.createOffer();
   const normalizedCodec = String(codec || 'auto').toUpperCase();
@@ -372,8 +389,20 @@ export async function setViewerOffer(pc, display, fps, codec, preferHdr = false)
   return { hevcLevel: preferHdr ? (verifiedMain10Level ?? verifiedMainLevel) : verifiedMainLevel };
 }
 
+// How long the viewer should hold video back, in ms. null leaves it to the browser and undefined keeps the current
+// value. Distance alone is no reason to wait: only a connection whose delay varies needs a buffer to look smooth.
+export function jitterBufferTargetMs(rttMs, jitterMs) {
+  if (rttMs < 3) return 0;
+  if (rttMs < 15) return null;
+  if (rttMs < 20) return undefined;
+  const ceiling = rttMs >= 80 ? 50 : 30;
+  if (!Number.isFinite(jitterMs)) return ceiling;
+  return jitterMs < 3 ? 0 : Math.min(ceiling, Math.round(jitterMs * 2.5));
+}
+
 export function createJitterBufferController(pc, isActive) {
   let videoReceiver = null;
+  let recentJitter = [];
   let targetMs = null;
   let timer = null;
   const apply = (ms) => {
@@ -394,18 +423,17 @@ export function createJitterBufferController(pc, isActive) {
       const report = await pc.getStats();
       if (!isActive()) return;
       let pair = null;
+      let video = null;
       for (const r of report.values()) {
-        if (r.type === 'candidate-pair' && (r.selected || (r.nominated && r.state === 'succeeded'))) {
-          pair = r;
-          break;
-        }
+        if (!pair && r.type === 'candidate-pair' && (r.selected || (r.nominated && r.state === 'succeeded'))) pair = r;
+        else if (r.type === 'inbound-rtp' && r.kind === 'video') video = r;
       }
+      // The worst of the last few readings, so one calm reading does not drop the buffer.
+      if (Number.isFinite(video?.jitter)) recentJitter = [...recentJitter.slice(-2), video.jitter * 1000];
       const rttMs = Number.isFinite(pair?.currentRoundTripTime) ? pair.currentRoundTripTime * 1000 : null;
       if (rttMs !== null) {
-        if (rttMs >= 80) apply(50);
-        else if (rttMs >= 20) apply(30);
-        else if (rttMs < 3) apply(0);
-        else if (rttMs < 15) apply(null);
+        const target = jitterBufferTargetMs(rttMs, recentJitter.length ? Math.max(...recentJitter) : undefined);
+        if (target !== undefined) apply(target);
       }
     } catch {}
   };
