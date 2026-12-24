@@ -1,7 +1,7 @@
 // 지연 측정용 시험 창과 UDP 중계기.
 //   target window <x> <y> [static|motion]  시험 창. 주 모니터를 단색으로 덮고(다른 앱의 움직임을 가린다)
 //                                          F20을 받으면 색 막대로 된 번호를 하나 올려 그린다.
-//   target relay <한쪽 지연 ms> [흔들림 ms] [손실 %]             127.0.0.1에만 묶는 UDP 중계기. 왕복 지연을 흉내 낸다.
+//   target relay <한쪽 지연 ms> [흔들림 ms] [손실 %] [쓸기 ms]             127.0.0.1에만 묶는 UDP 중계기. 왕복 지연을 흉내 낸다.
 // 화면 내용이나 입력 값은 저장하지 않는다. 시각만 표준 출력으로 보낸다.
 using System;
 using System.Collections.Generic;
@@ -22,13 +22,13 @@ static unsafe class Program
     {
         if (args.Length >= 3 && args[0] == "window")
             return TargetWindow.Run(int.Parse(args[1]), int.Parse(args[2]), args.Length > 3 && args[3] == "motion", Say);
-        if (args.Length is >= 2 and <= 4 && args[0] == "relay")
+        if (args.Length is >= 2 and <= 5 && args[0] == "relay")
         {
             double Arg(int i) => args.Length > i ? double.Parse(args[i], System.Globalization.CultureInfo.InvariantCulture) : 0;
-            return Relay.Run(Arg(1), Arg(2), Arg(3), Say);
+            return Relay.Run(Arg(1), Arg(2), Arg(3), Arg(4), Say);
         }
         if (args.Length == 2 && args[0] == "dda") return Dda.Run(args[1], Say);
-        Console.Error.WriteLine("usage: target window <x> <y> [static|motion] | target relay <one-way ms> [jitter ms] [loss %]");
+        Console.Error.WriteLine("usage: target window <x> <y> [static|motion] | target relay <one-way ms> [jitter ms] [loss %] [sweep ms]");
         return 2;
     }
 }
@@ -246,8 +246,10 @@ static class Relay
 
     // 브라우저 쪽 소켓과 호스트 쪽 소켓 사이에서 패킷을 늦춰 넘긴다. 순서와 내용은 바꾸지 않는다.
     // 흔들림은 5 ms마다 새로 뽑는 추가 지연(평균이 jitterMs인 지수 분포, 최대 6배)이고, 손실은 호스트에서 브라우저로 가는 쪽에만 넣는다.
+    // 쓸기는 호스트에서 브라우저로 가는 지연을 8초 주기로 0과 sweepMs 사이에서 천천히 오르내린다. 모니터 한 주기만큼 주면
+    // 호스트와 접속기가 같은 모니터 주기에 묶이는 것을 풀어, 서로 다른 PC처럼 도착 시점이 주기 전체에 고르게 퍼진다.
     // 씨앗을 고정해 같은 조건을 다시 만들 수 있다.
-    public static int Run(double oneWayMs, double jitterMs, double lossPct, Action<string> say)
+    public static int Run(double oneWayMs, double jitterMs, double lossPct, double sweepMs, Action<string> say)
     {
         using var front = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
         using var back = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
@@ -284,7 +286,13 @@ static class Relay
                         nextDraw = now + Stopwatch.Frequency / 200;
                     }
                     if (!fromViewer && lossPct > 0 && rng.NextDouble() * 100 < lossPct) continue;
-                    lock (gate) { q.Enqueue((now + delay + extra, buf, n)); Monitor.Pulse(gate); }
+                    lock (gate) { long sweep = 0;
+                        if (!fromViewer && sweepMs > 0)
+                        {
+                            double phase = now / (double)Stopwatch.Frequency % 8 / 4;
+                            sweep = (long)((phase < 1 ? phase : 2 - phase) * sweepMs * Stopwatch.Frequency / 1000.0);
+                        }
+                        q.Enqueue((now + delay + extra + sweep, buf, n)); Monitor.Pulse(gate); }
                 }
             }) { IsBackground = true, Priority = ThreadPriority.Highest };
             var tx = new Thread(() =>
