@@ -189,7 +189,7 @@ private:
     void endHint();
     void toggleStats();
     void startStats();
-    void drawStats(const StatsRates& rates);
+    void drawStats();
 
     bool typedAddress(Address& out);
     void showAddress(const Address& address);
@@ -255,6 +255,7 @@ private:
     std::wstring hintText_;
     bool statsOn_ = false;    // kept across connections, not across runs
     StatsSample statsBefore_; // of stream_
+    StatsRates statsRates_;    // what is on show
 
     const std::filesystem::path settingsFile_ = keptFile(L"viewer-settings.json");
     Settings settings_ = loadSettings(settingsFile_);
@@ -547,12 +548,22 @@ void App::startStats() {
     if (!stream_) return;
     stream_->measure(true);
     statsBefore_ = stream_->sample();
-    drawStats(statsRates(statsBefore_, statsBefore_));
+    statsRates_ = statsRates(statsBefore_, statsBefore_);
+    drawStats();
 }
 
-void App::drawStats(const StatsRates& rates) {
+// As much as the window has room for.
+void App::drawStats() {
     const int dpi = int(GetDpiForWindow(video_));
-    stream_->setStats(statsLabel(statsText(rates, tr), font_, MulDiv(380, dpi, 96)));
+    RECT client{};
+    GetClientRect(video_, &client);
+    const int room = int(client.right) - 8; // see placeStats
+    Label label;
+    for (int shorter = 0; shorter <= 2; ++shorter) {
+        label = statsLabel(statsText(statsRates_, tr, shorter), font_, shorter ? 0 : (std::min)(MulDiv(380, dpi, 96), room));
+        if (label.width <= room) break;
+    }
+    stream_->setStats(std::move(label));
 }
 
 void App::later(std::function<void()> work) {
@@ -1221,7 +1232,12 @@ LRESULT App::videoMessage(UINT m, WPARAM w, LPARAM l) {
         if ((w & 0xFFF0) >= kMenuFullscreen && (w & 0xFFF0) < kMenuDisplay + 0x10 * kMaxMenuDisplays) { command(UINT(w & 0xFFF0)); return 0; }
         if ((w & 0xFFF0) == SC_KEYMENU && l != L' ') return 0;
         break;
-    case WM_SIZE: if (stream_) stream_->resized(); return 0;
+    case WM_SIZE:
+        if (stream_) {
+            stream_->resized();
+            if (statsOn_) drawStats(); // there may be room for more now, or for less
+        }
+        return 0;
     case WM_DPICHANGED: {
         const RECT& r = *reinterpret_cast<const RECT*>(l);
         if (!fullscreen_) SetWindowPos(video_, nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
@@ -1254,9 +1270,9 @@ LRESULT App::videoMessage(UINT m, WPARAM w, LPARAM l) {
         else if (w == kPan) pan();
         else if (w == kStats && stream_) {
             StatsSample now = stream_->sample();
-            const StatsRates rates = statsRates(statsBefore_, now);
+            statsRates_ = statsRates(statsBefore_, now);
             statsBefore_ = std::move(now);
-            drawStats(rates);
+            drawStats();
         }
         return 0;
     case WM_ERASEBKGND:
@@ -1281,7 +1297,13 @@ LRESULT App::videoMessage(UINT m, WPARAM w, LPARAM l) {
 int App::run() {
     app_ = this;
     if (!createWindows()) return 1;
-    if (removeReplacedViewer(exe_)) say(widen(tv::update::fileVersion(exe_)) + tr(L" 버전으로 업데이트했습니다.", L" is installed now."));
+    // Right after a restart the old program may still be running from the file it left, so give it a moment.
+    bool replaced = removeReplacedViewer(exe_);
+    for (int i = 0; !replaced && i < 20 && GetFileAttributesW((exe_ + L".update-old").c_str()) != INVALID_FILE_ATTRIBUTES; ++i) {
+        Sleep(50);
+        replaced = removeReplacedViewer(exe_);
+    }
+    if (replaced) say(widen(tv::update::fileVersion(exe_)) + tr(L" 버전으로 업데이트했습니다.", L" is installed now."));
     ShowWindow(dialog_, SW_SHOW);
     if (!options_.address.empty()) startFromDialog();
     else {

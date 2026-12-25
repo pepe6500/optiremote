@@ -46,16 +46,23 @@ inline StatsRates statsRates(const StatsSample& before, StatsSample now) {
     return r;
 }
 
-// Two lines. tr picks the Korean or the English words.
+// Two lines. tr picks the Korean or the English words. A window too narrow for them gets fewer values: shorter is
+// 0 for all of them, 1 or 2 for less.
 template <class Tr>
-std::wstring statsText(const StatsRates& r, Tr tr) {
+std::wstring statsText(const StatsRates& r, Tr tr, int shorter = 0) {
     auto number = [](const auto& value, int decimals) -> std::wstring {
         if (!value) return L"-";
         wchar_t text[32];
         std::swprintf(text, 32, L"%.*f", decimals, double(*value));
         return text;
     };
+    if (shorter >= 2) return number(r.fps, 0) + L" fps\n" + tr(L"왕복 ", L"RTT ") + number(r.rttMs, 1) + L" ms";
     std::wstring t = r.h265 ? L"H.265" : L"H.264";
+    if (shorter == 1) {
+        t += L" · " + number(r.fps, 0) + L" fps · " + number(r.mbps, 1) + L" Mbps\n";
+        t += tr(L"왕복 ", L"RTT ") + std::wstring(number(r.rttMs, 1)) + L" · Present " + number(r.medianMs, 1) + L"/" + number(r.maxMs, 1) + L" ms";
+        return t;
+    }
     t += L" · " + number(r.fps, 0) + L" fps · " + number(r.mbps, 1) + L" Mbps · ";
     t += tr(L"네트워크 왕복 ", L"network RTT ") + std::wstring(number(r.rttMs, 1)) + L" ms\n";
     t += tr(L"받기 끝→Present 가운데 ", L"Received→Present median ") + std::wstring(number(r.medianMs, 1));
