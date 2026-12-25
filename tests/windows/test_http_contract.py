@@ -264,6 +264,14 @@ class HTTPContract(unittest.TestCase):
                 self.assertEqual(self.request(path, 'POST', h)[0], 403)
         with Wire(self.port) as c:
             c.send('GET / HTTP/1.1\r\n\r\n'); self.assertEqual(c.response()[0], 403)
+    def test_field_counts(self):
+        # Every name is looked up among the ones before it, so a request full of names costs far more than its size.
+        p,_=self.enable()
+        for port,own in [(self.port,3),(p,2)]:
+            filled=lambda n: {f'X-Filler-{i}':'1' for i in range(n-own)}
+            named=lambda n: '/?'+'&'.join(f'q{i}' for i in range(n))
+            for n,status in [(64,200),(65,431),(900,431)]: self.assertEqual(self.request(headers=filled(n),port=port)[0],status)
+            for n,status in [(64,200),(65,400),(900,400)]: self.assertEqual(self.request(named(n),port=port)[0],status)
     def test_direct_bootstrap_cookie_and_auth(self):
         p, token = self.enable(); origin = f'http://127.0.0.1:{p}'
         r = self.request('/?token='+token+'&other=value', port=p)

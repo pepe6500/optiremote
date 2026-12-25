@@ -12,6 +12,13 @@ namespace {
 constexpr const char* kAnyAddress = "internet";   // A phone changes its address often, so sign-ins hang on the token alone.
 constexpr size_t kSignInBody = 4096;
 constexpr DWORD kStrangerAnswerMs = 30000;
+constexpr const char* kDeviceCookie = "tr_device";
+constexpr int64_t kDeviceSeconds = 180 * 24 * 60 * 60;
+constexpr size_t kDevices = 32, kChecksAtOnce = 12, kHeard = 64;
+constexpr uint64_t kHeardMs = 7ull * 24 * 60 * 60 * 1000;
+constexpr const char* kCookieFlags = "; HttpOnly; Secure; SameSite=Strict; Path=/";
+
+std::string callerId(std::string_view token) { return "internet:" + toHex(sha256(token)).substr(0, 32); }
 
 std::string lower(std::string s) {
     for (auto& c : s) if (c >= 'A' && c <= 'Z') c += 32;
@@ -52,47 +59,62 @@ bool isForThisPcOnly(const std::string& path) {
 }
 } // namespace
 
-size_t passwordChars(std::string_view password) {
-    return size_t(std::count_if(password.begin(), password.end(), [](char c) { return (c & 0xC0) != 0x80; }));
-}
-
 std::string maskAddress(const std::string& address) {
     const auto cut = address.find_last_of(".:");
     return cut == address.npos ? std::string("?") : address.substr(0, cut + 1) + "*";
 }
 
-int LoginLimit::retryAfter(const std::string& address, uint64_t now) const {
-    size_t brief = 0, all = 0, total = 0;
-    uint64_t wait = 0;
+int LoginLimit::retryAfter(const Who& who, uint64_t now) const {
+    size_t brief = 0, own = 0, total = 0;
+    uint64_t wait = 0, ownClear = 0, totalClear = 0, stretchClear = 0;
     // Newest first: the n-th newest failure is the one that has to grow old enough.
     for (auto it = failures_.rbegin(); it != failures_.rend(); ++it) {
         const uint64_t age = now - it->at;
         if (age >= kLongMs) break;
-        if (it->address == address) {
+        if (it->who == who) {
             if (age < kShortMs && ++brief == kPerShort) wait = std::max(wait, kShortMs - age);
-            if (++all == kPerLong) wait = std::max(wait, kLongMs - age);
+            if (++own == 1) ownClear = kLongMs - age;
+            if (own == kPerLong) wait = std::max(wait, kLongMs - age);
         }
-        if (it->counted && ++total == kTotal && !knows(address, now)) wait = std::max(wait, kLongMs - age);
+        if (it->who.device) continue;
+        ++total;
+        if (total == kTotal) totalClear = kLongMs - age;
+        if (total == kTotal + kFirstTries) stretchClear = kLongMs - age;
     }
+    // Over the total, either the total has to come down or this address must have no failure left.
+    if (!who.device) wait = std::max(wait, std::min(totalClear, std::max(ownClear, stretchClear)));
     return int((wait + 999) / 1000);
 }
-void LoginLimit::failed(const std::string& address, uint64_t now) {
-    failures_.push_back({address, now, !knows(address, now)});
+void LoginLimit::failed(const Who& who, uint64_t now) {
+    failures_.push_back({who, now});
     while (!failures_.empty() && (now - failures_.front().at >= kLongMs || failures_.size() > 1024)) failures_.pop_front();
 }
-void LoginLimit::succeeded(const std::string& address, uint64_t now) {
-    std::erase_if(failures_, [&](const Failure& f) { return f.address == address; });
-    std::erase_if(known_, [&](const auto& k) { return k.first == address || now - k.second >= kKnownMs; });
-    if (known_.size() >= 64) known_.erase(known_.begin());
-    known_.emplace_back(address, now);
-}
-bool LoginLimit::knows(const std::string& address, uint64_t now) const {
-    return std::any_of(known_.begin(), known_.end(),
-                       [&](const auto& k) { return k.first == address && now - k.second < kKnownMs; });
+void LoginLimit::succeeded(const Who& who) {
+    std::erase_if(failures_, [&](const Failure& f) { return f.who == who; });
 }
 bool LoginLimit::allHeldUp(uint64_t now) const {
     return size_t(std::count_if(failures_.begin(), failures_.end(),
-                                [&](const Failure& f) { return f.counted && now - f.at < kLongMs; })) >= kTotal;
+                                [&](const Failure& f) { return !f.who.device && now - f.at < kLongMs; })) >= kTotal;
+}
+
+http::Limits Gate::limits() const {
+    http::Limits limits;
+    limits.headerBytes = 16 * 1024;
+    limits.bodyBytes = 4 * 1024 * 1024;
+    limits.handshakeMs = 10000;
+    limits.headerMs = 10000;
+    limits.idleMs = 15000;
+    limits.connections = 96;
+    limits.perAddress = 24;
+    // A browser opens six connections and asks for some fifty files to show the sign-in page.
+    limits.strangers = 64;
+    limits.strangersPerAddress = 12;
+    limits.strangerMs = 30000;
+    limits.strangerRequests = 100;
+    limits.arrivals = 200;
+    limits.arrivalsPerAddress = 40;
+    limits.known = [this](const std::string& address) { return heardLately(address); };
+    return limits;
 }
 
 void Gate::open(std::string host, uint16_t firstUdpPort, uint16_t lastUdpPort) {
@@ -120,7 +142,7 @@ Gate::Verdict Gate::judge(const Req& r) const {
         host = host_;
         const std::string token = cookie(r, PWA_COOKIE_NAME);
         if (!token.empty() && pwa_session_check(&signIns_, kAnyAddress, token.c_str(), GetTickCount64()))
-            v.caller = {Caller::Kind::Owner, "internet:" + toHex(sha256(token)).substr(0, 32)};
+            v.caller = {Caller::Kind::Owner, callerId(token)};
     }
     if (host.empty() || lower(r.get_header_value("Host")) != host)
         return refuse(403, "wrong-address", "Use the address set on the PC.");
@@ -146,6 +168,9 @@ void Gate::guard(http::Server& server) {
     server.set_pre_routing_handler([this](const Req& r, Res& res) {
         const Verdict v = judge(r);
         if (v.caller.kind == Caller::Kind::Stranger) res.sendBudgetMs = kStrangerAnswerMs;
+        // A marked device may keep its connection. What it may ask for is up to the verdict alone.
+        res.vouched = v.caller.kind == Caller::Kind::Owner || !deviceOf(r).empty();
+        if (res.vouched) heardFrom(r.remote_addr);
         if (v.allowed) return http::Server::HandlerResponse::Unhandled;
         auto doc = MutJsonDoc::object();
         doc.root().set("error", v.message).set("code", v.code).set("authRequired", v.status == 401);
@@ -163,6 +188,8 @@ void Gate::signIn(const Req& r, Res& res) {
         host_detail::reply(res, doc, status);
     };
     const std::string address = r.remote_addr;
+    const std::string device = deviceOf(r);
+    const LoginLimit::Who who{device.empty() ? address : device, !device.empty()};
     std::string password;
     if (auto body = host_detail::parseBody(r.body); body && body.root()["password"].isString())
         password = body.root().str("password");
@@ -170,12 +197,32 @@ void Gate::signIn(const Req& r, Res& res) {
         return refuse(400, "Enter the password to connect.");
 
     // One check at a time, with the limit looked at inside, so guesses sent side by side gain nothing.
-    // This lock is not the one Tailscale sign-ins wait for.
+    // Strangers do not get to form a long queue in front of it. This lock is not the one Tailscale sign-ins wait for.
+    struct Turn {
+        Gate& gate;
+        const std::string* address;
+        ~Turn() {
+            if (!address) return;
+            std::lock_guard lock(gate.mutex_);
+            std::erase(gate.checking_, *address);
+        }
+    } turn{*this, nullptr};
+    if (!who.device) {
+        std::lock_guard lock(mutex_);
+        if (checking_.size() < kChecksAtOnce && std::find(checking_.begin(), checking_.end(), address) == checking_.end()) {
+            checking_.push_back(address);
+            turn.address = &address;
+        }
+    }
+    if (!who.device && !turn.address) {
+        pwa_wipe(password.data(), password.size());
+        return refuse(429, "Another sign-in is being checked. Try again in a moment.", 2);
+    }
     std::lock_guard kdf(kdf_);
     int wait = 0;
     {
         std::lock_guard lock(mutex_);
-        wait = limit_.retryAfter(address, GetTickCount64());
+        wait = limit_.retryAfter(who, GetTickCount64());
     }
     if (wait) {
         pwa_wipe(password.data(), password.size());
@@ -189,21 +236,38 @@ void Gate::signIn(const Req& r, Res& res) {
     const bool right = !verifier.empty() && pwa_verify(verifier.c_str(), password.data(), password.size());
     pwa_wipe(password.data(), password.size());
     char token[PWA_TOKEN_CAP]{};
+    std::string mark = cookie(r, kDeviceCookie);
     {
         std::lock_guard current(state_.mutex);
         const bool stillValid = right && state_.passwordVerifier == verifier;
         std::lock_guard lock(mutex_);
         const uint64_t now = GetTickCount64();
-        if (stillValid) {
-            limit_.succeeded(address, now);
-            pwa_session_issue(&signIns_, kAnyAddress, now, token);
+        if (stillValid && pwa_session_issue(&signIns_, kAnyAddress, now, token)) {
+            limit_.succeeded(who);
+            // The same mark again, or a first one. It may have been forgotten since the request came in.
+            const int64_t today = int64_t(std::time(nullptr));
+            const auto known = std::find_if(devices_.begin(), devices_.end(), [&](const KnownDevice& d) { return d.hash == device; });
+            if (!device.empty() && known != devices_.end()) known->used = today;
+            else if (mark = randomHex(); !mark.empty()) {
+                // Marks that were never brought back go first: a private window leaves one behind each time.
+                if (devices_.size() >= kDevices)
+                    devices_.erase(std::min_element(devices_.begin(), devices_.end(), [](const KnownDevice& a, const KnownDevice& b) {
+                        return std::pair{a.used != a.since, a.used} < std::pair{b.used != b.since, b.used};
+                    }));
+                devices_.push_back({toHex(sha256(mark)), today, today});
+            }
         } else if (!right) {
-            limit_.failed(address, now);
+            limit_.failed(who, now);
         }
     }
     note(token[0] != 0, address);
     if (!token[0]) return refuse(401, "Incorrect password.");
-    res.set_header("Set-Cookie", std::string(PWA_COOKIE_NAME) + "=" + token + "; HttpOnly; Secure; SameSite=Strict; Path=/");
+    if (devicesChanged) devicesChanged();
+    heardFrom(address);
+    res.vouched = true;
+    res.cookies.push_back(std::string(PWA_COOKIE_NAME) + "=" + token + kCookieFlags);
+    if (!mark.empty())
+        res.cookies.push_back(std::string(kDeviceCookie) + "=" + mark + kCookieFlags + "; Max-Age=" + std::to_string(kDeviceSeconds));
     auto doc = MutJsonDoc::object();
     doc.root().set("ok", true);
     host_detail::reply(res, doc);
@@ -233,13 +297,54 @@ Gate::Media Gate::mediaFor(const Req& r) const {
     return out;
 }
 
-bool Gate::knows(const std::string& address) const {
+std::string Gate::deviceOf(const Req& r) const {
+    const std::string mark = cookie(r, kDeviceCookie);
+    if (mark.size() != 64) return {};
+    std::string hash = toHex(sha256(mark));
+    const int64_t now = int64_t(std::time(nullptr));
     std::lock_guard lock(mutex_);
-    return limit_.knows(address, GetTickCount64());
+    const bool ours = std::any_of(devices_.begin(), devices_.end(),
+                                  [&](const KnownDevice& d) { return d.hash == hash && now - d.used < kDeviceSeconds; });
+    return ours ? hash : std::string{};
+}
+std::vector<KnownDevice> Gate::devices() const {
+    std::lock_guard lock(mutex_);
+    return devices_;
+}
+void Gate::setDevices(std::vector<KnownDevice> devices) {
+    std::lock_guard lock(mutex_);
+    devices_ = std::move(devices);
+    if (devices_.size() > kDevices) devices_.resize(kDevices);
+}
+
+void Gate::heardFrom(const std::string& address) {
+    const uint64_t now = GetTickCount64();
+    std::lock_guard lock(mutex_);
+    const auto it = std::find_if(heard_.begin(), heard_.end(), [&](const auto& h) { return h.first == address; });
+    if (it != heard_.end()) heard_.erase(it);
+    else if (heard_.size() >= kHeard) heard_.erase(heard_.begin());
+    heard_.emplace_back(address, now);
+}
+bool Gate::heardLately(const std::string& address) const {
+    const uint64_t now = GetTickCount64();
+    std::lock_guard lock(mutex_);
+    return std::any_of(heard_.begin(), heard_.end(), [&](const auto& h) { return h.first == address && now - h.second < kHeardMs; });
+}
+
+bool Gate::keepsSignIn(const std::string& id) {
+    const uint64_t now = GetTickCount64();
+    std::lock_guard lock(mutex_);
+    for (const auto& slot : signIns_.slots)
+        if (slot.token[0] && callerId(slot.token) == id) return pwa_session_check(&signIns_, kAnyAddress, slot.token, now);
+    return false;
 }
 void Gate::signOutEveryone() {
     std::lock_guard lock(mutex_);
     pwa_session_clear(&signIns_);
+    heard_.clear();
+}
+void Gate::forgetFailures() {
+    std::lock_guard lock(mutex_);
     limit_.forget();
 }
 std::vector<LoginRecord> Gate::recentLogins() const {

@@ -87,6 +87,28 @@ int main(void)
     CHECK(near_one != NULL && far_one != NULL && near_one < far_one);
     CHECK(strstr(answer, "c=IN IP4 192.0.2.10\r\n") != NULL);
 
+    /* Anyone can send to an open port. However much waits there, one turn takes a part of it, so that sending the
+       picture gets its turn in between. rtc[0] has no thread of its own yet, so the turns are counted here. */
+    enum { FLOOD = 300 };
+    tailrtc_sock_t stranger = socket(AF_INET, SOCK_DGRAM, 0);
+    struct sockaddr_in to;
+    memset(&to, 0, sizeof(to));
+    to.sin_family = AF_INET;
+    to.sin_port = htons(first);
+    to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    static const char k_kinds[][24] = {"\x16\xfe\xfd junk", "\x80\xc8 junk", "junk", "\x00\x01 junk"};
+    for (int i = 0; i < FLOOD; i++) {
+        CHECK(tailrtc_sendto(stranger, k_kinds[i % 4], sizeof(k_kinds[0]), 0, (struct sockaddr *)&to, sizeof(to)) == (ssize_t)sizeof(k_kinds[0]));
+    }
+    int taken_in_all = 0, turns = 0;
+    for (int n; (n = tailrtc_receive_turn(rtc[0])) > 0; turns++) {
+        CHECK(n <= TAILRTC_RX_PER_TURN);
+        taken_in_all += n;
+    }
+    CHECK(taken_in_all == FLOOD && turns == (FLOOD + TAILRTC_RX_PER_TURN - 1) / TAILRTC_RX_PER_TURN);
+    CHECK(!atomic_load(&rtc[0]->ice_connected) && !atomic_load(&rtc[0]->dtls_connected));
+    tailrtc_sock_close(stranger);
+
     for (int i = 0; i < PORTS; i++) {
         tailrtc_destroy(rtc[i]);
     }

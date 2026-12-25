@@ -122,6 +122,7 @@ jobs:
           ./tests/windows/pebble.ps1 -Test (Join-Path $out 'test_acme_pebble.exe')
           node tests/windows/internet_first_frame.mjs "--host=$(Join-Path $out 'tailremote-http-test.exe')" --web=web
           if ($LASTEXITCODE -ne 0) { throw 'The first picture over internet access did not arrive' }
+          ./tests/windows/uninstall_cleanup.ps1 -HostExe (Join-Path $out 'TailRemote.exe')
 
       - name: Test the update signing tool with a throwaway key
         shell: powershell

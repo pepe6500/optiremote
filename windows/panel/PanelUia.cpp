@@ -9,7 +9,7 @@ std::vector<int> visibleInteractiveIds() {
     std::vector<int> ids{TabTailscale, TabDirect, TabInternet, WinMinBtn, WinCloseBtn, Copy, TsOpenConsole,
                          TsCopyAiBtn, DirPortPill, DirToggle, DirCopyAiBtn, DirCode, DirAddrCombo, DirCopyBtn, DirResetBtn,
                          NetToggle, NetSubtitle, NetTrouble, NetUrl, NetCertificate, NetHomeAddress, NetCopyBtn, NetSettings,
-                         NetRetry, NetPortsTitle, NetPortTcp, NetPortUdp, NetPortsHint, NetLoginsTitle, NetLogins};
+                         NetRetry, NetPortsTitle, NetPortTcp, NetPortUdp, NetPortsHint, NetLoginsTitle, NetSignOut, NetLogins};
     for (int id = FirstPeer; id < int(controls.size()); ++id) ids.push_back(id);
     ids.insert(ids.end(), {FooterVersion, RemoteUnlock, Login});
     std::erase_if(ids, [](int id) { return id < 0 || id >= int(controls.size()) || !controls[id].visible; });
@@ -40,6 +40,7 @@ std::wstring automationIdFor(int id) {
     case NetCopyBtn:    return L"NetCopyBtn";
     case NetSettings:   return L"NetSettings";
     case NetRetry:      return L"NetRetry";
+    case NetSignOut:    return L"NetSignOut";
     case Copy:          return L"Copy";
     case TsOpenConsole: return L"TsOpenConsole";
     case TsCopyAiBtn:   return L"TsCopyAiBtn";

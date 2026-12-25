@@ -6,6 +6,9 @@ namespace viewer {
 namespace {
 
 constexpr size_t kMaxReply = 4 * 1024 * 1024;
+constexpr std::wstring_view kMarkCookie = L"tr_device=";
+
+bool isMark(std::string_view s) { return s.size() == 64 && s.find_first_not_of("0123456789abcdef") == s.npos; }
 
 std::string systemMessage(DWORD code) {
     if (code == ERROR_WINHTTP_SECURE_FAILURE) return "TLS certificate is not trusted";
@@ -57,7 +60,7 @@ HostClient::HostClient(Address address) : address_(std::move(address)) {
     connection_.reset(WinHttpConnect(session_.get(), widen(address_.host).c_str(), INTERNET_PORT(address_.port), 0));
 }
 
-HostClient::Reply HostClient::request(const wchar_t* method, const std::string& path, const std::string* body) {
+HostClient::Reply HostClient::request(const wchar_t* method, const std::string& path, const std::string* body, const std::string& cookie) {
     Reply reply;
     auto failed = [&] { reply.status = 0; reply.error = systemMessage(GetLastError()); return reply; };
     if (!connection_) return failed();
@@ -66,6 +69,7 @@ HostClient::Reply HostClient::request(const wchar_t* method, const std::string& 
     if (!r) return failed();
     std::wstring headers = L"Cache-Control: no-store\r\nOrigin: " + widen(address_.origin()) + L"\r\n";
     if (body) headers += L"Content-Type: application/json\r\n";
+    if (!cookie.empty()) headers += L"Cookie: " + widen(cookie) + L"\r\n";
     const DWORD size = body ? DWORD(body->size()) : 0;
     if (!WinHttpSendRequest(r.get(), headers.c_str(), DWORD(headers.size()), body ? const_cast<char*>(body->data()) : nullptr, size, size, 0) ||
         !WinHttpReceiveResponse(r.get(), nullptr))
@@ -75,6 +79,20 @@ HostClient::Reply HostClient::request(const wchar_t* method, const std::string& 
     reply.status = int(value);
     length = sizeof(value);
     if (WinHttpQueryHeaders(r.get(), WINHTTP_QUERY_RETRY_AFTER | WINHTTP_QUERY_FLAG_NUMBER, nullptr, &value, &length, nullptr)) reply.retryAfter = int(value);
+    for (DWORD index = 0;;) {
+        wchar_t line[512];
+        DWORD bytes = sizeof(line);
+        const DWORD at = index;
+        if (!WinHttpQueryHeaders(r.get(), WINHTTP_QUERY_SET_COOKIE, nullptr, line, &bytes, &index)) {
+            if (GetLastError() != ERROR_INSUFFICIENT_BUFFER) break;
+            index = at + 1; // too long to be ours
+            continue;
+        }
+        if (constexpr std::wstring_view ours = kMarkCookie; std::wstring_view(line).starts_with(ours)) {
+            const std::wstring_view value = std::wstring_view(line).substr(ours.size());
+            reply.deviceMark = narrow(value.substr(0, value.find(L';')));
+        }
+    }
     for (;;) {
         DWORD n = 0;
         char chunk[8192];
@@ -149,9 +167,16 @@ HostClient::Result HostClient::login(Result needed, std::wstring& secret, std::s
     body += quoted;
     body += '}';
     wipe(quoted);
-    const Reply reply = request(L"POST", password ? "/api/auth/password" : "/api/auth", &body);
+    const bool marked = password && !markReceived_ && isMark(deviceMark_);
+    const Reply reply = request(L"POST", password ? "/api/auth/password" : "/api/auth", &body, marked ? narrow(kMarkCookie) + deviceMark_ : std::string());
     wipe(body);
-    if (reply.status >= 200 && reply.status < 300) return Result::Ok;
+    if (reply.status >= 200 && reply.status < 300) {
+        if (password && isMark(reply.deviceMark)) {
+            deviceMark_ = reply.deviceMark;
+            markReceived_ = true;
+        }
+        return Result::Ok;
+    }
     const Result result = failure(reply, detail);
     return reply.status == 401 || reply.status == 403 ? Result::Wrong : result;
 }

@@ -103,11 +103,16 @@ int main() {
 
     // --- Refused changes -------------------------------------------------------------------------------------------------
     for (const char* language : {"en", "ko"}) {
+        std::set<std::wstring> reasons;
         for (const char* code : {"domain-invalid", "token-missing", "token-invalid", "terms", "port-invalid", "port-taken", "password-needed",
-                                 "password-short", "password-wrong", "password-recheck", "password-invalid", "unreachable"}) {
+                                 "password-short", "password-domain", "password-common", "password-sequence", "password-repeats",
+                                 "password-wrong", "password-recheck", "password-invalid", "unreachable"}) {
             const auto text = refusalText(language, code, "raw error", 12);
             CHECK(finished(text) && !has(text, L"raw error"));
+            if (std::string_view(code).starts_with("password-")) reasons.insert(text);
         }
+        for (const char* weak : {"password-short", "password-domain", "password-common", "password-sequence", "password-repeats"})
+            CHECK(reasons.erase(refusalText(language, weak, "", 12)) == 1);   // Each says what is wrong with it
         CHECK(has(refusalText(language, "password-short", "", 12), L"12"));
         CHECK(has(refusalText(language, "save-failed", "disk full", 12), L"disk full"));
     }

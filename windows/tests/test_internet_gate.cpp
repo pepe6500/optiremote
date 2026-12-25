@@ -15,8 +15,8 @@ const std::string kOrigin = std::string("https://") + kHost;
 
 int gPort = 0;
 
-// Sends bytes as they are and reads until the server closes or stops talking.
-std::string exchange(const std::string& bytes, const char* from = "127.0.0.1", int waitMs = 5000) {
+// Every address in 127.0.0.0/8 is this PC, so one PC can play many visitors.
+SOCKET connectFrom(const char* from) {
     SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     sockaddr_in local{}, to{};
     local.sin_family = to.sin_family = AF_INET;
@@ -24,7 +24,13 @@ std::string exchange(const std::string& bytes, const char* from = "127.0.0.1", i
     CHECK(bind(s, reinterpret_cast<sockaddr*>(&local), sizeof(local)) == 0);
     to.sin_port = htons(u_short(gPort));
     to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    if (connect(s, reinterpret_cast<sockaddr*>(&to), sizeof(to)) != 0) { closesocket(s); return {}; }
+    if (connect(s, reinterpret_cast<sockaddr*>(&to), sizeof(to)) != 0) { closesocket(s); return INVALID_SOCKET; }
+    return s;
+}
+// Sends bytes as they are and reads until the server closes or stops talking.
+std::string exchange(const std::string& bytes, const char* from = "127.0.0.1", int waitMs = 5000) {
+    SOCKET s = connectFrom(from);
+    if (s == INVALID_SOCKET) return {};
     DWORD ms = DWORD(waitMs);
     setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&ms), sizeof(ms));
     send(s, bytes.data(), int(bytes.size()), 0);
@@ -58,40 +64,244 @@ Ask post(const std::string& path, const std::string& body, const std::string& co
 }
 std::string passwordBody(const std::string& password) { return R"({"password":")" + password + "\"}"; }
 
+// One more request on a connection that stays open. Status 0: the server has closed it.
+Reply askOn(SOCKET s, const Ask& what) {
+    DWORD ms = 5000;
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&ms), sizeof(ms));
+    const std::string text = what.text();
+    std::string got;
+    Reply out;
+    if (send(s, text.data(), int(text.size()), 0) != int(text.size())) return out;
+    char buffer[8192];
+    for (int n; !takeReply(got, out) && (n = recv(s, buffer, sizeof(buffer), 0)) > 0;) got.append(buffer, size_t(n));
+    return out;
+}
+bool stillOpen(SOCKET s) {
+    WSAPOLLFD p{s, POLLRDNORM, 0};
+    char c;
+    return WSAPoll(&p, 1, 0) <= 0 || recv(s, &c, 1, MSG_PEEK) > 0;
+}
+
+// The listener with the limits it has in the program.
+struct Door {
+    HostState state;
+    Gate gate{state};
+    http::Server server;
+    std::thread serving;
+    explicit Door(DWORD strangerMs = 0) {
+        state.web = i18n::toWide(TV_WEB_DIR);
+        state.available = [] { return std::vector<Display>{}; };
+        state.local = [](const Req&) { return false; };
+        char verifier[PWA_VERIFIER_CAP];
+        CHECK(pwa_make_verifier(kPassword, strlen(kPassword), verifier));
+        state.passwordVerifier = verifier;
+        auto limits = gate.limits();
+        if (strangerMs) limits.strangerMs = strangerMs;
+        server.restrict(limits);
+        gate.guard(server);
+        gate.open(kHost, 7446, 7449);
+        registerCommonRoutes(server, true, state, &gate);
+        gPort = server.bind_to_any_port("127.0.0.1");
+        CHECK(gPort > 0);
+        serving = std::thread([this] { server.listen_after_bind(); });
+    }
+    ~Door() {
+        server.stop();
+        serving.join();
+    }
+};
+
+// People who only want to take up all the room.
+void crowds() {
+    const Ask icon = get("/icon.svg");
+    {
+        Door door;
+        const auto in = ask(post("/api/auth/password", passwordBody(kPassword)), "127.0.5.100");
+        CHECK(in.status == 200);
+        SOCKET owner = connectFrom("127.0.5.100"), marked = connectFrom("127.0.5.101");
+        CHECK(askOn(owner, get("/api/status", in.cookie())).status == 200 && askOn(marked, get("/", in.mark())).status == 200);
+
+        // Three addresses, 24 connections each, all of them busy.
+        std::vector<SOCKET> hogs;
+        auto grab = [&](const std::string& from, int n) {
+            for (int i = 0; i < n; ++i) {
+                const SOCKET s = connectFrom(from.c_str());
+                if (s == INVALID_SOCKET) continue;
+                hogs.push_back(s);
+                askOn(s, icon);
+            }
+        };
+        auto open = [&] { return std::count_if(hogs.begin(), hogs.end(), stillOpen); };
+        for (int a = 1; a <= 3; ++a) grab("127.0.5." + std::to_string(a), 24);
+        for (SOCKET s : hogs) if (stillOpen(s)) askOn(s, icon);
+        for (int i = 0; i < 12; ++i) CHECK(ask(get("/"), "127.0.5.50").status == 200);
+        CHECK(open() <= 36);
+        // Enough addresses to fill all 64 places. The next visitor gets the place of whoever has been there longest.
+        for (int a = 4; a <= 11; ++a) grab("127.0.5." + std::to_string(a), 12);
+        CHECK(open() <= 64 && ask(get("/"), "127.0.5.51").status == 200 && open() <= 63);
+        CHECK(askOn(owner, get("/api/status", in.cookie())).status == 200 && askOn(marked, get("/", in.mark())).status == 200);
+
+        // One address that connects without end is turned away. Two spans of ten seconds can touch this loop.
+        int refused = 0;
+        for (int i = 0; i < 130; ++i) refused += ask(icon, "127.0.5.60").status == 0;
+        CHECK(refused >= 130 - 80);
+        CHECK(ask(get("/"), "127.0.5.61").status == 200);
+        CHECK(askOn(owner, get("/api/status", in.cookie())).status == 200);
+        for (SOCKET s : hogs) closesocket(s);
+        closesocket(owner);
+        closesocket(marked);
+    }
+    {
+        Door door(1500);
+        const auto in = ask(post("/api/auth/password", passwordBody(kPassword)), "127.0.5.100");
+        CHECK(in.status == 200);
+        // Small requests all the time do not keep a stranger in. They do for someone who has signed in.
+        auto asked = [&](const std::string& cookie) {
+            const SOCKET s = connectFrom("127.0.5.1");
+            int n = 0;
+            while (n < 40 && askOn(s, get("/icon.svg", cookie)).status == 200) { ++n; Sleep(100); }
+            closesocket(s);
+            return n;
+        };
+        CHECK(asked({}) < 40 && asked(in.cookie()) == 40);
+        // Nor does asking for a lot at once.
+        auto answered = [&](const std::string& cookie) {
+            std::string all, got;
+            for (int i = 0; i < 150; ++i) all += get("/icon.svg", cookie).text();
+            const SOCKET s = connectFrom("127.0.5.2");
+            DWORD ms = 5000;
+            setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&ms), sizeof(ms));
+            send(s, all.data(), int(all.size()), 0);
+            Reply one;
+            int n = 0;
+            char buffer[8192];
+            for (int size; n < 150 && (size = recv(s, buffer, sizeof(buffer), 0)) > 0;)
+                for (got.append(buffer, size_t(size)); takeReply(got, one);) ++n;
+            closesocket(s);
+            return std::pair{n, one.header("connection")};
+        };
+        CHECK((answered({}) == std::pair{100, std::string("close")}));
+        CHECK((answered(in.cookie()) == std::pair{150, std::string()}));
+    }
+}
+
+using Who = LoginLimit::Who;
+
 void limitCounts() {
     LoginLimit l;
     uint64_t t = 10'000'000;
-    for (int i = 0; i < 4; ++i) l.failed("192.0.2.1", t);
-    CHECK(l.retryAfter("192.0.2.1", t) == 0);
-    l.failed("192.0.2.1", t);
-    CHECK(l.retryAfter("192.0.2.1", t) == 60 && l.retryAfter("192.0.2.2", t) == 0);
-    CHECK(l.retryAfter("192.0.2.1", t + 60'000) == 0);
-    for (int i = 0; i < 5; ++i) l.failed("192.0.2.1", t + 60'000);
-    CHECK(l.retryAfter("192.0.2.1", t + 120'000) > 400);   // Ten in ten minutes
-    CHECK(l.retryAfter("192.0.2.1", t + 600'000) == 0);
+    const Who one{"192.0.2.1"}, two{"192.0.2.2"}, fresh{"203.0.113.9"};
+    for (int i = 0; i < 4; ++i) l.failed(one, t);
+    CHECK(l.retryAfter(one, t) == 0);
+    l.failed(one, t);
+    CHECK(l.retryAfter(one, t) == 60 && l.retryAfter(two, t) == 0);
+    CHECK(l.retryAfter(one, t + 60'000) == 0);
+    for (int i = 0; i < 5; ++i) l.failed(one, t + 60'000);
+    CHECK(l.retryAfter(one, t + 120'000) > 400);   // Ten in ten minutes
+    CHECK(l.retryAfter(one, t + 600'000) == 0);
 
     // Guesses spread over many addresses, each well under its own limit.
     LoginLimit spread;
-    spread.succeeded("198.51.100.7", t);
-    for (int i = 0; i < 29; ++i) spread.failed("192.0.2." + std::to_string(i + 1), t + uint64_t(i));
-    CHECK(spread.retryAfter("203.0.113.9", t + 100) == 0 && !spread.allHeldUp(t + 100));
-    spread.failed("192.0.2.200", t + 100);
-    CHECK(spread.retryAfter("203.0.113.9", t + 100) > 500 && spread.allHeldUp(t + 100));
-    CHECK(spread.retryAfter("198.51.100.7", t + 100) == 0);   // Signed in from there before
-    CHECK(spread.retryAfter("203.0.113.9", t + 700'000) == 0);
-    // Mistakes made at an address we know do not use up what is left for everyone.
+    for (int i = 0; i < 29; ++i) spread.failed({"192.0.2." + std::to_string(i + 1)}, t + uint64_t(i));
+    CHECK(spread.retryAfter(one, t + 100) == 0 && !spread.allHeldUp(t + 100));
+    spread.failed({"192.0.2.200"}, t + 100);
+    CHECK(spread.allHeldUp(t + 100) && spread.retryAfter(one, t + 100) > 500);   // Has failed before
+    CHECK(spread.retryAfter(fresh, t + 100) == 0);                               // Has not: one try
+    spread.failed(fresh, t + 100);
+    CHECK(spread.retryAfter(fresh, t + 100) > 500 && spread.retryAfter(fresh, t + 700'000) == 0);
+    // That ends too when really many addresses take part.
+    for (int i = 0; i < 119; ++i) spread.failed({"198.51.100." + std::to_string(i)}, t + 100);
+    CHECK(spread.retryAfter({"203.0.113.10"}, t + 100) > 500);
+
+    // A device that has signed in before counts for itself, whatever its address and everyone else do.
+    const Who phone{std::string(64, 'a'), true}, laptop{std::string(64, 'b'), true};
+    CHECK(spread.retryAfter(phone, t + 100) == 0);
+    for (int i = 0; i < 5; ++i) spread.failed(phone, t + 100);
+    CHECK(spread.retryAfter(phone, t + 100) == 60 && spread.retryAfter(laptop, t + 100) == 0);
     LoginLimit home;
-    home.succeeded("198.51.100.7", t);
-    for (int i = 0; i < 40; ++i) home.failed("198.51.100.7", t + 1);
-    CHECK(home.retryAfter("198.51.100.7", t + 2) > 0 && home.retryAfter("203.0.113.9", t + 2) == 0);
+    for (int i = 0; i < 40; ++i) home.failed(phone, t + 1);
+    CHECK(home.retryAfter(phone, t + 2) > 0 && home.retryAfter(fresh, t + 2) == 0 && !home.allHeldUp(t + 2));
 
     CHECK(maskAddress("203.0.113.77") == "203.0.113.*");
+}
+
+// A day of guessing as fast as the limits allow, while a phone that never signed in tries once every ten minutes.
+void siege(int attackers, bool phoneGetsIn, int hours) {
+    LoginLimit l;
+    int guesses = 0, turnedAway = 0, tries = 0;
+    for (uint64_t now = 1'000'000'000, end = now + uint64_t(hours) * 3'600'000; now < end; now += 20'000) {
+        for (int a = 0; a < attackers; ++a) {
+            const Who who{"attacker " + std::to_string(a)};
+            if (l.retryAfter(who, now)) continue;
+            l.failed(who, now);
+            ++guesses;
+        }
+        if (now % 600'000 == 0) {
+            ++tries;
+            turnedAway += l.retryAfter({"phone " + std::to_string(tries)}, now) > 0;
+        }
+    }
+    std::printf("%d addresses: %d guesses in %d hours, a new phone was turned away %d of %d times\n", attackers, guesses, hours, turnedAway, tries);
+    const int spans = hours * 6 + 1;   // Of ten minutes
+    CHECK(tries == hours * 6 && guesses <= spans * 150);
+    CHECK(!phoneGetsIn || (turnedAway == 0 && guesses <= spans * (30 + attackers)));
+}
+
+void weakPasswords() {
+    struct { const char *password, *why; } known[] = {
+        {"123456789012", "password-sequence"}, {"passwordpassword", "password-common"}, {"P@ssw0rd1234", "password-common"},
+        {"qwertyuiop12", "password-sequence"}, {"aaaaaaaaaaaaaaaa", "password-repeats"}, {"xkxkxkxkxkxkxk", "password-repeats"},
+        {"1q2w3e4r5t6y", "password-sequence"}, {"abcdefghijklmnop", "password-sequence"}, {"ponmlkjihgfedcba", "password-sequence"},
+        {"password483920", "password-common"}, {"Summer2024!!", "password-common"}, {"hello world 2024", "password-common"},
+        {"qlalfqjsgh1234", "password-common"}, {"비밀번호비밀번호비밀번호", "password-repeats"}, {"가나다라마바사아자차카타", "password-sequence"},
+        {"myhome is my castle 77", "password-domain"}, {"I like MYH0ME very much", "password-domain"}, {"duckdns forever yours", "password-domain"},
+        {"short one", "password-short"}, {"", "password-short"},
+        {kPassword, ""}, {"another good password", ""}, {"a password for tests", ""}, {"kR7#vq2Lm9$x", ""}, {"839201746552", ""},
+        {"고래가 달을 물고 가는 밤", ""}, {"tangerine umbrella 7", ""},
+    };
+    for (const auto& k : known) {
+        const std::string why = passwordWeakness(k.password, kHost);
+        if (why != k.why) std::fprintf(stderr, "%s -> '%s'\n", k.password, why.c_str());
+        CHECK(why == k.why);
+    }
+    CHECK(passwordWeakness("the pc in my room at night", "pc.example.com").empty());   // Two letters turn up by accident
+    CHECK(passwordWeakness("example of a long one", "pc.example.com") == "password-domain");
     CHECK(passwordChars("가나다라마바사아자차카타") == 12 && passwordChars("12345678901") == 11);
+}
+
+void arrivals() {
+    http::Limits limits;
+    limits.arrivals = 200;
+    limits.arrivalsPerAddress = 40;
+    http::Arrivals a;
+    uint64_t t = 50'000;
+    auto of = [&](const std::string& address, int n, bool known = false) {
+        int in = 0;
+        for (int i = 0; i < n; ++i) in += a.admit(address, known, limits, t);
+        return in;
+    };
+    CHECK(of("192.0.2.1", 100) == 40 && of("192.0.2.1", 1) == 0);
+    for (int i = 2; i < 6; ++i) CHECK(of("192.0.2." + std::to_string(i), 100) == 40);
+    // The total is used up. An address that was quiet still gets enough connections for the sign-in page.
+    CHECK(of("192.0.2.9", 100) == 8);
+    CHECK(of("198.51.100.7", 150, true) == 150);   // Someone signed in from there: a count of its own
+    int crowd = 0;
+    for (int i = 0; i < 1000; ++i) crowd += of("203.0.113." + std::to_string(i), 8);
+    CHECK(crowd == 600 - 208);                     // Never more than three times the total
+    CHECK(of("198.51.100.7", 100, true) == 50);
+    t += 10'000;
+    CHECK(of("192.0.2.1", 1) == 1);
 }
 } // namespace
 
 int main() {
     limitCounts();
+    siege(3, true, 24);
+    siege(12, true, 24);
+    siege(300, false, 3);
+    weakPasswords();
+    arrivals();
+    crowds();
 
     HostState state;
     state.localKey = settings::generateLocalKey();
@@ -113,15 +323,10 @@ int main() {
 
     Gate gate(state);
     http::Server server;
-    http::Limits limits;
-    limits.headerBytes = 16 * 1024;
-    limits.bodyBytes = 1024 * 1024;
+    http::Limits limits = gate.limits();
     limits.headerMs = 1000;
     limits.idleMs = 1000;
-    limits.connections = 40;
-    limits.perAddress = 24;
-    limits.strangers = 30;
-    limits.known = [&](const std::string& address) { return gate.knows(address); };
+    limits.arrivals = 0;   // This test connects more often than any person. See arrivals() and crowds()
     server.restrict(limits);
     gate.guard(server);
     registerCommonRoutes(server, true, state, &gate);
@@ -248,10 +453,58 @@ int main() {
     // Six tries at each of eight addresses, five allowed by the limit per address, thirty by the one for all.
     CHECK(tried == 30 && blocked == 18);
     CHECK(gate.allHeldUp());
-    const auto held = ask(post("/api/auth/password", passwordBody(kPassword)), "127.0.2.1");
-    CHECK(held.status == 429 && std::atoi(held.header("retry-after").c_str()) > 60);
-    CHECK(ask(get("/api/status", cookie), "127.0.2.1").status == 200);                 // Signed in already: not affected
-    CHECK(ask(post("/api/auth/password", passwordBody(kPassword))).status == 200);     // Address that signed in before
+    const auto held = ask(post("/api/auth/password", passwordBody(kPassword)), "127.0.1.1");
+    CHECK(held.status == 429 && std::atoi(held.header("retry-after").c_str()) > 0);
+    CHECK(ask(get("/api/status", cookie), "127.0.1.1").status == 200);                 // Signed in already: not affected
+    // A phone that has never been here gets one try, and this one is right.
+    CHECK(ask(post("/api/auth/password", passwordBody(kPassword)), "127.0.2.1").status == 200);
+    CHECK(ask(post("/api/auth/password", passwordBody("a wrong guess")), "127.0.2.2").status == 401);
+    CHECK(ask(post("/api/auth/password", passwordBody(kPassword)), "127.0.2.2").status == 429);
+
+    // --- A device that has signed in before ----------------------------------------------------------------------
+    const std::string mark = in.mark();
+    CHECK(mark.starts_with("tr_device=") && mark.size() == 10 + 64);
+    for (const char* flag : {"; HttpOnly", "; Secure", "; SameSite=Strict", "; Path=/", "; Max-Age="}) CHECK(in.mark(true).find(flag) != std::string::npos);
+    for (const auto& d : gate.devices()) CHECK(mark.find(d.hash) == mark.npos);         // Only the hash is kept
+    CHECK(ask(get("/api/status", mark)).status == 401 && ask(post("/api/offer", "{}", mark)).status == 401);   // It opens nothing
+    CHECK(ask(get("/", mark)).body.find("window.__trInitialStatus=") == std::string::npos);
+    pcOnly(mark);
+    // Behind a router that shows every visitor under its own address, the guesses of others come from here too.
+    CHECK(ask(post("/api/auth/password", passwordBody(kPassword)), "127.0.1.1").status == 429);
+    CHECK(ask(post("/api/auth/password", passwordBody(kPassword), "tr_device=" + std::string(64, 'a')), "127.0.1.1").status == 429);
+    const auto back = ask(post("/api/auth/password", passwordBody(kPassword), mark), "127.0.1.1");
+    CHECK(back.status == 200 && back.mark() == mark);                                   // The same mark, good for longer again
+    // Its own guesses are limited as well, and nobody else pays for them.
+    const size_t marks = gate.devices().size();
+    for (int i = 0; i < 5; ++i) CHECK(ask(post("/api/auth/password", passwordBody("a wrong guess"), mark), "127.0.7.1").status == 401);
+    CHECK(ask(post("/api/auth/password", passwordBody(kPassword), mark), "127.0.7.2").status == 429);
+    CHECK(ask(post("/api/auth/password", passwordBody(kPassword)), "127.0.7.1").status == 200);
+    CHECK(gate.devices().size() == marks + 1);
+    {
+        // Room for 32. The ones that were never brought back make way first, then the one not used for the longest time.
+        const int64_t now = std::time(nullptr);
+        std::vector<KnownDevice> full;
+        for (int i = 0; i < 32; ++i) full.push_back({toHex(sha256("mark " + std::to_string(i))), now - 9000 + i, now - (i == 5 ? 80 : i == 6 ? 8000 : 90)});
+        full[20].used = full[20].since;
+        full[21].used = full[21].since = now - 10;
+        gate.setDevices(full);
+        auto has = [&](int i) {
+            const auto now_ = gate.devices();
+            return std::any_of(now_.begin(), now_.end(), [&](const KnownDevice& d) { return d.hash == full[size_t(i)].hash; });
+        };
+        int next = 1;
+        auto signIn = [&] { CHECK(ask(post("/api/auth/password", passwordBody(kPassword)), ("127.0.8." + std::to_string(next++)).c_str()).status == 200); };
+        signIn();
+        CHECK(gate.devices().size() == 32 && !has(20) && has(21) && has(6));
+        signIn();
+        CHECK(!has(21) && has(6));
+        // Not used for half a year: a stranger again.
+        const std::string old(64, 'c');
+        gate.setDevices({{toHex(sha256(old)), now - 200 * 86400, now - 181 * 86400}});
+        CHECK(ask(post("/api/auth/password", passwordBody(kPassword), "tr_device=" + old), "127.0.1.1").status == 429);
+        gate.setDevices({{toHex(sha256(old)), now - 200 * 86400, now - 179 * 86400}});
+        CHECK(ask(post("/api/auth/password", passwordBody(kPassword), "tr_device=" + old), "127.0.1.1").status == 200);
+    }
     CHECK(state.passwordFailures.byPeer.empty() && state.authFailures.byPeer.empty()); // Tailscale and LAN count for themselves
     {
         std::unique_lock free(state.passwordKdfMutex, std::try_to_lock);
@@ -287,6 +540,30 @@ int main() {
     for (const char* path : {"/..%2f..%2fwindows%2fwin.ini", "/%2e%2e/x.js", "/..\\x.js", "/i18n/..%5c..%5cx.json", "/C:/x.js", "/con.js", "//x.js"}) {
         const int s = ask(get(path)).status;
         CHECK(s == 401 || s == 404);
+    }
+    // Looking names up takes longer the more there are, so their number is limited before anything else is decided.
+    auto many = [](const char* before, const char* between, int n) {
+        std::string out;
+        for (int i = 0; i < n; ++i) out += (i ? between : before) + ("n" + std::to_string(i));
+        return out;
+    };
+    CHECK(statusOf(exchange("GET /" + many("?", "&", 64) + " HTTP/1.1\r\nHost: " + kHost + "\r\n\r\n")) == 200);
+    for (int n : {65, 2700}) CHECK(statusOf(exchange("GET /" + many("?", "&", n) + " HTTP/1.1\r\nHost: " + kHost + "\r\n\r\n")) == 400);
+    CHECK(statusOf(exchange(line + many("", ": 1\r\n", 63) + ": 1\r\n\r\n")) == 200);   // 64 with Host
+    for (int n : {64, 1500}) CHECK(statusOf(exchange(line + many("", ": 1\r\n", n) + ": 1\r\n\r\n")) == 431);
+    {
+        // What Chrome on Android sends, and everything Tailscale adds on its way: 31 lines, half of the room.
+        std::string busy = line;
+        for (const char* name : {"Connection", "Cache-Control", "Pragma", "DNT", "sec-ch-ua", "sec-ch-ua-mobile", "sec-ch-ua-platform",
+                                 "Upgrade-Insecure-Requests", "User-Agent", "Accept", "Sec-Fetch-Site", "Sec-Fetch-Mode", "Sec-Fetch-User",
+                                 "Sec-Fetch-Dest", "Referer", "Accept-Encoding", "Accept-Language", "If-None-Match", "If-Modified-Since",
+                                 "Priority", "Save-Data", "X-Requested-With", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto",
+                                 "Tailscale-User-Login", "Tailscale-User-Name", "Tailscale-User-Profile-Pic", "Tailscale-Headers-Info",
+                                 "Tailscale-App-Capabilities"})
+            busy += std::string(name) + ": x\r\n";
+        CHECK(statusOf(exchange(busy + "\r\n")) == 200);
+        // Cookies may come in several lines.
+        CHECK(statusOf(exchange("GET /api/status HTTP/1.1\r\nHost: " + std::string(kHost) + "\r\nCookie: a=1\r\nCookie: " + cookie + "\r\n\r\n")) == 200);
     }
     std::mt19937 dice(20251225);
     const std::string seeds[] = {get("/api/status").text(), post("/api/auth/password", "{\"password\":\"x\"}", {}, "https://evil.example.com").text(),
@@ -330,18 +607,39 @@ int main() {
         CHECK(GetTickCount64() - begun < 4000 && sent < 400);   // One second for the headers, however they drip in
         closesocket(slow);
 
-        std::vector<SOCKET> many;
-        for (int i = 0; i < 24; ++i) many.push_back(connectLocal(gPort));
-        Sleep(100);
-        CHECK(exchange(get("/").text()).empty());                                // The 25th from the same address
-        CHECK(statusOf(exchange(get("/").text(), "127.0.4.1")) == 200);          // Another address still gets in
-        for (SOCKET s : many) closesocket(s);
-        Sleep(300);
+        // The latest twelve from one address stay; whoever comes next takes the place of the oldest.
+        std::vector<SOCKET> idle;
+        for (int i = 0; i < 24; ++i) idle.push_back(connectLocal(gPort));
+        CHECK(ask(get("/")).status == 200);
+        CHECK(statusOf(exchange(get("/").text(), "127.0.4.1")) == 200);
+        int left = 0;
+        for (size_t i = 0; i < idle.size(); ++i) if (stillOpen(idle[i])) { ++left; CHECK(i > 11); }
+        CHECK(left <= 11);
+        for (SOCKET s : idle) closesocket(s);
         CHECK(ask(get("/")).status == 200);
     }
 
-    // --- A new password ends every sign-in -----------------------------------------------------------------------
-    gate.signOutEveryone();
+    // --- Signing everyone out --------------------------------------------------------------------------------------
+    Req owner;
+    owner.headers = {{"host", kHost}, {"cookie", cookie}};
+    const std::string id = gate.callerOf(owner).id;
+    CHECK(id.starts_with("internet:") && gate.keepsSignIn(id) && !gate.keepsSignIn("internet:" + std::string(32, '0')) && !gate.keepsSignIn({}));
+    {
+        std::lock_guard lock(state.mutex);
+        state.sessions.emplace("mine", Active{id, {}, {}, false, nullptr, true});
+        state.sessions.emplace("gone", Active{"internet:" + std::string(32, '0'), {}, {}, false, nullptr, true});
+        state.sessions.emplace("tailnet", Active{"100.64.0.9", {}, {}, false, nullptr});
+        state.sessions.emplace("lan", Active{"192.0.2.4", {}, {}, true, nullptr});
+        auto keeps = [&](const std::string& caller) { return gate.keepsSignIn(caller); };
+        takeEndedSessionsLocked(state, keeps);
+        CHECK(state.sessions.size() == 3 && !state.sessions.contains("gone"));
+        gate.signOutEveryone();
+        takeEndedSessionsLocked(state, keeps);
+        CHECK(state.sessions.size() == 2 && !state.sessions.contains("mine"));
+        takeEndedSessionsLocked(state, {});
+        CHECK(state.sessions.size() == 2);
+        state.sessions.clear();
+    }
     CHECK(ask(get("/api/status", cookie)).status == 401);
 
     server.stop();

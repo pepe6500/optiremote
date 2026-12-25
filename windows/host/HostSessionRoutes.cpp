@@ -82,6 +82,19 @@ RECT resolveDisplayBounds(const std::string& displayId) {
 }
 } // namespace
 
+std::vector<std::shared_ptr<Session>> takeEndedSessionsLocked(HostState& state, const std::function<bool(const std::string&)>& keepsSignIn) {
+    std::vector<std::shared_ptr<Session>> ended;
+    for (auto it = state.sessions.begin(); it != state.sessions.end();) {
+        const Active& active = it->second;
+        const bool signedOut = active.internet && keepsSignIn && !keepsSignIn(active.owner);
+        if (signedOut || (active.session && active.session->expired())) {
+            ended.push_back(std::move(it->second.session));
+            it = state.sessions.erase(it);
+        } else ++it;
+    }
+    return ended;
+}
+
 void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state, const internet::Gate* gate) {
     auto& test = state.test;
     auto& local = state.local;

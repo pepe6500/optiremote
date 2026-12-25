@@ -15,22 +15,26 @@ constexpr const char* kPassword = "correct horse battery";
 constexpr const char* kName = "myhome.duckdns.org";
 constexpr DWORD kTls12 = SP_PROT_TLS1_2_CLIENT, kTls13 = SP_PROT_TLS1_3_CLIENT;
 
-// Greets the way a client whose newest version is TLS 1.`minor - 1` does. Written out by hand, because Windows
-// itself may refuse to speak the old versions. True when the server agrees to talk.
-bool agreesToTalk(int port, char minor) {
-    std::string hello("\x03", 1);
+std::string sized(std::string_view head, const std::string& body) {
+    return std::string(head) + char(body.size() >> 8) + char(body.size() & 0xFF) + body;
+}
+// The greeting of a client whose newest version is TLS 1.`minor - 1`, without the record around it. Written out by
+// hand, because Windows itself may refuse to speak the old versions and ciphers.
+std::string greeting(char minor, const std::vector<uint16_t>& ciphers, size_t padding = 0) {
+    std::string hello("\x03", 1), offered;
     hello += minor;
     hello += std::string(32, 'r') + std::string("\0", 1);                                 // random, no session
-    hello += std::string("\0\x0a\xc0\x2f\xc0\x30\xc0\x13\xc0\x14\0\x2f", 12);           // ciphers of old and new versions
-    hello += std::string("\x01\0", 2);                                                  // no compression
-    hello += std::string("\0\x1a"
-                         "\0\x0a\0\x06\0\x04\0\x1d\0\x17"                               // x25519, P-256
-                         "\0\x0b\0\x02\x01\0"
-                         "\0\x0d\0\x06\0\x04\x08\x04\x04\x01", 28);                       // RSA with SHA-256
-    auto sized = [](std::string_view head, const std::string& body) {
-        return std::string(head) + char(body.size() >> 8) + char(body.size() & 0xFF) + body;
-    };
-    const std::string record = sized("\x16\x03\x01", sized(std::string_view("\x01\0", 2), hello));
+    for (uint16_t c : ciphers) offered += {char(c >> 8), char(c & 0xFF)};
+    hello += sized({}, offered) + std::string("\x01\0", 2);                              // no compression
+    hello += sized({}, std::string("\0\x0a\0\x06\0\x04\0\x1d\0\x17"                   // x25519, P-256
+                                   "\0\x0b\0\x02\x01\0"
+                                   "\0\x0d\0\x06\0\x04\x08\x04\x04\x01", 26)             // RSA with SHA-256
+                           + (padding ? sized(std::string_view("\0\x15", 2), std::string(padding, '\0')) : std::string()));
+    return sized(std::string_view("\x01\0", 2), hello);
+}
+// True when the server agrees to talk.
+bool agreesToTalk(int port, char minor, const std::vector<uint16_t>& ciphers = {0xC02F, 0xC030, 0xC013, 0xC014, 0x002F}) {
+    const std::string record = sized("\x16\x03\x01", greeting(minor, ciphers));
     const SOCKET s = connectLocal(port);
     CHECK(s != INVALID_SOCKET && send(s, record.data(), int(record.size()), 0) == int(record.size()));
     char answer[6]{};
@@ -70,6 +74,7 @@ void settingsFile() {
     s.failures = 3;
     s.nextAttempt = 1'900'000'000;
     s.attempts = {1, 2};
+    s.devices = {{std::string(64, 'a'), 5, 6}, {std::string(64, 'b'), 7, 8}};
     auto doc = MutJsonDoc::parseObjectOrEmpty(R"({"passwordVerifier":"keep","directNetwork":{"enabled":false}})");
     s.write(doc.root());
     const auto text = JsonDoc::parse(doc.dump());
@@ -80,13 +85,14 @@ void settingsFile() {
           back.checkedPassword == "ab" && back.accountUrl == s.accountUrl && back.certificate == s.certificate && back.keySlot == 1 &&
           back.record.zone == "z1" && back.record.record == "r1" && back.address == s.address && back.failures == 3 &&
           back.nextAttempt == s.nextAttempt && back.attempts == s.attempts);
+    CHECK(back.devices.size() == 2 && back.devices[1].hash == s.devices[1].hash && back.devices[1].since == 7 && back.devices[1].used == 8);
     CHECK(back.hostHeader() == "pc.example.com:8443");
 
     const auto empty = AccessSettings::read(JsonDoc::parse("{}").root());
     CHECK(!empty.enabled && empty.outsidePort == 443 && empty.insidePort == 7445 && empty.firstUdpPort == 7446);
     const auto odd = AccessSettings::read(JsonDoc::parse(
-        R"({"internetAccess":{"enabled":true,"domain":"bad_name","token":"x","insidePort":80,"outsidePort":70000,"firstUdpPort":65534}})").root());
-    CHECK(!odd.enabled && odd.insidePort == 7445 && odd.outsidePort == 443 && odd.firstUdpPort == 7446);
+        R"({"internetAccess":{"enabled":true,"domain":"bad_name","token":"x","insidePort":80,"outsidePort":70000,"firstUdpPort":65534,"devices":[{"hash":"x"},7]}})").root());
+    CHECK(odd.devices.empty() && !odd.enabled && odd.insidePort == 7445 && odd.outsidePort == 443 && odd.firstUdpPort == 7446);
 
     // The Windows Firewall gets a rule for the inside port only while this is on.
     auto port = [](const char* json) { return internetAccessPort(JsonDoc::parse(json).root()); };
@@ -331,8 +337,10 @@ Ask get(const std::string& path, const std::string& cookie = {}) {
     if (!cookie.empty()) a.headers.push_back({"Cookie", cookie});
     return a;
 }
-Ask signIn(const std::string& password) {
-    return {"POST", "/api/auth/password", R"({"password":")" + password + "\"}", {{"Host", kName}, {"Origin", std::string("https://") + kName}}};
+Ask signIn(const std::string& password, const std::string& mark = {}) {
+    Ask a{"POST", "/api/auth/password", R"({"password":")" + password + "\"}", {{"Host", kName}, {"Origin", std::string("https://") + kName}}};
+    if (!mark.empty()) a.headers.push_back({"Cookie", mark});
+    return a;
 }
 void setPassword(HostState& state, const char* password) {
     char verifier[PWA_VERIFIER_CAP];
@@ -363,6 +371,12 @@ void turningOn() {
     refused(R"({"token":"line\u0001break"})", "token-invalid");
     refused(pc.turnOn(R"("retry":false)"), "password-needed");
     refused(pc.turnOn(R"("newPassword":"eleven char")"), "password-short");
+    refused(pc.turnOn(R"("newPassword":"123456789012")"), "password-sequence");
+    refused(pc.turnOn(R"("newPassword":"passwordpassword")"), "password-common");
+    refused(pc.turnOn(R"("newPassword":"zzzzzzzzzzzzzz")"), "password-repeats");
+    refused(pc.turnOn(R"("newPassword":"pears at MyHome 47")"), "password-domain");
+    setPassword(pc.state, "passwordpassword");   // Long enough, and still no good
+    refused(pc.turnOn(R"("password":"passwordpassword")"), "password-common");
     setPassword(pc.state, "short one");   // Allowed for Tailscale, too short for this
     refused(pc.turnOn(R"("retry":false)"), "password-recheck");
     refused(pc.turnOn(R"("password":"something else")"), "password-wrong");
@@ -404,7 +418,7 @@ void running() {
     }
     CHECK(pc.panel().body.find("BEGIN CERTIFICATE") == std::string::npos && pc.panel().body.find("sealed") == std::string::npos);
 
-    std::string cookie;
+    std::string cookie, mark;
     for (DWORD version : {kTls12, kTls13}) {
         TlsClient c(pc.port, version);
         if (!c.connected && version == kTls13) { std::puts("TLS 1.3 is not available here"); continue; }
@@ -413,11 +427,36 @@ void running() {
         const auto in = c.ask(signIn(kPassword));
         CHECK(in.status == 200);
         cookie = in.cookie();
+        mark = in.mark();
         const auto inside = c.ask(get("/api/status", cookie));
         CHECK(inside.status == 200 && inside.header("content-type") == "application/json");
         CHECK(c.ask(get("/app.js")).body.size() > 1000);
     }
     CHECK(agreesToTalk(pc.port, 3) && !agreesToTalk(pc.port, 2) && !agreesToTalk(pc.port, 1));
+    // TLS 1.2 with a fresh key for every connection and AES-GCM, and nothing else.
+    for (uint16_t good : {0xC02F, 0xC030}) CHECK(agreesToTalk(pc.port, 3, {good}));
+    for (uint16_t bad : {0xC013, 0xC014, 0xC027, 0xC028,           // ECDHE with CBC
+                         0x009C, 0x009D, 0x002F, 0x0035, 0x003C, 0x003D, 0x000A, 0x0005,   // RSA key exchange
+                         0x009E, 0x009F, 0x0033, 0x0039})          // DHE
+        if (agreesToTalk(pc.port, 3, {bad})) {
+            std::fprintf(stderr, "cipher %04x is still accepted\n", bad);
+            CHECK(false);
+        }
+    {
+        // A greeting in hundreds of records is understood, and a key in thousands of them ends one connection only.
+        auto crumbs = [](const std::string& text, size_t size) {
+            std::string out;
+            for (size_t at = 0; at < text.size(); at += size) out += sized("\x16\x03\x03", text.substr(at, size));
+            return out;
+        };
+        const std::string all = crumbs(greeting(3, {0xC02F}, 9000), 16) + crumbs(std::string("\x10\0\x23\x28", 4) + std::string(9000, 'k'), 1);
+        const SOCKET s = connectLocal(pc.port);
+        send(s, all.data(), int(all.size()), 0);
+        char first = 0;
+        CHECK(recv(s, &first, 1, 0) == 1 && first == 0x16);
+        closesocket(s);
+        CHECK(TlsClient(pc.port).ask(get("/")).status == 200);
+    }
     CHECK(TlsClient(pc.port).ask({"GET", "/", {}, {{"Host", kName}, {"X", std::string(17000, 'a')}}}).status == 431);
     CHECK(TlsClient(pc.port).ask({"GET", "/", {}, {{"Host", "127.0.0.1"}}}).status == 403);
     status = pc.status();
@@ -432,8 +471,9 @@ void running() {
         std::string bytes = i % 4 ? hello : std::string("GET / HTTP/1.1\r\nHost: myhome.duckdns.org\r\n\r\n");
         while (bytes.size() < 101) bytes += char(dice());
         if (i % 4 == 2) bytes[dice() % 11] = char(dice());
-        SOCKET s = connectLocal(pc.port);
-        send(s, bytes.data(), int(bytes.size()), 0);
+        // From several addresses, because one of them alone may not connect this often.
+        SOCKET s = connectLocal(pc.port, ("127.0.6." + std::to_string(1 + i % 25)).c_str());
+        CHECK(s != INVALID_SOCKET && send(s, bytes.data(), int(bytes.size()), 0) == int(bytes.size()));
         shutdown(s, SD_SEND);
         char buffer[4096];
         int n, total = 0;
@@ -478,13 +518,36 @@ void running() {
     cookie = in.cookie();
     CHECK(TlsClient(pc.port).ask(get("/api/status", cookie)).status == 200);
     CHECK(pc.panel(R"({"clear":true})", "/api/password").status == 400 && pc.panel(R"({"password":"eleven char"})", "/api/password").status == 400);
+    CHECK(pc.panel(R"({"password":"passwordpassword"})", "/api/password").status == 400);
+    // Someone at the same address keeps guessing. The mark from before the restart still lets its owner in.
+    auto devices = [&] { return AccessSettings::read(pc.store.load().root()).devices; };
+    CHECK(mark.size() == strlen("tr_device=") + 64 && !devices().empty());
+    CHECK(pc.store.snapshot().find(mark.substr(mark.find('=') + 1)) == std::string::npos);
+    int locked = 0;
+    for (int i = 0; i < 8; ++i) locked = TlsClient(pc.port).ask(signIn("a wrong guess")).status;
+    CHECK(locked == 429 && TlsClient(pc.port).ask(signIn(kPassword)).status == 429);
+    CHECK(TlsClient(pc.port).ask(signIn(kPassword, mark)).status == 200);
+
+    // --- Everyone out ------------------------------------------------------------------------------------------------
+    CHECK(TlsClient(pc.port).ask(get("/api/status", cookie)).status == 200);
     {
         std::lock_guard lock(pc.state.mutex);
         pc.state.sessions.emplace("tailnet", Active{"100.64.0.9", {}, {}, false, nullptr});
         pc.state.sessions.emplace("lan", Active{"192.0.2.4", {}, {}, true, nullptr});
         pc.state.sessions.emplace("internet", Active{"internet:1", {}, {}, false, nullptr, true});
     }
+    CHECK(pc.panel(R"({"signOutEveryone":true})", "/api/internet", std::string(64, '1')).status == 403);
+    CHECK(pc.panel(R"({"signOutEveryone":true})").status == 200 && pc.state_() == "on");
+    CHECK(TlsClient(pc.port).ask(get("/api/status", cookie)).status == 401);
+    {
+        std::lock_guard lock(pc.state.mutex);
+        CHECK(pc.state.sessions.size() == 2 && !pc.state.sessions.contains("internet"));
+        pc.state.sessions.emplace("internet", Active{"internet:1", {}, {}, false, nullptr, true});
+    }
+    CHECK(!devices().empty() && TlsClient(pc.port).ask(signIn(kPassword, mark)).status == 200);   // Still a known device
+
     CHECK(pc.panel(R"({"password":"another good password"})", "/api/password").status == 200);
+    CHECK(devices().empty());
     {
         std::lock_guard lock(pc.state.mutex);
         CHECK(pc.state.sessions.size() == 1 && pc.state.sessions.contains("lan"));
@@ -591,10 +654,32 @@ void trouble() {
     CHECK(pc.within(5, [&] { return pc.problem("address") == "token-rejected"; }) && pc.state_() == "on");
     // Another name closes the door until it has a certificate of its own.
     pc.world.caOffline = true;
-    CHECK(pc.panel(R"({"provider":"cloudflare","domain":"pc.example.com","token":"changed-at-duckdns"})").status == 200);
+    // The saved hash cannot tell whether the password contains the new name, so it has to be typed again.
+    const std::string move = R"({"provider":"cloudflare","domain":"pc.example.com","token":"changed-at-duckdns")";
+    CHECK(pc.panel(move + "}").code() == "password-recheck" && pc.state_() == "on" && saved().domain == kName);
+    CHECK(TlsClient(pc.port).ask(signIn(kPassword)).status == 200 && saved().devices.size() == 1);
+    CHECK(pc.panel(move + R"(,"password":"correct horse battery"})").status == 200 && saved().devices.empty());
     CHECK(!pc.reachable());
     CHECK(pc.within(20, [&] { return pc.problem("certificate") == "server-unreachable"; }) && !pc.reachable());
     CHECK(saved().record.record == "" ? false : pc.world.records.size() == 1);
+
+    // --- Uninstalled --------------------------------------------------------------------------------------------------
+    pc.end();
+    const std::wstring theirs = keyPrefix() + L" of someone else";
+    CHECK(SigningKey::create(theirs, SigningKey::Kind::P256));
+    CHECK(SigningKey::open(keyPrefix() + L" account") && SigningKey::open(keyPrefix() + L" certificate A"));
+    CHECK(pc.store.snapshot().find("sealed") == std::string::npos && !saved().sealedToken.empty() && !saved().accountUrl.empty());
+    auto deps = depsFor(pc.world, pc.store);
+    int shared = 0;
+    deps.shareIntermediates = [&](const std::vector<std::string>& chain) { shared += chain.empty() ? 1 : 100; return true; };
+    const auto calls = pc.world.calls.size();
+    forgetInternetAccess(deps);
+    CHECK(!SigningKey::open(keyPrefix() + L" account") && !SigningKey::open(keyPrefix() + L" certificate A") &&
+          !SigningKey::open(keyPrefix() + L" certificate B"));
+    CHECK(SigningKey::open(theirs) && shared == 1);
+    CHECK(!saved().enabled && saved().domain.empty() && saved().sealedToken.empty() && saved().accountUrl.empty() && saved().certificate.empty());
+    CHECK(pc.world.calls.size() == calls && pc.world.records.size() == 1);   // The provider is not asked for anything
+    SigningKey::remove(theirs);
 }
 
 // Writes to the list of intermediate certificates in Windows, so it only runs where the PC is thrown away afterwards.
@@ -623,15 +708,27 @@ void intermediates() {
     CHECK(count() == 1);
     CHECK(shareIntermediates(chain) && count() == 2);
     CHECK(shareIntermediates(chain) && count() == 2);
+    // One that somebody else put there stays.
+    HCERTSTORE machine = CertOpenStore(CERT_STORE_PROV_SYSTEM_W, 0, 0, CERT_SYSTEM_STORE_LOCAL_MACHINE, L"CA");
+    CHECK(machine);
+    Authority other;
+    std::string theirs = other.middle;
+    PCCERT_CONTEXT kept = nullptr;
+    CHECK(CertAddEncodedCertificateToStore(machine, X509_ASN_ENCODING, raw(theirs), DWORD(theirs.size()), CERT_STORE_ADD_NEW, &kept));
     CHECK(shareIntermediates({}));
-    HCERTSTORE machine = CertOpenStore(CERT_STORE_PROV_SYSTEM_W, 0, 0, CERT_SYSTEM_STORE_LOCAL_MACHINE | CERT_STORE_READONLY_FLAG, L"CA");
-    CHECK(machine && !CertFindCertificateInStore(machine, X509_ASN_ENCODING, 0, CERT_FIND_SUBJECT_STR_W, L"OptiRemote Test Middle", nullptr));
+    int left = 0;
+    for (PCCERT_CONTEXT it = nullptr; (it = CertFindCertificateInStore(machine, X509_ASN_ENCODING, 0, CERT_FIND_SUBJECT_STR_W, L"OptiRemote Test Middle", it));) {
+        CHECK(it->cbCertEncoded == theirs.size() && !memcmp(it->pbCertEncoded, theirs.data(), theirs.size()));
+        ++left;
+    }
+    CHECK(left == 1 && CertDeleteCertificateFromStore(kept));
     CertCloseStore(machine, 0);
     std::puts("intermediate certificates: sent by Windows, and gone again");
 }
 } // namespace
 
 int main() {
+    setvbuf(stdout, nullptr, _IONBF, 0);
     WSADATA wsa;
     CHECK(WSAStartup(MAKEWORD(2, 2), &wsa) == 0);
     names();

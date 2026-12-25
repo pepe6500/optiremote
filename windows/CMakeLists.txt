@@ -163,6 +163,7 @@ add_library(host STATIC
   host/internet/DnsProvider.cpp
   host/internet/InternetAccess.cpp
   host/internet/InternetGate.cpp
+  host/internet/PasswordCheck.cpp
   host/internet/KeyVault.cpp
   host/internet/TlsServer.cpp
   host/internet/WebRequest.cpp

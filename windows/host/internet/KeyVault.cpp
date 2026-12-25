@@ -79,6 +79,12 @@ std::string toHex(std::string_view bytes) {
     return out;
 }
 
+std::string randomHex() {
+    char bytes[32];
+    if (BCryptGenRandom(nullptr, reinterpret_cast<PUCHAR>(bytes), sizeof(bytes), BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) return {};
+    return toHex({bytes, sizeof(bytes)});
+}
+
 std::string seal(std::string_view secret) {
     if (secret.empty()) return {};
     DATA_BLOB in{DWORD(secret.size()), bytesOf(secret)}, out{};

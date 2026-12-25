@@ -35,7 +35,7 @@ Internet readInternet(tv::JsonVal answer);
 // The words come in Korean and English; every other language gets English.
 enum class Say {
     Title, SubtitleOff, SubtitleAddress, SubtitleCertificate, SubtitleOpen, SubtitleConnectedFmt, SubtitleAttention,
-    Unsupported, Tab, Settings, Retry, Copy,
+    Unsupported, Tab, Settings, Retry, Copy, SignOutEveryone,
     CertificateFmt, CertificateNone, HomeAddressFmt, HomeAddressNone,
     PortsTitle, PortKind, PortOutside, PortInside, PortPc, PortsHint, NoInsideAddress,
     LoginsTitle, LoginOkFmt, LoginFailedFmt, LoginsNone, LoginsHeldUp, RecordReplaced,
@@ -47,7 +47,7 @@ enum class Say {
     PasswordHintRetypeFmt, PasswordHintNew, OutsideLabel, InsideLabel, VideoLabel, Terms, TermsLink, Save, SaveAndOpen,
     Cancel, Saving,
     BadDomain, BadToken, TokenMissing, TermsMissing, BadPort, PortTaken, PasswordShortFmt, PasswordWrong, PasswordInvalid,
-    PasswordAsk, PasswordsDiffer, HostUnavailable, SaveRefusedFmt,
+    PasswordDomain, PasswordCommon, PasswordSequence, PasswordRepeats, PasswordAsk, PasswordsDiffer, HostUnavailable, SaveRefusedFmt,
     Count
 };
 std::wstring say(std::string_view language, Say what);

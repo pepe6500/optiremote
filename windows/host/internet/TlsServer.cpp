@@ -87,8 +87,24 @@ std::shared_ptr<TlsIdentity> TlsIdentity::create(const std::vector<std::string>&
         return fail("The private key does not belong to the certificate");
     if (release) NCryptFreeObject(handle);
 
+    // In TLS 1.2 only ECDHE with AES-GCM stays. A recorded RSA key exchange could be read later with the private key,
+    // and CBC has had one padding attack after another. TLS 1.3 has neither.
+    auto named = [](const wchar_t* text) {
+        const auto bytes = USHORT(wcslen(text) * sizeof(wchar_t));
+        return UNICODE_STRING{bytes, USHORT(bytes + sizeof(wchar_t)), const_cast<wchar_t*>(text)};
+    };
+    UNICODE_STRING cbc = named(BCRYPT_CHAIN_MODE_CBC);
+    CRYPTO_SETTINGS off[] = {
+        {TlsParametersCngAlgUsageKeyExchange, named(BCRYPT_RSA_ALGORITHM)},
+        {TlsParametersCngAlgUsageKeyExchange, named(BCRYPT_DH_ALGORITHM)},
+        {TlsParametersCngAlgUsageCipher, named(BCRYPT_AES_ALGORITHM), 1, &cbc},
+        {TlsParametersCngAlgUsageCipher, named(BCRYPT_3DES_ALGORITHM)},
+        {TlsParametersCngAlgUsageCipher, named(BCRYPT_RC4_ALGORITHM)},
+    };
     TLS_PARAMETERS versions{};
     versions.grbitDisabledProtocols = ~DWORD(SP_PROT_TLS1_2_SERVER | SP_PROT_TLS1_3_SERVER);
+    versions.cDisabledCrypto = ARRAYSIZE(off);
+    versions.pDisabledCrypto = off;
     SCH_CREDENTIALS wanted{};
     wanted.dwVersion = SCH_CREDENTIALS_VERSION;
     wanted.cCreds = 1;
@@ -97,19 +113,9 @@ std::shared_ptr<TlsIdentity> TlsIdentity::create(const std::vector<std::string>&
     wanted.cTlsParameters = 1;
     wanted.pTlsParameters = &versions;
     TimeStamp expiry;
-    SECURITY_STATUS status = AcquireCredentialsHandleW(nullptr, const_cast<LPWSTR>(UNISP_NAME_W), SECPKG_CRED_INBOUND,
+    // Windows 10 before 1809 does not know SCH_CREDENTIALS. Its older form cannot turn CBC off, so it is not used.
+    const SECURITY_STATUS status = AcquireCredentialsHandleW(nullptr, const_cast<LPWSTR>(UNISP_NAME_W), SECPKG_CRED_INBOUND,
                                                        nullptr, &wanted, nullptr, nullptr, &s->credentials, &expiry);
-    if (status != SEC_E_OK) {
-        // Windows 10 before 1809 does not know SCH_CREDENTIALS, or TLS 1.3.
-        SCHANNEL_CRED older{};
-        older.dwVersion = SCHANNEL_CRED_VERSION;
-        older.cCreds = 1;
-        older.paCred = &s->certificate;
-        older.grbitEnabledProtocols = SP_PROT_TLS1_2_SERVER;
-        older.dwFlags = SCH_USE_STRONG_CRYPTO | SCH_CRED_NO_SYSTEM_MAPPER;
-        status = AcquireCredentialsHandleW(nullptr, const_cast<LPWSTR>(UNISP_NAME_W), SECPKG_CRED_INBOUND, nullptr,
-                                           &older, nullptr, nullptr, &s->credentials, &expiry);
-    }
     if (status != SEC_E_OK) {
         SetLastError(DWORD(status));
         return fail("Windows did not accept the certificate");
@@ -192,8 +198,17 @@ public:
     }
 
 private:
-    // Hands what has arrived to Schannel and sends its answer.
+    // Hands what has arrived to Schannel and sends its answers. A message can end in the middle of what arrived; the
+    // rest goes in before waiting for more. In a loop, because a client can cut its messages into thousands of pieces.
     SECURITY_STATUS step(ULONGLONG deadline) {
+        for (;;) {
+            const size_t before = cipher_.size();
+            const SECURITY_STATUS status = stepOnce(deadline);
+            if (status != SEC_I_CONTINUE_NEEDED || cipher_.empty()) return status;
+            if (cipher_.size() >= before) return SEC_E_INTERNAL_ERROR;
+        }
+    }
+    SECURITY_STATUS stepOnce(ULONGLONG deadline) {
         SecBuffer in[2] = {{ULONG(cipher_.size()), SECBUFFER_TOKEN, cipher_.data()}, {0, SECBUFFER_EMPTY, nullptr}};
         SecBuffer out[2] = {{0, SECBUFFER_TOKEN, nullptr}, {0, SECBUFFER_ALERT, nullptr}};
         SecBufferDesc input{SECBUFFER_VERSION, 2, in}, output{SECBUFFER_VERSION, 2, out};
@@ -216,8 +231,6 @@ private:
             cipher_.erase(cipher_.begin(), cipher_.end() - in[1].cbBuffer);
         else
             cipher_.clear();
-        // A flight can end in the middle of what arrived; the rest has to go in before waiting for more.
-        if (status == SEC_I_CONTINUE_NEEDED && sent && !cipher_.empty()) return step(deadline);
         return sent ? status : SEC_E_INTERNAL_ERROR;
     }
 
@@ -263,11 +276,8 @@ std::unique_ptr<http::Tunnel> acceptTls(SOCKET socket, DWORD budgetMs, std::shar
     return tunnel;
 }
 
-bool shareIntermediates(const std::vector<std::string>& chain) {
-    // A service writes to the computer's list. Without administrator rights the account's own list has to do.
-    HCERTSTORE store = CertOpenStore(CERT_STORE_PROV_SYSTEM_W, 0, 0, CERT_SYSTEM_STORE_LOCAL_MACHINE, L"CA");
-    if (!store) store = CertOpenStore(CERT_STORE_PROV_SYSTEM_W, 0, 0, CERT_SYSTEM_STORE_CURRENT_USER, L"CA");
-    if (!store) return false;
+namespace {
+bool putIntermediates(HCERTSTORE store, const std::vector<std::string>& chain) {
     std::vector<PCCERT_CONTEXT> old;
     for (PCCERT_CONTEXT it = nullptr; (it = CertEnumCertificatesInStore(store, it));) {
         wchar_t name[64]{};
@@ -295,8 +305,22 @@ bool shareIntermediates(const std::vector<std::string>& chain) {
         }
         CertFreeCertificateContext(cert);
     }
-    for (auto* cert : old) CertDeleteCertificateFromStore(cert);
+    for (auto* cert : old) ok = CertDeleteCertificateFromStore(cert) && ok;
     CertCloseStore(store, 0);
     return ok;
+}
+} // namespace
+
+bool shareIntermediates(const std::vector<std::string>& chain) {
+    // A service writes to the computer's list. Without administrator rights the account's own list has to do.
+    bool opened = false, ok = true;
+    for (DWORD where : {CERT_SYSTEM_STORE_LOCAL_MACHINE, CERT_SYSTEM_STORE_CURRENT_USER}) {
+        const HCERTSTORE store = CertOpenStore(CERT_STORE_PROV_SYSTEM_W, 0, 0, where, L"CA");
+        if (!store) continue;
+        opened = true;
+        ok = putIntermediates(store, chain) && ok;
+        if (!chain.empty()) break;
+    }
+    return opened && ok;
 }
 } // namespace tv::internet

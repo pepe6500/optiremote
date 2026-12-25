@@ -604,7 +604,7 @@ void paint() {
                                             pxf(82 + cardH)-scrollY), D2D1_ANTIALIAS_MODE_ALIASED);
         for (int id : {HostLabel, HintLabel, Copy, QR, TsOpenConsole, TsCopyAiBtn, DirectTitle, DirToggle,
                        DirectSubtitle, DirCopyAiBtn, DirPortPill, DirCodeLabel, DirCode, DirAddrCombo, NoInterface, DirCopyBtn, DirResetBtn,
-                       DirQrBtn, NetToggle, NetCopyBtn, NetSettings, NetRetry, NetQrBtn})
+                       DirQrBtn, NetToggle, NetCopyBtn, NetSettings, NetRetry, NetSignOut, NetQrBtn})
             drawControl(id);
         for (int id = NetTitle; id <= NetLogins; ++id) drawControl(id);
         rt->PopAxisAlignedClip();

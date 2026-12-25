@@ -124,6 +124,9 @@ void expireAuthFailures(HostState& state);
 // `gate` is set on the internet listener only. There it decides whose request it is, in place of codes and addresses.
 void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state, const internet::Gate* gate = nullptr);
 void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state, const internet::Gate* gate = nullptr);
+// Takes out the sessions that are over, for the caller to let go of without the mutex. An internet session is over
+// when `keepsSignIn` says so for its owner. Empty: nobody is asked.
+std::vector<std::shared_ptr<Session>> takeEndedSessionsLocked(HostState& state, const std::function<bool(const std::string& owner)>& keepsSignIn);
 void registerPeersRoute(http::Server& server, HostState& state, ProgressiveDiscovery& progDisc,
                         std::atomic<bool>& quitting, std::function<void()> onLocalRequest = {});
 } // namespace tv::host_detail

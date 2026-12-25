@@ -29,6 +29,7 @@ struct AccessSettings {
     int failures = 0;              // Failed certificate attempts in a row
     int64_t nextAttempt = 0;
     std::vector<int64_t> attempts; // Within the last hour
+    std::vector<KnownDevice> devices;
 
     static AccessSettings read(JsonVal root);
     void write(MutJsonVal root) const;
@@ -54,6 +55,10 @@ struct AccessDeps {
 };
 AccessDeps depsForThisPc();
 
+// For uninstalling: takes away the private keys of the account this runs as, the intermediate certificates we added,
+// and the saved settings with the token in them. What is at the DNS provider stays.
+void forgetInternetAccess(const AccessDeps& deps);
+
 class Access {
 public:
     Access(host_detail::HostState& state, AccessDeps deps);
@@ -61,6 +66,8 @@ public:
     void registerRoutes(http::Server& localServer);
     void start();
     void stop();
+    // False when the sign-in behind a session has run out or was ended.
+    bool keepsSignIn(const std::string& callerId) { return gate_.keepsSignIn(callerId); }
 
 private:
     void run();
@@ -71,6 +78,7 @@ private:
     bool openListener(const AccessSettings& s, uint64_t generation);
     void closeListener();
     void endSessions();
+    void forgetDevices();
     bool pause(int seconds, uint64_t generation);
     bool current(uint64_t generation) const;
     // Changes the settings in memory and on disk. Nothing changes when they cannot be saved.

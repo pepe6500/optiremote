@@ -436,9 +436,13 @@ inline void removeKeys() {
     for (const wchar_t* which : {L" account", L" certificate A", L" certificate B"}) SigningKey::remove(keyPrefix() + which);
 }
 
-inline SOCKET connectLocal(int port) {
+// Every address in 127.0.0.0/8 is this PC, so one PC can play many visitors.
+inline SOCKET connectLocal(int port, const char* from = "127.0.0.1") {
     SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    sockaddr_in to{};
+    sockaddr_in to{}, own{};
+    own.sin_family = AF_INET;
+    CHECK(inet_pton(AF_INET, from, &own.sin_addr) == 1);
+    CHECK(bind(s, reinterpret_cast<sockaddr*>(&own), sizeof(own)) == 0);
     to.sin_family = AF_INET;
     to.sin_port = htons(u_short(port));
     to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
@@ -473,6 +477,13 @@ struct Reply {
         return head.substr(from, head.find("\r\n", from) - from);
     }
     std::string cookie() const { return header("set-cookie").substr(0, header("set-cookie").find(';')); }
+    // The other cookie: the mark of a device that has signed in.
+    std::string mark(bool whole = false) const {
+        const auto at = head.find("\r\nSet-Cookie: tr_device=");
+        if (at == head.npos) return {};
+        const std::string line = head.substr(at + 14, head.find("\r\n", at + 2) - at - 14);
+        return whole ? line : line.substr(0, line.find(';'));
+    }
     std::string code() const { return JsonDoc::parse(body).root().str("code"); }
 };
 // Takes one answer out of `text` when it is complete.

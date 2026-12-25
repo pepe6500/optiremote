@@ -13,6 +13,8 @@ std::string base64Url(std::string_view bytes);
 bool fromBase64(std::string_view text, std::string& bytes);
 std::string sha256(std::string_view bytes);
 std::string toHex(std::string_view bytes);
+// 256 random bits as 64 hex digits. Empty when Windows has none to give.
+std::string randomHex();
 
 // Sealed text is base64. Only the same Windows account can open it.
 std::string seal(std::string_view secret);

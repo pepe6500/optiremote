@@ -578,7 +578,8 @@ void activate(int id) {
     case NetToggle:
     case NetCopyBtn:
     case NetSettings:
-    case NetRetry: activateInternet(id); return;
+    case NetRetry:
+    case NetSignOut: activateInternet(id); return;
     case TabTailscale:
     case TabDirect:
     case TabInternet: {

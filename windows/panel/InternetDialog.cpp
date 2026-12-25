@@ -35,11 +35,12 @@ bool isSmall(int id) {
 }
 const char *provider() { return isChecked(Cloudflare) ? "cloudflare" : "duckdns"; }
 
+bool askedAgain = false;   // The host wants the password although it has seen it, because the address is another one
 enum class PasswordNeed { None, Retype, New };
 PasswordNeed passwordNeed() {
     const auto &now = model.internet;
     if (!now.passwordSet || isChecked(ChangePassword)) return PasswordNeed::New;
-    return now.passwordChecked ? PasswordNeed::None : PasswordNeed::Retype;
+    return now.passwordChecked && !askedAgain ? PasswordNeed::None : PasswordNeed::Retype;
 }
 
 int textHeight(const std::wstring &text, HFONT with, int w) {
@@ -418,8 +419,11 @@ void finishInternetDialog(const std::string &code, const std::wstring &message) 
                    : code == "port-invalid"                             ? Outside
                    : password                                           ? Password
                                                                         : IDOK;
-    // The password is right but too short: only a new one helps, so ask for that instead.
-    if (code == "password-short" && passwordNeed() == PasswordNeed::Retype)
+    if (code == "password-recheck") askedAgain = true;
+    // The password is right but too weak: only a new one helps, so ask for that instead.
+    const bool weak = code == "password-short" || code == "password-domain" || code == "password-common" ||
+                      code == "password-sequence" || code == "password-repeats";
+    if (weak && passwordNeed() == PasswordNeed::Retype)
         SendMessageW(item(ChangePassword), BM_SETCHECK, BST_CHECKED, 0);
     if (password) {
         SetWindowTextW(item(Password), L"");
@@ -432,7 +436,7 @@ LRESULT CALLBACK internetProc(HWND w, UINT msg, WPARAM a, LPARAM b) {
     switch (msg) {
     case WM_CREATE:
         internetWindow = w;
-        saving = messageIsTrouble = false;
+        saving = messageIsTrouble = askedAgain = false;
         create(w);
         return 0;
     case WM_CTLCOLORSTATIC: {

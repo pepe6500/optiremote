@@ -10,6 +10,8 @@ namespace tv::http {
 namespace {
 using View = std::string_view;
 constexpr size_t headerLimit = 65536;
+// Names are looked up one after the other, so their number has to stay small. A browser behind Tailscale sends about 30.
+constexpr size_t maxFields = 64, maxParams = 64;
 std::string lower(View text) {
     std::string result(text);
     for (auto& c : result) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
@@ -88,6 +90,7 @@ struct Input {
     std::array<char, 16384> buffer;
     View pending;
     ULONGLONG headerDeadline = 0;
+    ULONGLONG strangerUntil = 0;   // 0: not a stranger, or no limit
     DWORD recvMs = 30000;
     bool setRecvTimeout(DWORD ms) {
         recvMs = ms;
@@ -178,10 +181,13 @@ struct Input {
 int headers(Input& in, Request& req) {
     size_t budget = in.limits.headerBytes;
     std::string s;
-    in.headerDeadline = 0;
-    in.setRecvTimeout(in.limits.idleMs);
+    auto by = [&](DWORD ms) {
+        const ULONGLONG at = GetTickCount64() + ms;
+        return in.strangerUntil ? std::min(at, in.strangerUntil) : at;
+    };
+    in.headerDeadline = by(in.limits.idleMs);
     if (!in.refill()) return 0;
-    in.headerDeadline = GetTickCount64() + in.limits.headerMs;
+    in.headerDeadline = by(in.limits.headerMs);
     struct DeadlineReset {
         Input& in;
         ~DeadlineReset() { in.headerDeadline = 0; in.setRecvTimeout(30000); }
@@ -193,14 +199,16 @@ int headers(Input& in, Request& req) {
     auto target = take(start, ' ');
     if (start != "HTTP/1.1" || !token(req.method) || !target.starts_with('/') ||
         !decode(take(target, '?'), req.path, false)) return 400;
-    while (!target.empty()) {
+    for (size_t params = 0; !target.empty(); ++params) {
+        if (params == maxParams) return 400;
         auto pair = take(target, '&');
         std::string key, value;
         if (!decode(take(pair, '='), key, true) || !decode(pair, value, true)) return 400;
         req.params.try_emplace(std::move(key), std::move(value));
     }
     bool haveLength = false;
-    while ((status = in.line(s, budget)) == 200 && !s.empty()) {
+    for (size_t fields = 0; (status = in.line(s, budget)) == 200 && !s.empty(); ++fields) {
+        if (fields == maxFields) return 431;
         View k, v;
         if (!field(s, k, v)) return 400;
         auto key = lower(k);
@@ -218,7 +226,7 @@ int headers(Input& in, Request& req) {
             auto [it, inserted] = req.headers.try_emplace(key, v);
             if (!inserted) {
                 if (key == "host" || key == "transfer-encoding") return 400;
-                it->second += ", ";
+                it->second += key == "cookie" ? "; " : ", ";
                 it->second += v;
             }
         }
@@ -269,6 +277,7 @@ bool respond(Wire& s, Response& res, bool head, bool close) {
     if (close) res.set_header("Connection", "close");
     std::string out = "HTTP/1.1 " + std::to_string(res.status) + " \r\n";
     for (const auto& [k, v] : res.headers) out += k + ": " + v + "\r\n";
+    for (const auto& cookie : res.cookies) out += "Set-Cookie: " + cookie + "\r\n";
     out += "\r\n";
     if (!head && !res.provider && !res.body.empty() && res.body.size() <= 16384) {
         out.append(res.body);
@@ -289,7 +298,34 @@ void lingerClose(Wire& wire) {
     auto deadline = GetTickCount64() + ms;
     while (GetTickCount64() < deadline && recv(s, buf, sizeof(buf), 0) > 0) {}
 }
+// The thread that serves the connection notices and closes the socket itself.
+void hangUp(SOCKET s) {
+    shutdown(s, SD_BOTH);
+    // Winsock can leave a synchronous recv pending after SD_RECEIVE.
+    CancelIoEx(reinterpret_cast<HANDLE>(s), nullptr);
+}
 } // namespace
+
+bool Arrivals::admit(const std::string& address, bool known, const Limits& limits, uint64_t nowMs) {
+    if (!limits.arrivals) return true;
+    if (nowMs - since_ >= kSpanMs) {
+        since_ = nowMs;
+        strangers_ = 0;
+        from_.clear();
+    }
+    const auto it = from_.find(address);
+    const size_t count = it == from_.end() ? 0 : it->second;
+    if (known) {
+        if (count >= limits.arrivals) return false;
+    } else {
+        if (count >= limits.arrivalsPerAddress) return false;
+        // A few busy addresses do not shut out one that was quiet. Only very many of them together can.
+        if (strangers_ >= limits.arrivals * (count < kQuiet ? kStretch : 1)) return false;
+        ++strangers_;
+    }
+    from_[address] = count + 1;
+    return true;
+}
 
 TransferPacer& globalTransferPacer() {
     static TransferPacer pacer;
@@ -450,11 +486,23 @@ bool Server::staticFile(const std::string& path, Response& res) const {
     return res.file(file, it == types.end() ? "application/octet-stream" : it->second);
 }
 
-void Server::serve(SOCKET socket, const std::string& peer, int port) {
+void Server::serve(SOCKET socket, const std::string& peer, int port, uint64_t begun) {
     std::unique_ptr<Tunnel> tunnel;
     if (tunnels && !(tunnel = tunnels(socket, limits.handshakeMs))) return;
     Wire s{socket, tunnel.get()};
     Input input{s, limits, {}, {}};
+    bool stranger = limits.strangers != 0;
+    size_t asked = 0;
+    if (stranger && limits.strangerMs) input.strangerUntil = begun + limits.strangerMs;
+    auto standing = [&](bool vouched) {
+        if (!limits.strangers || stranger != vouched) return;
+        stranger = !vouched;
+        asked = 0;
+        const uint64_t now = GetTickCount64();
+        input.strangerUntil = stranger && limits.strangerMs ? now + limits.strangerMs : 0;
+        std::lock_guard lock(mutex);
+        for (auto& w : workers) if (w.socket == socket) { w.stranger = stranger; w.since = now; }
+    };
     for (;;) {
         Request req;
         req.remote_addr = peer;
@@ -473,9 +521,14 @@ void Server::serve(SOCKET socket, const std::string& peer, int port) {
             consumed = chunked ? input.chunks(sink) : input.bytes(req.contentLength, sink);
             return consumed;
         };
+        auto admitted = [&] {
+            const bool go = !pre || pre(req, res) == HandlerResponse::Unhandled;
+            standing(res.vouched);
+            return go;
+        };
         if (status != 200) res.status = status;
         else if (!expect.empty() && expect != "100-continue") { res.status = 417; close = true; }
-        else if (!pre || pre(req, res) == HandlerResponse::Unhandled) {
+        else if (admitted()) {
             auto method = req.method == "HEAD" ? "GET" : req.method;
             auto route = std::find_if(routes.begin(), routes.end(), [&](const Route& r){
                 return r.method == method && match(r.path, req);
@@ -487,7 +540,7 @@ void Server::serve(SOCKET socket, const std::string& peer, int port) {
             else {
                 bool ok = (method == "GET");
                 if (!ok) {
-                    input.headerDeadline = GetTickCount64() + 30000;
+                    input.headerDeadline = GetTickCount64() + (stranger ? limits.headerMs : 30000);
                     struct BodyDeadlineReset {
                         Input& in;
                         ~BodyDeadlineReset() { in.headerDeadline = 0; in.setRecvTimeout(30000); }
@@ -501,8 +554,11 @@ void Server::serve(SOCKET socket, const std::string& peer, int port) {
                 if (ok) route->handler(req, res);
                 else res.status = 400;
             }
+            standing(res.vouched);
         }
         close |= !consumed;
+        if (stranger && ((limits.strangerRequests && ++asked >= limits.strangerRequests) ||
+                         (input.strangerUntil && GetTickCount64() >= input.strangerUntil))) close = true;
         if (!respond(s, res, req.method == "HEAD", close)) break;
         if (close) { lingerClose(s); break; }
     }
@@ -538,15 +594,28 @@ int Server::bind(const char* address, int port) {
     return result;
 }
 // Called with the mutex held.
-bool Server::roomFor(const std::string& address, bool stranger) const {
-    if (workers.size() >= limits.connections) return false;
-    size_t same = 0, unknown = 0;
-    for (const auto& w : workers) {
-        same += w.address == address;
-        unknown += w.stranger;
+bool Server::makeRoom(const std::string& address) {
+    size_t same = 0, strangers = 0, strangersHere = 0;
+    Worker *oldest = nullptr, *oldestHere = nullptr;
+    for (auto& w : workers) {
+        if (w.leaving) continue;
+        const bool here = w.address == address;
+        same += here;
+        if (!w.stranger) continue;
+        ++strangers;
+        if (!oldest || w.since < oldest->since) oldest = &w;
+        if (!here) continue;
+        ++strangersHere;
+        if (!oldestHere || w.since < oldestHere->since) oldestHere = &w;
     }
-    return (!limits.perAddress || same < limits.perAddress) &&
-           (!stranger || !limits.strangers || unknown < limits.strangers);
+    const bool fullHere = (limits.strangersPerAddress && strangersHere >= limits.strangersPerAddress) ||
+                          (limits.perAddress && same >= limits.perAddress);
+    if (Worker* out = fullHere ? oldestHere : limits.strangers && strangers >= limits.strangers ? oldest : nullptr) {
+        out->leaving = true;
+        hangUp(out->socket);
+        same -= out->address == address;
+    }
+    return workers.size() < limits.connections && (!limits.perAddress || same < limits.perAddress);
 }
 void Server::listen_after_bind() {
     std::unique_lock lock(mutex);
@@ -561,7 +630,8 @@ void Server::listen_after_bind() {
         const bool named = s != INVALID_SOCKET &&
             !getnameinfo(reinterpret_cast<const sockaddr*>(&addr), len, host, sizeof(host),
                          port, sizeof(port), NI_NUMERICHOST | NI_NUMERICSERV);
-        const bool stranger = named && limits.strangers && !(limits.known && limits.known(host));
+        const uint64_t now = GetTickCount64();
+        const bool welcome = named && arrivals.admit(host, limits.known && limits.known(host), limits, now);
         lock.lock();
         if (s == INVALID_SOCKET) {
             if (listener == INVALID_SOCKET) break;
@@ -572,7 +642,7 @@ void Server::listen_after_bind() {
             }
             break;
         }
-        if (listener == INVALID_SOCKET || !named || !roomFor(host, stranger)) { closesocket(s); continue; }
+        if (listener == INVALID_SOCKET || !welcome || !makeRoom(host)) { closesocket(s); continue; }
         BOOL nodelay = TRUE;
         (void)setsockopt(s, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&nodelay), sizeof(nodelay));
         DWORD ms = 30000;
@@ -581,9 +651,9 @@ void Server::listen_after_bind() {
             closesocket(s);
             continue;
         }
-        workers.push_back({s, host, stranger});
-        std::thread([this, s, address = std::string(host), from = std::atoi(port)]{
-            serve(s, address, from);
+        workers.push_back({s, host, limits.strangers != 0, now});
+        std::thread([this, s, address = std::string(host), from = std::atoi(port), now]{
+            serve(s, address, from, now);
             std::lock_guard finished(mutex);
             closesocket(s);
             std::erase_if(workers, [s](const Worker& w){ return w.socket == s; });
@@ -596,11 +666,6 @@ void Server::stop() {
     std::lock_guard lock(mutex);
     stopping_.store(true, std::memory_order_release);
     if (listener != INVALID_SOCKET) { closesocket(listener); listener = INVALID_SOCKET; }
-    for (const auto& w : workers) {
-        SOCKET s = w.socket;
-        shutdown(s, SD_BOTH);
-        // Winsock can leave a synchronous recv pending after SD_RECEIVE.
-        CancelIoEx(reinterpret_cast<HANDLE>(s), nullptr);
-    }
+    for (const auto& w : workers) hangUp(w.socket);
 }
 } // namespace tv::http

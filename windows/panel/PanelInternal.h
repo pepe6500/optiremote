@@ -79,6 +79,7 @@ enum ID {
     NetSettings = 37,
     NetRetry = 38,
     NetQrBtn = 39,
+    NetSignOut = 40,
     StatusLabel, SectionLabel, HostLabel, HintLabel, DirectTitle, DirectSubtitle, NoInterface, DirCodeLabel, DirCode,
     NetTitle, NetSubtitle, NetTrouble, NetUrl, NetCertificate, NetHomeAddress, NetPortsTitle, NetPortsHead, NetPortTcp,
     NetPortUdp, NetPortsHint, NetLoginsTitle, NetLogins,

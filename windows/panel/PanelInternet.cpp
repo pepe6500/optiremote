@@ -66,6 +66,7 @@ void renderInternet(bool languageChanged) {
         set(NetPortsTitle, S(Say::PortsTitle));
         set(NetPortsHint, S(Say::PortsHint));
         set(NetLoginsTitle, S(Say::LoginsTitle));
+        set(NetSignOut, S(Say::SignOutEveryone));
     }
     set(NetCopyBtn, addressCopied ? T(tv::i18n::Key::BtnCopied) : S(Say::Copy));
     set(NetSubtitle, words.subtitle);
@@ -94,12 +95,13 @@ void renderInternet(bool languageChanged) {
                                       [](const InternetProblem &p) { return p.area != "password" && p.code != "acme-rate-limited"; });
     shown(NetRetry, open && canRetry);
     for (int id : {NetCopyBtn, NetUrl, NetCertificate, NetHomeAddress, NetPortsTitle, NetPortsHead, NetPortTcp, NetPortUdp,
-                   NetPortsHint, NetLoginsTitle, NetLogins})
+                   NetPortsHint, NetLoginsTitle, NetSignOut, NetLogins})
         shown(id, open);
     shown(NetQrBtn, open && internetQr.has_value() && !compact());
     controls[NetToggle].enabled = model.reachable && now.supported && !changing;
     controls[NetSettings].enabled = model.reachable && !changing;
     controls[NetRetry].enabled = model.reachable && !changing;
+    controls[NetSignOut].enabled = model.reachable && !changing;
     controls[NetCopyBtn].enabled = !now.url.empty();
 
     const int nextTrouble = open ? wrappedHeight(words.trouble, fmtSmall.Get()) : 0;
@@ -143,7 +145,9 @@ void layoutInternet(int cardTop) {
     putScrollable(NetPortTcp, kLeft, y += kLine, full, 20);
     putScrollable(NetPortUdp, kLeft, y += 20, full, 20);
     putScrollable(NetPortsHint, kLeft, y += 24, full, kLine);
-    putScrollable(NetLoginsTitle, kLeft, cardTop + p.logins, full, 20);
+    const int signOutW = buttonWidth(NetSignOut);
+    putScrollable(NetLoginsTitle, kLeft, cardTop + p.logins, full - signOutW - 8, 20);
+    putScrollable(NetSignOut, width - kLeft - signOutW, cardTop + p.logins - 5, signOutW, 26);
     putScrollable(NetLogins, kLeft, cardTop + p.logins + 22, full, loginsH);
 }
 
@@ -247,6 +251,7 @@ void activateInternet(int id) {
         sendInternetChange(model.internet.enabled ? R"({"enabled":false})" : R"({"enabled":true})", false);
         return;
     case NetRetry: sendInternetChange(R"({"retry":true})", false); return;
+    case NetSignOut: sendInternetChange(R"({"signOutEveryone":true})", false); return;
     case NetCopyBtn: return copyTextToClipboard(tv::i18n::toWide(model.internet.url), 15);
     case NetSettings: return openInternetDialog();
     }

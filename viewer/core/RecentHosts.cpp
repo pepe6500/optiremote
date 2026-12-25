@@ -51,6 +51,7 @@ void RecentHosts::reload() {
         h.name = shownName(v.str("name"));
         h.connectedAt = v.i64("connectedAt");
         h.protectedCode = v.str("protectedCode");
+        h.protectedMark = v.str("protectedMark");
         hosts_.push_back(std::move(h));
     });
 }
@@ -63,6 +64,7 @@ bool RecentHosts::save() const {
         auto entry = hosts.pushObj();
         entry.set("name", h.name).set("address", h.address.full()).set("connectedAt", h.connectedAt);
         if (!h.protectedCode.empty()) entry.set("protectedCode", h.protectedCode);
+        if (!h.protectedMark.empty()) entry.set("protectedMark", h.protectedMark);
     }
     const std::string text = doc.dump(true);
 
@@ -84,9 +86,10 @@ bool RecentHosts::save() const {
 
 bool RecentHosts::remember(const Address& address, std::string_view name, const std::string& protectedCode, int64_t now) {
     reload();
-    RecentHost h{address, shownName(name), now, protectedCode};
+    RecentHost h{address, shownName(name), now, protectedCode, {}};
     if (const RecentHost* old = find(address)) {
         if (h.protectedCode.empty()) h.protectedCode = old->protectedCode;
+        h.protectedMark = old->protectedMark;
         hosts_.erase(hosts_.begin() + (old - hosts_.data()));
     }
     hosts_.insert(hosts_.begin(), std::move(h));
@@ -97,6 +100,12 @@ bool RecentHosts::remember(const Address& address, std::string_view name, const 
 bool RecentHosts::forget(const Address& address) {
     reload();
     std::erase_if(hosts_, [&](const RecentHost& h) { return h.address == address; });
+    return save();
+}
+
+bool RecentHosts::keepMark(const Address& address, const std::string& protectedMark) {
+    reload();
+    for (RecentHost& h : hosts_) if (h.address == address) h.protectedMark = protectedMark;
     return save();
 }
 

@@ -16,19 +16,6 @@ constexpr size_t kAttemptsPerHour = 4;   // Let's Encrypt allows five failed pro
 
 bool validPort(int64_t port, int64_t lowest) { return port >= lowest && port <= 65535; }
 
-http::Limits publicLimits(const Gate& gate) {
-    http::Limits limits;
-    limits.headerBytes = 16 * 1024;
-    limits.bodyBytes = 4 * 1024 * 1024;
-    limits.handshakeMs = 10000;
-    limits.headerMs = 10000;
-    limits.idleMs = 15000;
-    limits.connections = 96;
-    limits.perAddress = 24;
-    limits.strangers = 64;   // The rest stays free for addresses that have signed in
-    limits.known = [&gate](const std::string& address) { return gate.knows(address); };
-    return limits;
-}
 void writeProblem(MutJsonVal list, const char* area, const Problem& problem, int64_t retryAt = 0) {
     if (!problem) return;
     auto row = list.pushObj();
@@ -59,6 +46,9 @@ AccessSettings AccessSettings::read(JsonVal root) {
     s.failures = std::clamp(v.i32("failures"), 0, 100);
     s.nextAttempt = v.i64("nextAttempt");
     v["attempts"].forEachArray([&](JsonVal at) { if (s.attempts.size() < 8) s.attempts.push_back(at.i64()); });
+    v["devices"].forEachArray([&](JsonVal d) {
+        if (d.str("hash").size() == 64) s.devices.push_back({d.str("hash"), d.i64("since"), d.i64("used")});
+    });
     if (s.domain.empty() || s.sealedToken.empty()) s.enabled = false;
     return s;
 }
@@ -71,6 +61,8 @@ void AccessSettings::write(MutJsonVal root) const {
         .set("address", address).set("failures", failures).set("nextAttempt", nextAttempt);
     auto list = v.addArr("attempts");
     for (int64_t at : attempts) list.push(at);
+    auto marks = v.addArr("devices");
+    for (const auto& d : devices) marks.pushObj().set("hash", d.hash).set("since", d.since).set("used", d.used);
 }
 
 AccessDeps depsForThisPc() {
@@ -85,20 +77,37 @@ AccessDeps depsForThisPc() {
     return d;
 }
 
+void forgetInternetAccess(const AccessDeps& deps) {
+    if (deps.load().root()["internetAccess"].isObject())
+        deps.update([](MutJsonVal root) { AccessSettings{}.write(root); }, nullptr);
+    for (const wchar_t* which : {L"account", L"certificate A", L"certificate B"}) SigningKey::remove(deps.keyPrefix + L" " + which);
+    if (deps.shareIntermediates) deps.shareIntermediates({});
+}
+
 Access::Access(host_detail::HostState& state, AccessDeps deps) : state_(state), deps_(std::move(deps)), gate_(state) {
     settings_ = AccessSettings::read(deps_.load().root());
     gate_.setOutsideAddress(settings_.address);
+    gate_.setDevices(settings_.devices);
+    gate_.devicesChanged = [this] { commit([this](AccessSettings& s) { s.devices = gate_.devices(); }); };
     state_.passwordObjection = [this](std::string_view password) -> std::string {
         std::lock_guard lock(mutex_);
         if (!settings_.enabled) return {};
         if (password.empty()) return "Turn off internet access before removing the password.";
-        if (passwordChars(password) < kMinPasswordChars) return "Internet access is on. Use at least 12 characters.";
+        const std::string weakness = passwordWeakness(password, settings_.domain);
+        if (weakness == "password-short") return "Internet access is on. Use at least 12 characters.";
+        if (weakness == "password-domain") return "Internet access is on. Do not use the name of the address in the password.";
+        if (!weakness.empty())
+            return "Internet access is on. This password is easy to guess: common words, rows such as 1234 and repeats count little.";
         return {};
     };
     state_.passwordReplaced = [this](const std::string& verifier, std::string_view password) {
         gate_.signOutEveryone();
-        const bool longEnough = passwordChars(password) >= kMinPasswordChars;
-        commit([&](AccessSettings& s) { s.checkedPassword = longEnough ? toHex(sha256(verifier)) : std::string{}; });
+        gate_.forgetFailures();
+        gate_.setDevices({});
+        commit([&](AccessSettings& s) {
+            s.checkedPassword = passwordWeakness(password, s.domain).empty() ? toHex(sha256(verifier)) : std::string{};
+            s.devices.clear();
+        });
     };
 }
 Access::~Access() {
@@ -181,6 +190,7 @@ int64_t Access::work() {
         // It was changed while this program was not looking. Nobody gets in until its length is known again.
         closeListener();
         endSessions();
+        forgetDevices();
         return now + 60;
     }
     std::string token;
@@ -376,7 +386,7 @@ bool Access::openListener(const AccessSettings& s, uint64_t generation) {
     if (server_) server_->stop();
     if (serverThread_.joinable()) serverThread_.join();
     server_ = std::make_unique<http::Server>();
-    server_->restrict(publicLimits(gate_));
+    server_->restrict(gate_.limits());
     server_->encrypt([this](SOCKET socket, DWORD budgetMs) {
         std::shared_ptr<TlsIdentity> identity;
         {
@@ -412,6 +422,13 @@ void Access::endSessions() {
         closed.push_back(std::move(it->second.session));
         it = state_.sessions.erase(it);
     }
+}
+
+// The marks belong to the password they were given out for.
+void Access::forgetDevices() {
+    if (gate_.devices().empty()) return;
+    gate_.setDevices({});
+    commit([](AccessSettings& s) { s.devices.clear(); });
 }
 
 void Access::registerRoutes(http::Server& server) {
@@ -479,6 +496,11 @@ void Access::change(const Req& r, Res& res) {
     const auto doc = host_detail::parseBody(r.body);
     if (!doc || !doc.isObject()) return refuse("bad-request", "Expected a JSON object");
     const auto body = doc.root();
+    if (body.boolean("signOutEveryone")) {
+        gate_.signOutEveryone();
+        endSessions();
+        return answerStatus(res);
+    }
     AccessSettings before;
     {
         std::lock_guard lock(mutex_);
@@ -531,9 +553,15 @@ void Access::change(const Req& r, Res& res) {
             verifier = state_.passwordVerifier;
         }
         std::string typed = body.str("password"), fresh = body.str("newPassword");
+        auto tooWeak = [&](const std::string& password) {
+            const std::string weakness = passwordWeakness(password, next.domain);
+            if (weakness == "password-short") refuse("password-short", "Use at least 12 characters.");
+            else if (!weakness.empty()) refuse(weakness.c_str(), "This password is easy to guess");
+            return !weakness.empty();
+        };
         if (!fresh.empty()) {
             char made[PWA_VERIFIER_CAP];
-            if (passwordChars(fresh) < kMinPasswordChars) return refuse("password-short", "Use at least 12 characters.");
+            if (tooWeak(fresh)) return;
             if (!pwa_password_acceptable(fresh.data(), fresh.size()) || !pwa_make_verifier(fresh.data(), fresh.size(), made))
                 return refuse("password-invalid", "This password cannot be used");
             std::string error;
@@ -543,9 +571,10 @@ void Access::change(const Req& r, Res& res) {
             return refuse("password-needed", "Set a remote password first");
         } else if (!typed.empty()) {
             if (!pwa_verify(verifier.c_str(), typed.data(), typed.size())) return refuse("password-wrong", "Incorrect password.");
-            if (passwordChars(typed) < kMinPasswordChars) return refuse("password-short", "Use at least 12 characters.");
+            if (tooWeak(typed)) return;
             next.checkedPassword = toHex(sha256(verifier));
-        } else if (toHex(sha256(verifier)) != next.checkedPassword) {
+        } else if (toHex(sha256(verifier)) != next.checkedPassword || next.domain != before.domain) {
+            // Whether it contains the name of a new address can only be told from the password itself.
             return refuse("password-recheck", "Enter the remote password once more");
         }
         pwa_wipe(typed.data(), typed.size());
@@ -588,6 +617,7 @@ void Access::change(const Req& r, Res& res) {
         gate_.signOutEveryone();
         endSessions();
     }
+    if (next.domain != before.domain) forgetDevices();   // Their cookie belongs to the old name
     if (next.enabled != before.enabled || (next.enabled && next.insidePort != before.insidePort)) {
         const bool ok = deps_.firewall();
         std::lock_guard lock(mutex_);
