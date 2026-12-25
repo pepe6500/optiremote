@@ -1107,63 +1107,6 @@ body.view-mode {
     display: none;
   }
 }
-#mouseDock {
-  --dock-scale: 1;
-  position: absolute;
-  z-index: 2;
-  left: 50%;
-  bottom: 0;
-  transform-origin: center bottom;
-  transform: translate3d(-50%, 0, 0) scale(var(--dock-scale));
-  opacity: 1;
-  width: 178px;
-  height: calc(100px + env(safe-area-inset-bottom));
-  display: grid;
-  grid-template-columns: 62px 26px 62px;
-  align-items: stretch;
-  gap: 6px;
-  padding: 8px 8px calc(22px + env(safe-area-inset-bottom));
-  isolation: isolate;
-  background: transparent;
-  touch-action: none;
-  user-select: none;
-  -webkit-user-select: none;
-  will-change: transform, opacity;
-  transition:
-    transform 0.28s cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 0.2s cubic-bezier(0.22, 1, 0.36, 1);
-}
-#mouseDock.dock-hidden {
-  opacity: 0;
-  transform: translate3d(-50%, 26px, 0) scale(calc(var(--dock-scale) * 0.9));
-  pointer-events: none;
-  transition:
-    transform 0.22s cubic-bezier(0.32, 0, 0.2, 1),
-    opacity 0.16s ease;
-}
-#mouseDock.dock-hidden * {
-  pointer-events: none;
-}
-#mouseDock::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  border: 1px solid rgba(255, 255, 255, 0.24);
-  border-bottom: 0;
-  border-radius: 89px 89px 0 0 / 64px 64px 0 0;
-  background: linear-gradient(180deg, rgba(18, 18, 22, 0.5) 0%, rgba(18, 18, 22, 0.22) 100%);
-  -webkit-backdrop-filter: blur(12px) saturate(140%);
-  backdrop-filter: blur(12px) saturate(140%);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22);
-  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 64px, transparent 100%);
-  mask-image: linear-gradient(to bottom, #000 0%, #000 64px, transparent 100%);
-  pointer-events: none;
-  transition:
-    border-color 0.2s cubic-bezier(0.22, 1, 0.36, 1),
-    box-shadow 0.2s cubic-bezier(0.22, 1, 0.36, 1),
-    background-color 0.2s cubic-bezier(0.22, 1, 0.36, 1);
-}
 #dockKeyboard {
   position: absolute;
   z-index: 2;
@@ -1187,7 +1130,7 @@ body.view-mode {
   user-select: none;
   -webkit-user-select: none;
   opacity: 1;
-  transform: translate3d(101px, 0, 0) scale(1);
+  transform: translate3d(-23px, 0, 0) scale(1);
   will-change: transform, opacity;
   transition:
     opacity 0.18s ease,
@@ -1195,61 +1138,13 @@ body.view-mode {
 }
 #dockKeyboard.dock-hidden {
   opacity: 0;
-  transform: translate3d(101px, 18px, 0) scale(0.86);
-  pointer-events: none;
-}
-#viewer:has(#mouseDock.dragging) #dockKeyboard {
-  opacity: 0;
-  transform: translate3d(101px, 0, 0) scale(0.86);
+  transform: translate3d(-23px, 18px, 0) scale(0.86);
   pointer-events: none;
 }
 #dockKeyboard:active {
-  transform: translate3d(101px, 0, 0) scale(0.94);
+  transform: translate3d(-23px, 0, 0) scale(0.94);
   background: rgba(59, 130, 246, 0.36);
   border-color: rgba(96, 165, 250, 0.65);
-}
-@media (min-width: 390px) {
-  #mouseDock {
-    --dock-scale: 1.12;
-  }
-  #dockKeyboard {
-    transform: translate3d(112px, 0, 0) scale(1);
-  }
-  #dockKeyboard.dock-hidden {
-    transform: translate3d(112px, 18px, 0) scale(0.86);
-  }
-  #viewer:has(#mouseDock.dragging) #dockKeyboard {
-    transform: translate3d(112px, 0, 0) scale(0.86);
-  }
-  #dockKeyboard:active {
-    transform: translate3d(112px, 0, 0) scale(0.94);
-  }
-}
-@media (min-width: 430px) {
-  #mouseDock {
-    --dock-scale: 1.16;
-  }
-  #dockKeyboard {
-    transform: translate3d(116px, 0, 0) scale(1);
-  }
-  #dockKeyboard.dock-hidden {
-    transform: translate3d(116px, 18px, 0) scale(0.86);
-  }
-  #viewer:has(#mouseDock.dragging) #dockKeyboard {
-    transform: translate3d(116px, 0, 0) scale(0.86);
-  }
-  #dockKeyboard:active {
-    transform: translate3d(116px, 0, 0) scale(0.94);
-  }
-}
-#dockKeyboard.dock-solo {
-  transform: translate3d(-23px, 0, 0) scale(1);
-}
-#dockKeyboard.dock-solo.dock-hidden {
-  transform: translate3d(-23px, 18px, 0) scale(0.86);
-}
-#dockKeyboard.dock-solo:active {
-  transform: translate3d(-23px, 0, 0) scale(0.94);
 }
 #dockKeyboard[hidden] {
   display: none;
@@ -1257,118 +1152,6 @@ body.view-mode {
 #dockKeyboard .icon {
   width: 20px;
   height: 20px;
-}
-#mouseDock .mouseKey {
-  min-width: 0;
-  padding: 0;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  box-shadow: none;
-  touch-action: none;
-}
-#mouseDock .mouseKey:active {
-  transform: none;
-}
-#mouseDock .mouseKeyArt {
-  display: block;
-  width: 100%;
-  height: 100%;
-  pointer-events: none;
-}
-#mouseDock .mouseLeft {
-  clip-path: path('M0 56A81 56 0 0 1 40.80 7.38A15.5 15.5 0 0 1 62 21.80V60.5A9.5 9.5 0 0 1 52.5 70H14A14 14 0 0 1 0 56Z');
-}
-#mouseDock .mouseRight {
-  clip-path: path('M62 56A81 56 0 0 0 21.20 7.38A15.5 15.5 0 0 0 0 21.80V60.5A9.5 9.5 0 0 0 9.5 70H48A14 14 0 0 0 62 56Z');
-}
-#mouseDock .mouseRight .mouseKeyArt {
-  transform: scaleX(-1);
-}
-#mouseDock .mouseKey .keyShape {
-  fill: rgba(16, 16, 20, 0.3);
-  stroke: rgba(255, 255, 255, 0.24);
-  stroke-width: 1;
-  transition:
-    fill 0.2s cubic-bezier(0.22, 1, 0.36, 1),
-    stroke 0.2s cubic-bezier(0.22, 1, 0.36, 1);
-}
-#mouseDock .mouseKey.held,
-#mouseDock .mouseKey[aria-pressed='true'] {
-  background: transparent;
-}
-#mouseDock .mouseKey.held .keyShape,
-#mouseDock .mouseKey[aria-pressed='true'] .keyShape {
-  fill: rgba(59, 130, 246, 0.36);
-  stroke: rgba(96, 165, 250, 0.72);
-}
-#mouseDock .mouseWheel {
-  position: relative;
-  margin: 6px 0;
-  border-radius: 999px;
-  background: linear-gradient(
-    180deg,
-    rgba(12, 12, 16, 0.42) 0%,
-    rgba(48, 48, 58, 0.46) 32%,
-    rgba(64, 64, 76, 0.5) 50%,
-    rgba(48, 48, 58, 0.46) 68%,
-    rgba(12, 12, 16, 0.42) 100%
-  );
-  border: 1px solid rgba(255, 255, 255, 0.24);
-  box-shadow:
-    inset 0 2px 4px rgba(0, 0, 0, 0.36),
-    inset 0 -2px 4px rgba(0, 0, 0, 0.36);
-  overflow: hidden;
-  touch-action: none;
-  cursor: ns-resize;
-  transition:
-    background-color 0.2s cubic-bezier(0.22, 1, 0.36, 1),
-    border-color 0.2s cubic-bezier(0.22, 1, 0.36, 1),
-    box-shadow 0.2s cubic-bezier(0.22, 1, 0.36, 1);
-}
-#mouseDock .mouseWheel .wheelRidges {
-  position: absolute;
-  inset: 5px 4px;
-  border-radius: 999px;
-  background-image: repeating-linear-gradient(
-    to bottom,
-    rgba(255, 255, 255, 0.36) 0px,
-    rgba(255, 255, 255, 0.36) 1.5px,
-    transparent 1.5px,
-    transparent 6px
-  );
-  background-position: 0 var(--wheel-offset, 0px);
-  -webkit-mask-image: linear-gradient(to bottom, transparent, #000 22%, #000 78%, transparent);
-  mask-image: linear-gradient(to bottom, transparent, #000 22%, #000 78%, transparent);
-  pointer-events: none;
-  transition: opacity 0.2s cubic-bezier(0.22, 1, 0.36, 1);
-}
-#mouseDock .mouseWheel.held,
-#mouseDock .mouseWheel.scrolling {
-  border-color: rgba(96, 165, 250, 0.72);
-  box-shadow:
-    0 0 0 1px rgba(96, 165, 250, 0.35),
-    inset 0 2px 5px rgba(0, 0, 0, 0.55),
-    inset 0 -2px 5px rgba(0, 0, 0, 0.55);
-}
-#mouseDock.cursor-under::before {
-  background: transparent;
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
-  border-color: rgba(255, 255, 255, 0.72);
-  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.45);
-}
-#mouseDock.cursor-under .mouseKey:not(.held):not([aria-pressed='true']) .keyShape {
-  fill: transparent;
-  stroke: rgba(255, 255, 255, 0.62);
-}
-#mouseDock.cursor-under .mouseWheel {
-  background: transparent;
-  border-color: rgba(255, 255, 255, 0.68);
-  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.4);
-}
-#mouseDock.cursor-under .mouseWheel .wheelRidges {
-  opacity: 0.75;
 }
 #revealBar {
   --reveal-fill: rgba(255, 255, 255, 0.88);
@@ -2008,7 +1791,7 @@ body.touch-mode #toolbar .divider {
 body.touch-mode #toolbar .touch-only:not([hidden]) {
   display: inline-flex;
 }
-body.touch-mode #viewer:has(#mouseDock:not([hidden]):not(.dock-hidden)) #transferStack {
+body.touch-mode #viewer:has(#dockKeyboard:not([hidden]):not(.dock-hidden)) #transferStack {
   left: 50%;
   right: auto;
   align-items: center;

@@ -1,4 +1,4 @@
-export const I18N_VERSION = 'ae9b26702a04';
+export const I18N_VERSION = '5f485638a4bd';
 
 export const SUPPORTED_LOCALES = [
   'en',
@@ -34,10 +34,6 @@ const EN_DICT = {
   "drop.copyToFolder": "Copy to {name}",
   "drop.copyToDownloads": "Copy to Downloads",
   "drop.pasteInto": "Drop to paste into {name}",
-  "mouse.controls": "Mouse controls",
-  "mouse.left.aria": "Left click or hold to drag",
-  "mouse.mid.aria": "Middle click or hold to drag",
-  "mouse.right.aria": "Right click or hold to drag",
   "keys.special": "Special keys",
   "keys.hide": "Hide keyboard",
   "conn.connecting": "Connecting to your desktop…",
@@ -87,8 +83,8 @@ const EN_DICT = {
   "toolbar.sound": "Sound",
   "toolbar.mute": "Mute remote sound",
   "toolbar.unmute": "Unmute remote sound",
-  "toolbar.mouse": "Mouse",
-  "toolbar.mouseAria": "Toggle mouse buttons",
+  "toolbar.mouse": "Touchpad",
+  "toolbar.mouseAria": "Toggle touchpad mode",
   "toolbar.keys": "Keys",
   "toolbar.fullscreen": "Full screen",
   "toolbar.exitFullscreen": "Exit full screen",

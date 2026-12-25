@@ -19,7 +19,6 @@ export function installMobileUI({
   closePanel,
   restoreStageFocus,
 }) {
-  const mouseDock = $('mouseDock');
   const dockKeyboard = $('dockKeyboard');
   const mouseButton = $('mouseButton');
   const keyBar = $('keyBar');
@@ -38,11 +37,8 @@ export function installMobileUI({
     if ('inert' in node) node.inert = hidden;
   }
 
-  let draggingCount = 0;
-
   function refreshTouchMode() {
     if (!touchViewer) {
-      mouseDock.hidden = true;
       if (dockKeyboard) dockKeyboard.hidden = true;
       return;
     }
@@ -50,14 +46,7 @@ export function installMobileUI({
     if (!prefs) return;
     const mouseOn = prefs.touch !== 'direct';
     const kbOpen = !keyBar.hidden;
-    if (draggingCount === 0) {
-      mouseDock.style.transition = '';
-      mouseDock.style.transform = '';
-    }
-    setDockHidden(mouseDock, !mouseOn || kbOpen);
-    mouseDock.hidden = false;
     if (dockKeyboard) {
-      setClass(dockKeyboard, 'dock-solo', !mouseOn);
       setDockHidden(dockKeyboard, kbOpen);
       dockKeyboard.setAttribute('aria-pressed', String(kbOpen));
       dockKeyboard.hidden = false;
@@ -80,166 +69,6 @@ export function installMobileUI({
     refreshTouchMode();
     restoreStageFocus?.(mouseButton);
   };
-
-  for (const btn of mouseDock.querySelectorAll('[data-mouse-btn]')) {
-    const code = Number(btn.dataset.mouseBtn);
-    let activeDrag = null;
-    const release = (e) => {
-      if (activeDrag && e?.pointerId != null && e.pointerId !== activeDrag.id) return;
-      const wasMoved = Boolean(activeDrag?.moved);
-      activeDrag = null;
-      if (wasMoved) {
-        draggingCount = Math.max(0, draggingCount - 1);
-        if (draggingCount === 0) {
-          mouseDock.classList.remove('dragging');
-          mouseDock.style.transition = 'transform 0.28s cubic-bezier(0.22, 1, 0.36, 1)';
-          mouseDock.style.transform = '';
-        }
-      }
-      if (!btn.classList.contains('held')) return;
-      btn.classList.remove('held');
-      if (e?.pointerId != null && btn.hasPointerCapture?.(e.pointerId)) {
-        btn.releasePointerCapture(e.pointerId);
-      }
-      input.mouseButtonUp(code);
-    };
-    btn.addEventListener('pointerdown', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      if (activeDrag) return;
-      btn.classList.add('held');
-      try { btn.setPointerCapture?.(e.pointerId); } catch {}
-      activeDrag = {
-        id: e.pointerId,
-        startX: e.clientX,
-        startY: e.clientY,
-        lastX: e.clientX,
-        lastY: e.clientY,
-        moved: false,
-      };
-      input.mouseButtonDown(code);
-    });
-    btn.addEventListener('pointermove', (e) => {
-      if (!activeDrag || e.pointerId !== activeDrag.id) return;
-      e.preventDefault();
-      e.stopPropagation();
-      const ox = e.clientX - activeDrag.startX;
-      const oy = e.clientY - activeDrag.startY;
-      if (!activeDrag.moved) {
-        if (Math.hypot(ox, oy) < 3) return;
-        activeDrag.moved = true;
-        draggingCount += 1;
-        mouseDock.classList.add('dragging');
-      }
-      const tx = (14 * Math.tanh(ox / 60)).toFixed(2);
-      const ty = ((oy < 0 ? 6 : 2) * Math.tanh(oy / 50)).toFixed(2);
-      mouseDock.style.transition = 'none';
-      mouseDock.style.transform = `translate3d(calc(-50% + ${tx}px), ${ty}px, 0) scale(var(--dock-scale, 1))`;
-      const dx = e.clientX - activeDrag.lastX;
-      const dy = e.clientY - activeDrag.lastY;
-      activeDrag.lastX = e.clientX;
-      activeDrag.lastY = e.clientY;
-      input.dragMouse(dx, dy);
-    });
-    btn.addEventListener('pointerup', release);
-    btn.addEventListener('pointercancel', release);
-    btn.addEventListener('lostpointercapture', release);
-  }
-
-  const mouseWheel = $('mouseWheel');
-  if (mouseWheel) {
-    let wheelDrag = null;
-    let wheelOffset = 0;
-    const wheelAccel = (speedPxPerMs) => {
-      const t = Math.max(0, Math.min(1, (speedPxPerMs - 0.18) / 1.32));
-      return 1 + 1.4 * t * t * (3 - 2 * t);
-    };
-    const tickWheelHold = (now) => {
-      if (!wheelDrag) return;
-      const dt = Math.min(0.05, Math.max(0, (now - wheelDrag.lastTickAt) / 1000));
-      wheelDrag.lastTickAt = now;
-      const offset = wheelDrag.currentY - wheelDrag.startY;
-      const absOffset = Math.abs(offset) * (offset > 0 ? 1.35 : 1);
-      if (absOffset >= 20 && now - wheelDrag.lastMoveAt >= 280 && dt > 0) {
-        const excess = Math.min(48, absOffset - 20);
-        const speed = 110 + excess * 9;
-        const step = Math.sign(offset) * speed * dt;
-        wheelOffset = (wheelOffset + step * 0.45) % 600;
-        mouseWheel.style.setProperty('--wheel-offset', wheelOffset.toFixed(1) + 'px');
-        input.scroll(0, step);
-      }
-      wheelDrag.autoRaf = requestAnimationFrame(tickWheelHold);
-    };
-    const endWheel = (e, triggerTap) => {
-      if (!wheelDrag || (e && wheelDrag.id !== e.pointerId)) return;
-      const wasScrolled = wheelDrag.scrolled;
-      if (wheelDrag.autoRaf) cancelAnimationFrame(wheelDrag.autoRaf);
-      if (e?.pointerId != null && mouseWheel.hasPointerCapture?.(e.pointerId)) {
-        mouseWheel.releasePointerCapture(e.pointerId);
-      }
-      mouseWheel.classList.remove('held', 'scrolling');
-      wheelDrag = null;
-      if (triggerTap && !wasScrolled) {
-        input.mouseButtonDown(1);
-        input.mouseButtonUp(1);
-      }
-    };
-    mouseWheel.addEventListener('pointerdown', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      try { mouseWheel.setPointerCapture?.(e.pointerId); } catch {}
-      mouseWheel.classList.add('held');
-      const now = performance.now();
-      wheelDrag = {
-        id: e.pointerId,
-        startY: e.clientY,
-        lastY: e.clientY,
-        currentY: e.clientY,
-        scrolled: false,
-        lastMoveAt: now,
-        lastEventAt: now,
-        lastTickAt: now,
-        velEma: 0,
-        autoRaf: 0,
-      };
-    });
-    mouseWheel.addEventListener('pointermove', (e) => {
-      if (!wheelDrag || wheelDrag.id !== e.pointerId) return;
-      e.preventDefault();
-      e.stopPropagation();
-      const now = performance.now();
-      const dy = e.clientY - wheelDrag.lastY;
-      wheelDrag.currentY = e.clientY;
-      if (!wheelDrag.scrolled) {
-        if (Math.abs(e.clientY - wheelDrag.startY) < 4) return;
-        wheelDrag.scrolled = true;
-        mouseWheel.classList.remove('held');
-        mouseWheel.classList.add('scrolling');
-        wheelDrag.lastTickAt = now;
-        wheelDrag.autoRaf = requestAnimationFrame(tickWheelHold);
-      }
-      const gapMs = now - wheelDrag.lastEventAt;
-      wheelDrag.lastEventAt = now;
-      if (gapMs > 90) {
-        wheelDrag.velEma = 0;
-      }
-      if (Math.abs(dy) >= 0.5) {
-        wheelDrag.lastMoveAt = now;
-        const dtMs = Math.max(4, Math.min(80, gapMs));
-        const instSpeed = Math.abs(dy) / dtMs;
-        wheelDrag.velEma = wheelDrag.velEma > 0 ? wheelDrag.velEma * 0.6 + instSpeed * 0.4 : instSpeed;
-      }
-      wheelDrag.lastY = e.clientY;
-      wheelOffset = (wheelOffset + dy) % 600;
-      mouseWheel.style.setProperty('--wheel-offset', wheelOffset.toFixed(1) + 'px');
-      const dirGain = dy > 0 ? 1.45 : 1;
-      const accel = wheelAccel(wheelDrag.velEma);
-      input.scroll(0, dy * 2.2 * dirGain * accel);
-    });
-    mouseWheel.addEventListener('pointerup', (e) => endWheel(e, true));
-    mouseWheel.addEventListener('pointercancel', (e) => endWheel(e, false));
-    mouseWheel.addEventListener('lostpointercapture', (e) => endWheel(e, false));
-  }
 
   const KB_DISMISS_DEBOUNCE_MS = 300;
   const unobstructedHeightByWidth = new Map();

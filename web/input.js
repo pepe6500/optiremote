@@ -13,6 +13,7 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
   const rawTransmit = send;
   let wireButtons = 0;
   let flushPendingTapRef = null;
+  let commitTextRef = null;
   function transmit(event) {
     const ok = rawTransmit(event);
     if (event?.type === 'pointer') {
@@ -82,6 +83,7 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
   const activePasteControllers = new Set();
   function paste(command, payloadPromise, onCancel) {
     flushPendingTapRef?.();
+    commitTextRef?.();
     const generation = inputGeneration;
     const prev = pendingInput;
     const controller = new AbortController();
@@ -259,6 +261,7 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
   }
   function key(action, code, flags = 0, repeat = false) {
     flushPendingTapRef?.();
+    commitTextRef?.();
     queuedMove = null;
     enqueue(() => emitKey(action, code, flags, repeat));
   }
@@ -295,6 +298,8 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
   }
   function toggleModifier(code) {
     if (!modifierBits[code]) return;
+    // Text that goes out later would use up the modifier.
+    commitTextRef?.();
     if (latched.has(code)) {
       latched.delete(code);
       if (!held.has(code)) key('up', code, 0);
@@ -627,6 +632,7 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     moveMouse,
     flushPendingTap,
     cancelGesture,
+    commitText,
     cancelSoftKeyboard,
     isTouchGestureActive,
     openSoftKeyboard,
@@ -657,10 +663,12 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     onRemoteClipboardAction,
   });
   flushPendingTapRef = flushPendingTap;
+  commitTextRef = commitText;
 
   function releaseAll(emitWire = true) {
     cancelPending?.();
     rawTransmit.cancelPending?.();
+    if (emitWire) commitText();
     cancelSoftKeyboard();
     inputGeneration++;
     for (const ctrl of activePasteControllers) {
@@ -724,6 +732,7 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     },
     keyTap,
     keyCombo(modCode, keyCode) {
+      commitText();
       const bit = modifierBits[modCode] || 0;
       const consumed = consumeLatched();
       const combo = () => {
@@ -764,22 +773,5 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
       renderCursor();
     },
     flushPendingTap,
-    mouseButtonDown(button) {
-      if (!zoom.frame || !buttonBits[button]) return;
-      moveMouse(0, 0);
-      if (!(state.buttons & buttonBits[button])) pointer('down', button, modifiers());
-    },
-    mouseButtonUp(button) {
-      if (state.buttons & buttonBits[button]) pointer('up', button, modifiers());
-    },
-    dragMouse(dx, dy) {
-      if (!zoom.frame) return;
-      moveMouse(dx, dy);
-      pointer('move', 0, modifiers());
-    },
-    scroll(dx, dy) {
-      if (!zoom.frame) return;
-      send({ type: 'wheel', ...state.pos, dx, dy, modifiers: modifiers() });
-    },
   };
 }

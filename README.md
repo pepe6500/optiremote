@@ -18,7 +18,7 @@
 
 ## 내려받기 (Windows x64)
 
-[Releases](https://github.com/pepe6500/optiremote/releases)에서 받습니다. 이름의 `<버전>` 자리에는 `0.5.0` 같은 번호가 들어갑니다.
+[Releases](https://github.com/pepe6500/optiremote/releases)에서 받습니다. 이름의 `<버전>` 자리에는 `0.5.1` 같은 번호가 들어갑니다.
 
 | 파일 | 어디에 쓰나 |
 | :--- | :--- |
