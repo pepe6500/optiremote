@@ -500,6 +500,40 @@ void guessesFromManyAddresses() {
     CHECK(type(before) == PairResult::Wrong && f.code() == after && show(key).known && type(after) == PairResult::Ok);
 }
 
+// Someone who opens connections and says nothing keeps nobody else out.
+void oneAddressLeavesRoom() {
+    settingsWith("");
+    Fixture f;
+    const auto key = f.pair();
+    const std::string ask = "GET /api/device HTTP/1.1\r\nHost: pc\r\n\r\n";
+    std::vector<SOCKET> held;
+    for (const char* from : {"127.0.0.2", "127.0.0.3", "127.0.0.4"}) for (int i = 0; i < 100; ++i) {
+        const SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        sockaddr_in own{}, to{};
+        own.sin_family = to.sin_family = AF_INET;
+        inet_pton(AF_INET, from, &own.sin_addr);
+        to.sin_port = htons(static_cast<uint16_t>(f.directPort));
+        to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        CHECK(bind(s, reinterpret_cast<sockaddr*>(&own), sizeof(own)) == 0);
+        CHECK(connect(s, reinterpret_cast<sockaddr*>(&to), sizeof(to)) == 0);
+        held.push_back(s);
+        // More than a browser opens at once, from an address that is not the first to come.
+        if (i < 12) CHECK(::send(s, ask.data(), int(ask.size()), 0) == int(ask.size()));
+    }
+    size_t answered = 0;
+    for (size_t i = 0; i < held.size(); i += 100) for (size_t k = i; k < i + 12; ++k) {
+        char first[16];
+        DWORD ms = 10000;
+        setsockopt(held[k], SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&ms), sizeof(ms));
+        answered += recv(held[k], first, sizeof(first), 0) > 0;
+    }
+    CHECK(answered == 36);
+    CHECK(f.visit("GET", "/api/device", key).status == 200);
+    const std::string host = "127.0.0.1:" + std::to_string(f.directPort);
+    CHECK(send(f.directPort, "GET", "/api/device", host, {{"Cookie", "tr_direct=" + key}}, {}, "127.0.0.4").status == 0); // it has its share
+    for (const SOCKET s : held) closesocket(s);
+}
+
 void whatADeviceSees() {
     settingsWith("");
     Fixture f;
@@ -553,6 +587,7 @@ int main() {
     roomForTwenty();
     guessesAreLimited();
     guessesFromManyAddresses();
+    oneAddressLeavesRoom();
     whatADeviceSees();
     namesTheOwnerKnows();
     aBrokenListIsReadSafely();

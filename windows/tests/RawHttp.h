@@ -45,11 +45,14 @@ struct Reply {
 };
 
 inline Reply send(int port, const std::string& method, const std::string& path, const std::string& host,
-                  const Headers& extra = {}, const std::string& body = {}) {
+                  const Headers& extra = {}, const std::string& body = {}, const char* from = "127.0.0.1") {
     Reply out;
     SOCKET fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     CHECK(fd != INVALID_SOCKET);
-    sockaddr_in addr{};
+    sockaddr_in addr{}, own{};
+    own.sin_family = AF_INET;
+    inet_pton(AF_INET, from, &own.sin_addr);
+    CHECK(bind(fd, reinterpret_cast<sockaddr*>(&own), sizeof(own)) == 0);
     addr.sin_family = AF_INET;
     addr.sin_port = htons(static_cast<uint16_t>(port));
     inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
