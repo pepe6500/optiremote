@@ -158,8 +158,9 @@ void arrange(HWND w, int dpiNow) {
     MoveWindow(ui.left, pad, buttonY, buttonW, buttonH, TRUE);
     MoveWindow(ui.right, r.right - pad - buttonW, buttonY, buttonW, buttonH, TRUE);
     const int columns = inner - GetSystemMetricsForDpi(SM_CXVSCROLL, UINT(dpiNow)) - dpx(4);
-    ListView_SetColumnWidth(ui.list, 0, columns * 46 / 100);
-    ListView_SetColumnWidth(ui.list, 1, columns - columns * 46 / 100);
+    const int names = columns * 42 / 100;
+    ListView_SetColumnWidth(ui.list, 0, names);
+    ListView_SetColumnWidth(ui.list, 1, columns - names);
 }
 
 void applyColors(HWND w) {
@@ -291,10 +292,11 @@ void openDevicesWindow() {
         wc.hInstance = instance;
         wc.lpszClassName = kClass;
         wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        wc.hIcon = LoadIconW(instance, MAKEINTRESOURCEW(101));
         RegisterClassW(&wc);
     }
     constexpr DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
-    RECT r{0, 0, px(460), px(340)}, owner{};
+    RECT r{0, 0, px(510), px(340)}, owner{};
     AdjustWindowRectExForDpi(&r, style, FALSE, 0, UINT(dpi));
     GetWindowRect(mainWindow, &owner);
     MONITORINFO mi{sizeof mi};
