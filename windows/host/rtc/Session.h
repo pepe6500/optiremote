@@ -3,6 +3,7 @@
 #include "Input.h"
 #include "Loopback.h"
 #include "RtcMedia.h"
+#include "Speaker.h"
 #include <tailrtc.h>
 #include <atomic>
 #include <chrono>
@@ -22,6 +23,7 @@ struct Rtc {
     void startHevcProbe();
     bool hevcSupported() const { return hevc_.load(std::memory_order_acquire); }
     bool ensureHevcSupported();
+    Speaker speaker;
 private:
     std::atomic_bool hevc_{false};
     std::atomic_bool probeStarted_{false};
@@ -75,6 +77,10 @@ public:
     SessionDiag diagnostics() const;
     bool expired() const;
     void displayChanged();
+    // Whether this PC's loudspeakers play along during the session. False if the session has no sound or is a guest's.
+    bool setSpeaker(bool on);
+    // Tells the other PC if that could not be done. Call now and then.
+    void speakerNotice();
     void sendMessage(const std::string& text);
     void sendBinary(const uint8_t* data, size_t len);
     void sendBinary(const std::vector<uint8_t>& data);
@@ -107,6 +113,8 @@ private:
     tailrtc_video_codec_t negotiatedCodec_ = TAILRTC_CODEC_H264;
     CaptureFitPolicy fitPolicy_{};
     std::unique_ptr<VideoPipeline> video_;
+    std::shared_ptr<SpeakerWish> speaker_ = std::make_shared<SpeakerWish>(); // outlasts loopback_
+    std::atomic_bool soundOffered_{false};
     Loopback loopback_;
 
     int fps_, maxBitrate_, startBitrate_;

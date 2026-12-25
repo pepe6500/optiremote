@@ -70,6 +70,7 @@ constexpr Rule kRules[] = {
     {"GET", "/api/sessions/{}/stats", kSignedIn},
     {"POST", "/api/sessions/{}/audio", kSignedIn},
     {"POST", "/api/sessions/{}/stream", kSignedIn},
+    {"POST", "/api/sessions/{}/speaker", kSignedIn},
     {"POST", "/api/sessions/{}/display", kSignedIn},
     {"DELETE", "/api/sessions/{}", kSignedIn},
     {"POST", "/api/displays", kSignedIn},

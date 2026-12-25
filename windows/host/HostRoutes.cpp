@@ -289,6 +289,7 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state, co
         auto codecs = payload.addArr("codecs");
         if (rtc.hevcSupported()) codecs.push("H265");
         codecs.push("H264");
+        if (rtc.speaker.available()) payload.set("speaker", true); // POST /api/sessions/{id}/speaker works
         payload.set("sameDevice", hostLocal && !test)
                .set("localSettings", hostLocal);
         auto screens = payload.addArr("displays");

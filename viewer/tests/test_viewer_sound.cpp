@@ -2,6 +2,7 @@
 // decoder of Windows, over a pretended network and to a pretended device.
 #include "OpusDecoder.h"
 #include "Sound.h"
+#include "SoundPlayer.h"
 #include "TailOpus.h"
 #include <cmath>
 #include <cstdio>
@@ -313,6 +314,36 @@ void realPackets() {
     CoUninitialize();
 }
 
+// The real player, which is given nothing to play and so plays silence.
+void playerStartsAndStops() {
+    using State = SoundPlayer::State;
+    auto until = [](SoundPlayer& player, auto wanted) {
+        for (int i = 0; i < 500 && !wanted(player.state()); ++i) Sleep(10);
+        CHECK(wanted(player.state()));
+    };
+    auto settled = [](State s) { return s != State::Off; }; // Playing, or this PC has no device or no decoder
+    auto off = [](State s) { return s == State::Off; };
+    const uint8_t junk[] = {0xFF, 0};
+    SoundPlayer player(false);
+    player.push(1, junk, sizeof(junk));
+    Sleep(50);
+    CHECK(player.state() == State::Off);
+    for (int i = 0; i < 3; ++i) {
+        const ULONGLONG before = GetTickCount64();
+        player.setOn(true);
+        CHECK(GetTickCount64() - before < 100); // it does not wait for the device
+        until(player, settled);
+        for (uint16_t n = 0; n < 200; ++n) player.push(n, junk, sizeof(junk)); // damaged ones make no sound
+        Sleep(100);
+        CHECK(settled(player.state()));
+        player.setOn(false);
+        until(player, off);
+    }
+    for (int i = 0; i < 50; ++i) player.setOn(i % 2 != 0);
+    SoundPlayer brief(true); // gone before it has begun
+    std::puts(player.state() == State::Off ? "player: off" : "player: on");
+}
+
 } // namespace
 
 int main() {
@@ -325,5 +356,6 @@ int main() {
     clocksThatDiffer();
     damagedPackets();
     realPackets();
+    playerStartsAndStops();
     std::puts("test_viewer_sound passed");
 }

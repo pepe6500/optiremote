@@ -29,6 +29,8 @@ OptiRemote was first named KeyTail.
   notices into the video and lays the picture down for a monitor that stands on its side, so that Windows need not
   compose the desktop. It plays the other computer's sound, decoded by Windows itself, and shares text on the clipboard
   while its window is in use.
+- The Windows host can mute its own loudspeakers while it sends sound to the viewer, and gives them back afterwards
+  (`windows/host/rtc/Speaker.*`).
 - An app for Android was added (`android/`). It keeps a list of the computers it has connected to, signs in with the
   QR code or the access code of LAN mode, and shows the host's own page in a full screen WebView.
 - The owner of a Windows PC can hand it to someone else for a short time (temporary sharing): a one-time code, a

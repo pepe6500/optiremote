@@ -4,6 +4,7 @@
 #include <mmdeviceapi.h>
 #include "TailOpus.h"
 #include "tailrtc.h"
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <new>
@@ -55,7 +56,7 @@ private:
 };
 } // namespace
 
-bool Loopback::start(PacketCallback onPacket) {
+bool Loopback::start(PacketCallback onPacket, std::atomic_bool* heard) {
     if (running_.load(std::memory_order_relaxed)) return true;
     HANDLE readyEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (!readyEvent) return false;
@@ -64,7 +65,7 @@ bool Loopback::start(PacketCallback onPacket) {
         ~EventGuard() { if (h) CloseHandle(h); }
     } eventGuard{readyEvent};
     bool readyOk = false;
-    thread_ = std::jthread([this, onPacket = std::move(onPacket), readyEvent, &readyOk](std::stop_token stop) mutable {
+    thread_ = std::jthread([this, onPacket = std::move(onPacket), heard, readyEvent, &readyOk](std::stop_token stop) mutable {
         auto init = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         bool signaled = false;
         auto signalReady = [&](bool ok) {
@@ -168,8 +169,10 @@ bool Loopback::start(PacketCallback onPacket) {
                                 if (flags & AUDCLNT_BUFFERFLAGS_SILENT) {
                                     pending.insert(pending.end(), samples, 0);
                                 } else {
-                                    pending.insert(pending.end(), reinterpret_cast<const int16_t*>(data),
-                                                   reinterpret_cast<const int16_t*>(data) + samples);
+                                    const auto* pcm = reinterpret_cast<const int16_t*>(data);
+                                    pending.insert(pending.end(), pcm, pcm + samples);
+                                    if (heard && std::any_of(pcm, pcm + samples, [](int16_t s) { return s > 2 || s < -2; }))
+                                        heard->store(true, std::memory_order_relaxed);
                                 }
                                 capture->ReleaseBuffer(size);
 

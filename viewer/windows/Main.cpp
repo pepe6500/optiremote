@@ -1166,7 +1166,7 @@ LRESULT App::videoMessage(UINT m, WPARAM w, LPARAM l) {
     case Stream::kSpeakerStays:
         if (!ours) return 0;
         speakerStays_ = true;
-        hint(tr(L"이 원격 PC는 스피커를 끄면 소리를 보낼 수 없어 켜 둡니다", L"This remote PC cannot send sound with its speakers off, so they stay on"));
+        hint(tr(L"이 원격 PC는 스피커를 조용하게 할 수 없어 그대로 둡니다", L"This remote PC cannot silence its speakers, so they stay as they are"));
         return 0;
     case Stream::kClipboard:
         if (!ours) return 0;

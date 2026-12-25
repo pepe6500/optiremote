@@ -270,11 +270,25 @@ void Session::syncAudioLocked(bool wantAudio) {
             loopback_.start([this](const uint8_t* opusData, size_t len, uint32_t rtpTs48k) {
                 if (!transport_ || !opusData || len == 0) return;
                 tailrtc_send_audio_packet(transport_, opusData, len, rtpTs48k);
-            });
+            }, &speaker_->heard);
         }
     } else if (loopback_.running()) {
         loopback_.stop();
     }
+    speaker_->sending = loopback_.running();
+}
+
+bool Session::setSpeaker(bool on) {
+    if (guard_ || !soundOffered_ || closed_ || !rtc_.speaker.available()) return false;
+    speaker_->told = false;
+    speaker_->refused = false;
+    speaker_->quiet = !on;
+    rtc_.speaker.changed(speaker_);
+    return true;
+}
+
+void Session::speakerNotice() {
+    if (speaker_->refused.exchange(false)) sendMessage("speaker-stays");
 }
 
 bool Session::answer(const std::string& offer, const std::string& ip, bool audio,
@@ -345,6 +359,7 @@ bool Session::answer(const std::string& offer, const std::string& ip, bool audio
         remoteIceUfrag_ = extractSdpAttr(offer, "a=ice-ufrag:");
         remoteIcePwd_ = extractSdpAttr(offer, "a=ice-pwd:");
         offered_.store(true, std::memory_order_release);
+        soundOffered_ = offer.find("\nm=audio ") != std::string::npos;
         rateConfigured_ = true;
 
         tailrtc_stats_t st{};

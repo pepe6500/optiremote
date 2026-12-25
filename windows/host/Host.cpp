@@ -120,6 +120,20 @@ void registerPeersRoute(http::Server& server, HostState& state, ProgressiveDisco
         writePeers(snapshot, complete);
     });
 }
+// Devices this program has muted are listed in the settings until they are given back, in case it does not live to do so.
+static void startSpeaker(Speaker& speaker) {
+    constexpr const char* kQuieted = "quietedSpeakers";
+    std::vector<std::string> left;
+    settings::read()[kQuieted].forEachArray([&](JsonVal id) { if (id.isString()) left.push_back(id.str()); });
+    speaker.start(windowsSpeakers, std::move(left), [kQuieted](const std::vector<std::string>& ids) {
+        return settings::update([&](MutJsonVal root) {
+            root.erase(kQuieted);
+            if (ids.empty()) return;
+            auto list = root.addArr(kQuieted);
+            for (const auto& id : ids) list.push(id);
+        });
+    });
+}
 } // namespace host_detail
 using namespace host_detail;
 
@@ -161,6 +175,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
         loadPairing(state);
     }
     state.restorePending = state.physicalModes;
+    if (!test) startSpeaker(state.rtc.speaker);
     if (!test) state.passwordVerifier = loadPasswordVerifier();
     if (options && !options->password.empty()) {
         char verifier[PWA_VERIFIER_CAP]{};
@@ -656,6 +671,12 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
                     }
                     for (const auto& s : targets) s->sendBinary(*event);
                 }
+                std::vector<std::shared_ptr<Session>> all;
+                {
+                    std::lock_guard lock(mutex);
+                    for (const auto& [k, active] : sessions) all.push_back(active.session);
+                }
+                for (const auto& s : all) s->speakerNotice();
             }
             if (ticks % 100 == 0) expireAuthFailures(state);
             bool online = false;
