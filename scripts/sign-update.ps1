@@ -313,6 +313,7 @@ switch ($PSCmdlet.ParameterSetName) {
             $blob=[Convert]::FromBase64String($saved.update)
             $androidKey=$saved.android
         }
+        if (!$needsUpdate -and !$androidKey) { [Array]::Clear($blob,0,$blob.Length); throw '업데이트 키는 이미 있고, 이 백업에는 안드로이드 앱 서명 키가 없습니다. 되돌릴 것이 없습니다.' }
         try {
             # 둘 다 확인한 다음에 쓴다.
             if (!(Test-Same (Get-PublicPart $blob) (Read-EmbeddedKey))) { throw '이 백업은 프로그램에 넣은 공개 키와 짝이 아닙니다.' }

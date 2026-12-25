@@ -87,7 +87,9 @@ try {
     Check-Refused { & $tool -Backup "$work\repo\backup.json" } 'a backup inside the repository is refused'
     Type-Next 'correct horse battery','correct horse battery'
     & $tool -Backup $backup | Out-Null
-    Check-Refused { & $tool -Restore $backup } 'restoring does not replace a key'
+    Type-Next 'correct horse battery'
+    Check-Refused { & $tool -Restore $backup } 'restoring what is there already is refused'
+    Check ((Get-FileHash $keyFile).Hash -eq $before) 'and does not replace the key'
     $env:LOCALAPPDATA="$work\other-pc"
     Type-Next 'wrong horse battery'
     Check-Refused { & $tool -Restore $backup } 'a wrong password is refused'
