@@ -398,10 +398,63 @@ void guessesAreLimited() {
     const auto last = f.visit("GET", "/api/status", "WRONG1");
     CHECK(last.status == 429 && !last.header("Retry-After").empty());
     CHECK(f.enter(f.code()).status == 429);
-    // The right key has to wait as well, but the browser keeps it.
-    const auto wait = f.visit("GET", "/api/status", key);
-    CHECK(wait.status == 429 && wait.header("Set-Cookie").empty());
+    // A device from the same address goes on: nobody finds its key by trying.
+    CHECK(f.visit("GET", "/api/status", key).status == 200 && f.visit("GET", "/", key).cookie("tr_direct") == key);
+    CHECK(f.enter(f.code(), {}, kPhone, key).status == 429); // but may not try codes either
     CHECK(f.works(std::string()) == false && f.works(key));
+}
+
+// More addresses than are remembered one by one, each staying below its own limit.
+void guessesFromManyAddresses() {
+    settingsWith(kOld);
+    Fixture f;
+    const auto key = f.pair();
+    const auto from = [](int i) {
+        Req r;
+        r.method = "GET";
+        r.path = "/api/status";
+        r.remote_addr = "192.0." + std::to_string(i / 250) + "." + std::to_string(i % 250);
+        return r;
+    };
+    int address = 0;
+    const auto type = [&](const std::string& code) {
+        std::string got;
+        int wait = 0;
+        const auto result = pairDevice(f.state, from(++address), code, {}, got, wait);
+        CHECK((result == PairResult::Limited) == (wait > 0) && wait <= 60);
+        return result;
+    };
+    const auto show = [&](const std::string& cookie) { return checkDevice(f.state, from(++address), cookie, from(address).remote_addr); };
+
+    int tried = 0;
+    for (int i = 0; i < 1000; ++i) tried += type("WRONG1") == PairResult::Wrong;
+    CHECK(tried == pairing::kWrongCodesPerMinute);
+    CHECK(type(f.code()) == PairResult::Limited && f.code().size() == 6); // the right one as well, or it would tell
+    CHECK(show(kOld).retryAfter > 0);
+    CHECK(show(key).known && f.visit("GET", "/api/status", key).status == 200);
+    f.forgiveGuesses();
+
+    // The old code can be tried as a cookie, too.
+    tried = 0;
+    for (int i = 0; i < 1000; ++i) tried += show("WRONG1").wrong;
+    CHECK(tried == pairing::kWrongCodesPerMinute && show(kOld).retryAfter > 0 && type(f.code()) == PairResult::Limited);
+    f.forgiveGuesses();
+    // Keys that are no longer in the list are not guesses at a code.
+    for (int i = 0; i < 1000; ++i) CHECK(show(std::string(64, 'a')).wrong);
+    CHECK(show(kOld).known);
+
+    // Whoever goes on for minutes starts over with a new code. The devices do not notice.
+    const auto before = f.code();
+    int more = 0;
+    for (; f.code() == before && more < 1000; ++more) {
+        if (more % 50 == 0) f.forgiveGuesses();
+        CHECK(type("WRONG1") == PairResult::Wrong);
+    }
+    CHECK(more == pairing::kWrongTriesPerCode - pairing::kWrongCodesPerMinute);
+    const auto after = f.code();
+    f.forgiveGuesses();
+    CHECK(after.size() == 6 && settingsText().find(after) != std::string::npos);
+    CHECK(type(before) == PairResult::Wrong && f.code() == after && show(key).known && type(after) == PairResult::Ok);
 }
 
 void whatADeviceSees() {
@@ -455,6 +508,7 @@ int main() {
     nothingCountsUntilItIsStored();
     roomForTwenty();
     guessesAreLimited();
+    guessesFromManyAddresses();
     whatADeviceSees();
     namesTheOwnerKnows();
     aBrokenListIsReadSafely();
