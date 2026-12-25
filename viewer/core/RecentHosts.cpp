@@ -1,5 +1,6 @@
 #include "RecentHosts.h"
 #include "Json.h"
+#include "WholeFile.h"
 #include <algorithm>
 #include <cerrno>
 #include <cstdio>
@@ -68,22 +69,7 @@ bool RecentHosts::save() const {
         if (!h.protectedCode.empty()) entry.set("protectedCode", h.protectedCode);
         if (!h.protectedMark.empty()) entry.set("protectedMark", h.protectedMark);
     }
-    const std::string text = doc.dump(true);
-
-    std::error_code error;
-    std::filesystem::create_directories(file_.parent_path(), error);
-    std::filesystem::path part = file_;
-    part += L".tmp";
-    FILE* f = nullptr;
-    if (_wfopen_s(&f, part.c_str(), L"wbc")) return false; // c: fflush waits for the disk
-    bool ok = fwrite(text.data(), 1, text.size(), f) == text.size() && fflush(f) == 0;
-    ok = fclose(f) == 0 && ok;
-    if (ok) {
-        std::filesystem::rename(part, file_, error);
-        ok = !error;
-    }
-    if (!ok) std::filesystem::remove(part, error);
-    return ok;
+    return writeWhole(file_, doc.dump(true));
 }
 
 bool RecentHosts::remember(const Address& address, std::string_view name, const std::string& protectedKey, int64_t now) {

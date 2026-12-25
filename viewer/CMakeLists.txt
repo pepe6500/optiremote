@@ -2,10 +2,12 @@
 add_library(viewer_core STATIC
   core/Address.cpp
   core/Bits.cpp
+  core/ClipboardLink.cpp
   core/H264.cpp
   core/Hevc.cpp
   core/Keys.cpp
   core/RecentHosts.cpp
+  core/Settings.cpp
   core/Sound.cpp
   ../windows/host/json/Json.cpp
 )
@@ -18,12 +20,14 @@ add_library(viewer_windows STATIC
   windows/HostClient.cpp
   windows/Input.cpp
   windows/KeyboardHook.cpp
+  windows/Menu.cpp
   windows/OpusDecoder.cpp
   windows/Presenter.cpp
   windows/SignIn.cpp
   windows/SoundPlayer.cpp
   windows/Stream.cpp
   windows/Update.cpp
+  windows/WindowsClipboard.cpp
   ../windows/host/HttpClient.cpp
   ../windows/host/updater/SignedUpdate.cpp
   ../windows/host/updater/UpdateTrust.cpp

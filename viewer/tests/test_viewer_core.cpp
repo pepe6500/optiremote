@@ -1,16 +1,22 @@
 // Everything the viewer decides without Windows: where keys go, what goes on the wire, when a frame is shown.
 #include "Address.h"
 #include "Bits.h"
+#include "ClipboardLink.h"
 #include "ConnectLayout.h"
 #include "Keys.h"
 #include "Label.h"
 #include "Pacer.h"
+#include "PasteGate.h"
 #include "RecentHosts.h"
+#include "Settings.h"
 #include "Stats.h"
 #include "StreamChoice.h"
 #include "Turn.h"
 #include "UpdatePolicy.h"
+#include "View.h"
 #include "Wire.h"
+#include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -33,7 +39,7 @@ namespace {
 struct Recorder : KeySink {
     std::string log;
     std::vector<std::string> down;
-    int toggles = 0, statsToggles = 0, attention = 0;
+    int toggles = 0, statsToggles = 0, menus = 0, attention = 0;
     KeyPolicy* policy = nullptr;
     void remoteKey(const char* code, bool isDown, bool repeat, uint8_t mods) override {
         log += (isDown ? repeat ? "=" : "+" : "-") + std::string(code) + (isDown && mods ? "/" + std::to_string(mods) : "") + " ";
@@ -43,6 +49,7 @@ struct Recorder : KeySink {
     void secureAttention() override { ++attention; log += "SAS "; CHECK(down.empty()); }
     void toggleFullscreen() override { ++toggles; log += "TOGGLE "; CHECK(down.empty()); }
     void toggleStats() override { ++statsToggles; log += "STATS "; CHECK(down.empty()); }
+    void openMenu() override { ++menus; log += "MENU "; CHECK(down.empty()); }
     std::string take() { std::string s; s.swap(log); return s; }
 };
 
@@ -572,6 +579,270 @@ void updateMoments() {
 
 } // namespace
 
+// Ctrl+Alt+Shift+M. The menu opens only when M is let go, so that its repeats choose nothing in it.
+void menuShortcut() {
+    for (const bool capture : {true, false})
+        for (const bool connected : {true, false}) {
+            if (capture && !connected) continue;
+            Rig rig(capture, connected);
+            rig.policy.key(keys::ControlLeft, true);
+            rig.policy.key(keys::AltLeft, true);
+            rig.policy.key(keys::ShiftLeft, true);
+            rig.out.take();
+            CHECK(rig.policy.key(keys::M, true) && rig.policy.key(keys::M, true) && rig.out.menus == 0);
+            CHECK(rig.out.down.empty() && rig.out.take().find("KeyM") == std::string::npos); // nothing stays down over there
+            CHECK(rig.policy.key(keys::M, false) && rig.out.menus == 1);
+            rig.policy.key(keys::M, true);
+            rig.policy.key(keys::M, false);
+            CHECK(rig.out.menus == 2 && rig.out.take().find("KeyM") == std::string::npos); // the others were not let go
+        }
+    Rig rig(true); // the window is left before M is let go
+    for (const Key k : {keys::ControlLeft, keys::AltLeft, keys::ShiftLeft, keys::M}) rig.policy.key(k, true);
+    rig.policy.loseFocus();
+    rig.policy.gainFocus({});
+    rig.policy.key(keys::M, false);
+    rig.policy.key(keys::M, true);
+    rig.policy.key(keys::M, false);
+    CHECK(rig.out.menus == 0 && rig.out.take().ends_with("+KeyM -KeyM "));
+}
+
+void pastesWaitForTheClipboard() {
+    using V = PasteGate::Verdict;
+    constexpr uint8_t ctrl = wire::kControl, shift = wire::kShift, alt = wire::kAlt;
+    PasteGate gate;
+    std::string sent;
+    auto send = [&](const char* code, bool down, uint8_t) { sent += (down ? "+" : "-") + std::string(code) + " "; };
+    auto took = [&] { std::string s; s.swap(sent); return s; };
+    auto press = [&](const char* code, uint8_t mods) { return gate.key(code, true, false, mods); };
+    auto release = [&](const char* code) { return gate.key(code, false, false, 0); };
+
+    CHECK(press("ControlLeft", ctrl) == V::Pass && press("KeyV", ctrl) == V::Pass && release("KeyV") == V::Pass); // nothing to wait for
+    gate.close();
+    CHECK(press("KeyA", ctrl) == V::Pass && release("KeyA") == V::Pass); // only pastes wait
+    CHECK(press("KeyV", ctrl) == V::Kept && gate.key("KeyV", true, true, ctrl) == V::Kept && release("KeyV") == V::Kept);
+    CHECK(press("KeyV", ctrl) == V::Kept); // still held when the clipboard arrives
+    CHECK(gate.open(true, send) && took() == "+KeyV -KeyV +KeyV -KeyV ");
+    CHECK(gate.key("KeyV", true, true, ctrl) == V::Kept && release("KeyV") == V::Kept && press("KeyV", ctrl) == V::Pass && release("KeyV") == V::Pass);
+
+    gate.close(); // the modifier is let go before it arrives
+    CHECK(press("KeyV", ctrl) == V::Kept && release("KeyV") == V::Kept && release("ControlLeft") == V::Pass);
+    CHECK(gate.open(true, send) && took() == "+ControlLeft +KeyV -KeyV -ControlLeft ");
+    gate.close(); // another one is pressed by then
+    CHECK(press("ShiftRight", shift) == V::Pass && press("Insert", shift) == V::Kept && release("Insert") == V::Kept);
+    CHECK(release("ShiftRight") == V::Pass && press("AltLeft", alt) == V::Pass);
+    CHECK(gate.open(true, send) && took() == "+ShiftLeft -AltLeft +Insert -Insert -ShiftLeft +AltLeft ");
+    release("AltLeft");
+    gate.close();
+    CHECK(press("KeyV", ctrl | shift) == V::Kept && release("KeyV") == V::Kept && press("KeyV", 0) == V::Pass && press("KeyV", ctrl | alt) == V::Pass);
+    CHECK(gate.open(false, send) && took().empty()); // it did not arrive
+    CHECK(!gate.open(true, send) && took().empty());
+
+    gate.refuseNext(true);
+    CHECK(press("KeyC", ctrl) == V::Pass && press("KeyV", ctrl) == V::Refused && gate.key("KeyV", true, true, ctrl) == V::Kept && release("KeyV") == V::Kept);
+    CHECK(press("KeyV", ctrl) == V::Pass);
+    gate.refuseNext(true);
+    gate.refuseNext(false);
+    CHECK(press("KeyV", ctrl) == V::Pass);
+    gate.close();
+    for (int i = 0; i < 100; ++i) { press("KeyV", ctrl); release("KeyV"); }
+    CHECK(gate.open(true, send) && std::count(sent.begin(), sent.end(), '+') == 8 + 1); // and the modifier
+    took();
+    gate.close();
+    press("KeyV", ctrl);
+    gate.reset();
+    CHECK(!gate.open(true, send) && press("KeyV", ctrl) == V::Pass);
+}
+
+// Two clipboards that hold no one's real text, and a window thread that runs when the test says so.
+struct TwoClipboards {
+    struct Local final : LocalClipboard {
+        std::mutex mutex;
+        std::string text;
+        Content content = Content::Text;
+        uint32_t number = 7;
+        int reads = 0, writes = 0;
+        void copy(std::string t, Content c = Content::Text) { std::lock_guard lock(mutex); text = std::move(t); content = c; ++number; }
+        uint32_t sequence() override { std::lock_guard lock(mutex); return number; }
+        Content read(std::string& t) override { std::lock_guard lock(mutex); ++reads; if (content == Content::Text) t = text; return content; }
+        bool write(const std::string& t) override { std::lock_guard lock(mutex); ++writes; text = t; content = Content::Text; number += 2; return true; }
+    };
+    struct Remote final : RemoteClipboard {
+        std::atomic<int> answer = 200, gets = 0, puts = 0;
+        std::string text;
+        int get(std::string& t) override { ++gets; if (answer == 200) t = text; return answer; }
+        int put(const std::string& t) override { ++puts; if (answer == 200) text = t; return answer; }
+    };
+    using Problem = ClipboardLink::Problem;
+    std::mutex mutex;
+    std::vector<std::function<void()>> window;
+    Local* local = new Local;
+    std::shared_ptr<Remote> remote = std::make_shared<Remote>();
+    std::string events;
+    ClipboardLink link{std::unique_ptr<LocalClipboard>(local),
+                       [this](std::function<void()> f) { std::lock_guard lock(mutex); window.push_back(std::move(f)); },
+                       {[this] { events += "wait "; },
+                        [this](Problem p) { events += p == Problem::None ? "go " : p == Problem::NotSent ? "notsent " : p == Problem::TooLarge ? "large " : p == Problem::Failed ? "failed " : "refused "; },
+                        [this] { events += "newer "; }}};
+    // What the worker had to do is done, and the window knows.
+    std::string settle() {
+        for (int quiet = 0; quiet < 3;) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(4));
+            std::vector<std::function<void()>> now;
+            { std::lock_guard lock(mutex); now.swap(window); }
+            quiet = now.empty() ? quiet + 1 : 0;
+            for (auto& f : now) f();
+        }
+        std::string s;
+        s.swap(events);
+        return s;
+    }
+};
+
+void clipboardsFollowEachOther() {
+    using C = LocalClipboard::Content;
+    TwoClipboards t;
+    t.local->text = "from before";
+    t.link.connect(t.remote, true);
+    CHECK(t.settle().empty() && t.local->reads == 0); // not until the window is in front
+    t.link.setFront(true, 1000);
+    CHECK(t.settle() == "wait go " && t.remote->text == "from before" && t.remote->puts == 1);
+    t.link.localChanged(); // Windows says so once more
+    t.link.setFront(true, 1100);
+    CHECK(t.settle().empty() && t.local->reads == 1);
+
+    // Copied over there: written here, and not sent back.
+    t.link.remoteChanged("over there", 2000);
+    CHECK(t.settle() == "newer " && t.local->text == "over there" && t.local->writes == 1);
+    t.link.localChanged();
+    CHECK(t.settle().empty() && t.remote->puts == 1);
+    t.link.remoteChanged("over there", 2000); // the same again changes nothing here
+    CHECK(t.settle() == "newer " && t.local->writes == 1);
+    t.remote->text = "a long one";
+    t.link.remoteChanged(std::nullopt, 2000);
+    CHECK(t.settle() == "newer " && t.local->text == "a long one" && t.remote->gets == 1);
+    t.remote->text.clear(); // a picture, or a secret
+    t.link.remoteChanged(std::nullopt, 2000);
+    CHECK(t.settle() == "newer " && t.local->text == "a long one" && t.local->writes == 2);
+    t.local->copy("a long one"); // was on both, but is no longer over there
+    t.link.localChanged();
+    CHECK(t.settle() == "wait go " && t.remote->text == "a long one" && t.remote->puts == 2);
+
+    // In another program: nothing is read, sent or fetched.
+    t.link.setFront(false, 10000);
+    const int reads = t.local->reads, gets = t.remote->gets;
+    t.local->copy("private");
+    t.link.localChanged();
+    t.link.remoteChanged("just before leaving", 10500); // but this was copied while the window was in use
+    CHECK(t.settle() == "newer " && t.local->text == "private"); // and what was copied here since is newer
+    t.link.remoteChanged("later", 11000);
+    t.remote->text = "later";
+    CHECK(t.settle().empty() && t.local->reads == reads && t.remote->gets == gets && t.local->text == "private");
+    t.link.setFront(true, 20000); // both changed: this PC's wins
+    CHECK(t.settle() == "wait go " && t.remote->text == "private" && t.local->text == "private");
+    t.link.setFront(false, 21000);
+    t.link.remoteChanged("in between", 21100);
+    CHECK(t.settle() == "newer " && t.local->text == "in between");
+    t.link.remoteChanged("much later", 30000);
+    t.link.remoteChanged("even later", 31000);
+    t.remote->text = "even later";
+    t.link.setFront(true, 32000); // only the remote one changed: asked for once
+    CHECK(t.settle() == "newer " && t.local->text == "even later" && t.remote->gets == gets + 1);
+
+    // What must not or cannot be sent.
+    const int puts = t.remote->puts;
+    t.local->copy("a password", C::NotSent);
+    t.link.localChanged();
+    CHECK(t.settle() == "wait notsent " && t.remote->puts == puts);
+    t.local->copy("", C::TooLarge);
+    t.link.localChanged();
+    CHECK(t.settle() == "wait large " && t.remote->puts == puts);
+
+    // Switched off, and on again.
+    t.link.setOn(false);
+    t.local->copy("while off");
+    t.link.localChanged();
+    t.link.remoteChanged("while off, over there", 33000);
+    CHECK(t.settle().empty() && t.local->text == "while off" && t.remote->puts == puts);
+    t.link.setOn(true);
+    CHECK(t.settle() == "wait go " && t.remote->text == "while off");
+
+    // The host cannot be reached for a moment. The next look tries again, unless something newer was copied over there.
+    t.remote->answer = 0;
+    t.local->copy("try again");
+    t.link.localChanged();
+    CHECK(t.settle() == "wait failed ");
+    t.remote->answer = 200;
+    t.link.localChanged();
+    CHECK(t.settle() == "wait go " && t.remote->text == "try again");
+    t.remote->answer = 500;
+    t.local->copy("lost");
+    t.link.localChanged();
+    CHECK(t.settle() == "wait failed ");
+    t.link.remoteChanged("newer", 34000);
+    CHECK(t.settle() == "newer " && t.local->text == "newer");
+
+    // The connection comes back by itself: what both have is not sent again. A new one starts over.
+    t.remote->answer = 200;
+    const int before = t.remote->puts;
+    t.link.connect(nullptr, false);
+    t.link.localChanged();
+    t.link.connect(t.remote, false);
+    CHECK(t.settle().empty() && t.remote->puts == before);
+    t.link.connect(nullptr, false);
+    t.link.connect(t.remote, true);
+    CHECK(t.settle() == "wait go " && t.remote->puts == before + 1);
+
+    // The host does not allow it: said once, and not asked again until the next connection.
+    t.remote->answer = 403;
+    t.local->copy("no");
+    t.link.localChanged();
+    CHECK(t.settle() == "wait refused " && t.link.refused());
+    t.local->copy("no, really");
+    t.link.localChanged();
+    t.link.remoteChanged(std::nullopt, 35000);
+    CHECK(t.settle().empty());
+    t.link.connect(t.remote, true);
+    t.link.connect(nullptr, false); // before it could answer
+    CHECK(!t.link.refused() && t.settle() == "wait ");
+}
+
+void settingsAreKept() {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / ("optiremote-test-" + std::to_string(std::random_device{}()));
+    const fs::path file = root / "new folder" / "viewer-settings.json";
+    const Settings usual;
+    CHECK(usual.sound && usual.remoteSpeaker && usual.clipboard && !usual.dataSaver && !usual.actualSize && usual.codec == Settings::Video::Auto);
+    CHECK(loadSettings(file) == usual && loadSettings({}) == usual && !saveSettings({}, usual));
+    for (const auto codec : {Settings::Video::H264, Settings::Video::H265, Settings::Video::Auto})
+        for (int bits = 0; bits < 32; ++bits) {
+            const Settings s{(bits & 1) != 0, (bits & 2) != 0, (bits & 4) != 0, (bits & 8) != 0, (bits & 16) != 0, codec};
+            CHECK(saveSettings(file, s) && loadSettings(file) == s);
+        }
+    auto write = [&](const std::string& text) { FILE* f = nullptr; CHECK(!_wfopen_s(&f, file.c_str(), L"wb")); fwrite(text.data(), 1, text.size(), f); fclose(f); };
+    for (const char* broken : {"", "{", "[]", "{\"sound\":\"no\",\"codec\":\"AV1\"}", "\xff\xfe"}) { write(broken); CHECK(loadSettings(file) == usual); }
+    write("{\"sound\":false,\"unknown\":[1,2]}"); // older and newer versions leave out or add things
+    CHECK(loadSettings(file) == (Settings{.sound = false}));
+    CHECK(!fs::exists(root / "new folder" / "viewer-settings.json.tmp"));
+    fs::remove_all(root);
+}
+
+void actualSize() {
+    CHECK(placedAt(1000, 1200, 50) == 100 && placedAt(1200, 1200, 5) == 0 && scrollLimit(1000, 1200) == 0);
+    CHECK(placedAt(3840, 1920, 0) == 0 && placedAt(3840, 1920, 500) == -500 && placedAt(3840, 1920, 5000) == -1920 && placedAt(3840, 1920, -3) == 0);
+    CHECK(scrollStep(960, 1920, 48) == 0 && scrollStep(48, 1920, 48) == 0 && scrollStep(1920 - 49, 1920, 48) == 0);
+    CHECK(scrollStep(47, 1920, 48) == -1 && scrollStep(1920 - 48, 1920, 48) == 1 && scrollStep(0, 1920, 48) == -24 && scrollStep(1919, 1920, 48) == 24);
+    CHECK(scrollStep(-1, 1920, 48) == 0 && scrollStep(1920, 1920, 48) == 0 && scrollStep(5, 0, 48) == 0 && scrollStep(1, 4, 48) == 0);
+    // Every pixel can be reached, and the point under the pointer is the one meant.
+    for (const int video : {1921, 2560, 3840}) {
+        int scroll = 0;
+        for (int i = 0; i < 1000; ++i) scroll = std::clamp(scroll + scrollStep(1919, 1920, 48), 0, scrollLimit(video, 1920));
+        const int left = placedAt(video, 1920, scroll);
+        CHECK(left + video == 1920);
+        const wire::Point p = wire::toPoint(1919, 0, left, 0, left + video, 1080);
+        CHECK(int(double(p.x) * (video - 1) / 65535 + 0.5) == video - 1);
+    }
+}
+
 int main() {
     systemCombinationsGoRemoteWhileCaptured();
     systemCombinationsStayLocalInAWindow();
@@ -595,5 +866,10 @@ int main() {
     pacing();
     bitstreams();
     updateMoments();
+    menuShortcut();
+    pastesWaitForTheClipboard();
+    clipboardsFollowEachOther();
+    settingsAreKept();
+    actualSize();
     std::puts("test_viewer_core passed");
 }

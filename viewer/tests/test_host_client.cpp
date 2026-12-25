@@ -380,7 +380,64 @@ void unreachable() {
 
 } // namespace
 
+// What the viewer asks for while a session goes on, from a client of its own.
+void duringASession() {
+    Running host;
+    std::string sound, stream, speaker, clipboard = "over there", cookie;
+    int refuse = 0;
+    host.server.Get("/api/status", [&](const Req& r, Res& res) {
+        std::string body = kStatus;
+        if (!refuse) body.insert(1, "\"speaker\":true,");
+        res.set_content(body, "application/json");
+    });
+    auto answered = [&](Res& res) { if (refuse) { res.status = refuse; res.set_content(R"({"error":"No."})", "application/json"); } return refuse != 0; };
+    host.server.Post("/api/sessions/{session}/audio", [&](const Req& r, Res& res) {
+        if (answered(res)) return;
+        sound = r.path + r.body;
+        res.set_content(R"({"sdp":"v=0\r\n"})", "application/json");
+    });
+    host.server.Post("/api/sessions/{session}/stream", [&](const Req& r, Res& res) { if (!answered(res)) { stream = r.path + r.body; res.set_content("{}", "application/json"); } });
+    host.server.Post("/api/sessions/{session}/speaker", [&](const Req& r, Res& res) { if (!answered(res)) { speaker = r.path + r.body; res.set_content("{}", "application/json"); } });
+    host.server.Get("/api/clipboard", [&](const Req&, Res& res) {
+        if (!answered(res)) res.set_content("{\"text\":" + viewer::jsonString(clipboard) + "}", "application/json");
+    });
+    host.server.Post("/api/clipboard", [&](const Req& r, Res& res) {
+        if (answered(res)) return;
+        cookie = r.get_header_value("Cookie");
+        clipboard = JsonDoc::parse(r.body).root().str("text");
+        res.set_content("{}", "application/json");
+    });
+    host.start();
+    viewer::HostClient first(host.address());
+    first.setKey("0123abcd");
+    viewer::RemoteStatus status;
+    std::string detail, text;
+    CHECK(first.status(status, detail) == R::Ok && status.speaker);
+    const auto side = first.another();
+    CHECK(side->address() == first.address());
+    CHECK(side->offerSound("abc", "v=0\r\n", text) == 200 && text == "v=0\r\n" && sound == "/api/sessions/abc/audio{\"sdp\":\"v=0\\u000d\\u000a\"}");
+    CHECK(side->changeStream("abc", "{\"fps\":30}") == 200 && stream == "/api/sessions/abc/stream{\"fps\":30}");
+    CHECK(side->setSpeaker("abc", false) == 200 && speaker == "/api/sessions/abc/speaker{\"on\":false}");
+    CHECK(side->setSpeaker("abc", true) == 200 && speaker == "/api/sessions/abc/speaker{\"on\":true}");
+    CHECK(side->clipboard(text) == 200 && text == "over there");
+    for (const std::string& copied : {std::string("\xED\x95\x9C\r\n\t\"\\\x01"), std::string(viewer::HostClient::kMaxClipboard, 'x')}) {
+        CHECK(side->setClipboard(copied) == 200 && clipboard == copied && cookie == "tr_direct=0123abcd");
+        CHECK(side->clipboard(text) == 200 && text == copied);
+    }
+    CHECK(side->setClipboard(std::string(viewer::HostClient::kMaxClipboard + 1, 'x')) == 413 && clipboard.size() == viewer::HostClient::kMaxClipboard);
+    CHECK(side->setClipboard(std::string(1024 * 1024, '\x01')) == 413); // six times as long on the way
+    for (const int code : {403, 423, 500}) {
+        refuse = code;
+        CHECK(side->setClipboard("no") == code && side->clipboard(text) == code && side->setSpeaker("abc", false) == code);
+        CHECK(side->changeStream("abc", "{}") == code && side->offerSound("abc", "", text) == code);
+    }
+    CHECK(first.status(status, detail) == R::Ok && !status.speaker); // a host up to 0.7.0 does not say
+    viewer::HostClient nobody({false, "127.0.0.1", 1});
+    CHECK(nobody.setClipboard("no") == 0 && nobody.clipboard(text) == 0);
+}
+
 int main() {
+    duringASession();
     directNetwork();
     password();
     savedSecrets();

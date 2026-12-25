@@ -20,6 +20,7 @@ struct RemoteDisplay {
 struct RemoteStatus {
     std::string name;
     bool h265 = false;
+    bool speaker = false; // it can silence its own loudspeakers during a session
     std::vector<RemoteDisplay> displays;
 };
 
@@ -39,6 +40,17 @@ public:
     Result login(Result needed, std::wstring& secret, std::string& detail);
     Result offer(const std::string& json, std::string& sessionId, std::string& sdp, std::string& detail);
     void end(const std::string& sessionId);
+
+    // Another one that is signed in as this one is now, for use at the same time. Gives up sooner.
+    std::unique_ptr<HostClient> another() const;
+    // For a session that goes on meanwhile. These return the HTTP status, 0 if the host was not reached.
+    int offerSound(const std::string& sessionId, const std::string& sdp, std::string& answer);
+    int changeStream(const std::string& sessionId, const std::string& json);
+    int setSpeaker(const std::string& sessionId, bool on);
+    // The host takes no more than this, in UTF-8.
+    static constexpr size_t kMaxClipboard = 2 * 1024 * 1024;
+    int clipboard(std::string& text);
+    int setClipboard(const std::string& text);
 
     // What this computer shows a LAN mode host instead of a code: the host's cookie. Empty if there is none. A host up
     // to 0.5.1 hands out the code itself, and a newer one exchanges that for a key.

@@ -9,7 +9,7 @@ namespace viewer {
 using Key = uint16_t;
 inline constexpr size_t kKeys = 0x200;
 namespace keys {
-inline constexpr Key Escape = 0x01, Tab = 0x0F, F = 0x21, S = 0x1F, Space = 0x39, F4 = 0x3E, End = 0x14F, Delete = 0x153,
+inline constexpr Key Escape = 0x01, Tab = 0x0F, F = 0x21, M = 0x32, S = 0x1F, Space = 0x39, F4 = 0x3E, End = 0x14F, Delete = 0x153,
                      ControlLeft = 0x1D, ControlRight = 0x11D, ShiftLeft = 0x2A, ShiftRight = 0x36,
                      AltLeft = 0x38, AltRight = 0x138, MetaLeft = 0x15B, MetaRight = 0x15C,
                      Hangul = 0xF2, Hanja = 0xF1, // Korean keys that report a press but never a release
@@ -25,6 +25,7 @@ public:
     virtual void secureAttention() = 0;  // Ctrl+Alt+Del on the remote PC
     virtual void toggleFullscreen() = 0;
     virtual void toggleStats() = 0;
+    virtual void openMenu() = 0;
 
 protected:
     ~KeySink() = default;
@@ -35,6 +36,7 @@ protected:
 // Captured (full screen, in front, connected): everything goes to the remote PC and nothing to this one, except
 //   Ctrl+Alt+Shift+F  leaves full screen. Works whether or not anything is connected.
 //   Ctrl+Alt+Shift+S  shows or hides the statistics. Works whether or not anything is connected.
+//   Ctrl+Alt+Shift+M  opens the menu once M is let go, or the menu would take the key's repeats for a choice.
 //   Ctrl+Alt+End      is Ctrl+Alt+Del for the remote PC, because Windows keeps the real one for itself.
 //   volume and media keys stay on this PC.
 // In a window: the keys that Windows would act on (Alt+Tab, Alt+F4, Alt+Space, Alt+Esc, Win) stay on this PC.
@@ -65,9 +67,10 @@ private:
     bool press(Key key);
     bool release(Key key);
     void ignoreHeld();
+    void forgetPressed();
 
     KeySink& sink_;
-    bool connected_ = false, captured_ = false;
+    bool connected_ = false, captured_ = false, menuNext_ = false;
     std::bitset<kKeys> physical_; // pressed as far as we have seen
     std::bitset<kKeys> remote_;   // the remote PC was told it is down
     std::bitset<kKeys> taken_;    // this PC never saw it go down

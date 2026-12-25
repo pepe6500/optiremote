@@ -1,12 +1,16 @@
 // OptiRemote for Windows: asks for a host, then shows its screen in a window of its own.
 #include "../core/ConnectLayout.h"
 #include "../core/RecentHosts.h"
+#include "../core/Settings.h"
 #include "../core/StreamChoice.h"
 #include "../core/UpdatePolicy.h"
+#include "../core/View.h"
 #include "Input.h"
+#include "Menu.h"
 #include "SignIn.h"
 #include "Stream.h"
 #include "Update.h"
+#include "WindowsClipboard.h"
 #include <bcrypt.h>
 #include <imm.h>
 #include <shellapi.h>
@@ -59,11 +63,11 @@ std::string newClientId() {
     return s;
 }
 
-std::filesystem::path recentHostsFile() {
+std::filesystem::path keptFile(const wchar_t* name) {
     wchar_t folder[MAX_PATH]{};
     const DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", folder, MAX_PATH);
     if (!n || n >= MAX_PATH) return {};
-    return std::filesystem::path(folder) / L"OptiRemote" / L"viewer-hosts.json";
+    return std::filesystem::path(folder) / L"OptiRemote" / name;
 }
 
 std::wstring ownPath() {
@@ -150,9 +154,14 @@ std::wstring recentLine(const RecentHost& host) {
 struct Outcome : SignIn {
     HostClient::Result result = HostClient::Result::Unreachable;
     size_t display = 0;
+    bool sound = false; // the host was asked for it
     std::string sessionId;
     std::unique_ptr<Stream> stream;
 };
+
+// What the web page asks for in its data saver mode.
+constexpr int kSaverFps = 30;
+constexpr char kSaverLimit[] = ",\"maxBitrateMbps\":3";
 
 class App {
 public:
@@ -160,10 +169,9 @@ public:
     int run();
 
 private:
-    static constexpr UINT kOutcome = WM_APP + 50, kUpdateLooked = WM_APP + 51, kUpdateFound = WM_APP + 52;
+    static constexpr UINT kOutcome = WM_APP + 50, kUpdateLooked = WM_APP + 51, kUpdateFound = WM_APP + 52, kRun = WM_APP + 53;
     static_assert(kConnect == IDOK);
-    static constexpr UINT kMenuFullscreen = 0x1000, kMenuDisplay = 0x1010, kMenuAttention = 0x1020, kMenuStats = 0x1030;
-    static constexpr UINT_PTR kTick = 1, kRetry = 2, kHint = 3, kStats = 4, kUpdateWait = 5;
+    static constexpr UINT_PTR kTick = 1, kRetry = 2, kHint = 3, kStats = 4, kUpdateWait = 5, kPan = 6;
     static constexpr int kMaxRetries = 6;
 
     static LRESULT CALLBACK route(HWND h, UINT m, WPARAM w, LPARAM l);
@@ -210,14 +218,32 @@ private:
 
     void setFullscreen(bool on);
     void updateCapture();
-    void nextDisplay();
+
+    // The menu, and what is chosen there.
+    MenuState menuState() const;
+    void openMenu();
+    void command(UINT id);
+    struct Before {
+        Settings settings;
+        std::string display;
+    };
+    void reconnect(const Before& before);
+    void revert();
+    void toWindow(std::function<void()> work);
+    void ask(std::function<int(HostClient&, const std::string& session)> request, std::function<void(bool ok)> done);
+    void negotiateSound();
+    void changeMode();
+    void changeSpeaker();
+    void clipboardSent(ClipboardLink::Problem problem);
+    void clipboardHint();
+    void pan();
     static void CALLBACK desktopSwitched(HWINEVENTHOOK, DWORD, HWND, LONG, LONG, DWORD, DWORD);
 
     Options options_;
     std::string clientId_;
     HWND dialog_ = nullptr, video_ = nullptr, hint_ = nullptr;
     HFONT font_ = nullptr;
-    RecentHosts recent_{recentHostsFile()};
+    RecentHosts recent_{keptFile(L"viewer-hosts.json")};
     std::shared_ptr<HostClient> client_;
     std::string protectedKey_; // the one client_ shows, as it is in the list
     Address streamAddress_;
@@ -229,6 +255,22 @@ private:
     std::wstring hintText_;
     bool statsOn_ = false;    // kept across connections, not across runs
     StatsSample statsBefore_; // of stream_
+
+    const std::filesystem::path settingsFile_ = keptFile(L"viewer-settings.json");
+    Settings settings_ = loadSettings(settingsFile_);
+    std::optional<Before> undo_; // while connecting again because of a choice in the menu
+    HMENU sessionMenu_ = nullptr; // in the system menu
+    bool menuOpen_ = false;
+    std::atomic<unsigned> connection_ = 0; // counts them, so that an answer meant for an earlier one is noticed
+    std::shared_ptr<HostClient> side_;     // for requests while the video goes on, on requests_
+    bool soundAsked_ = false, soundBusy_ = false; // what the host was asked last, and whether its answer is still to come
+    bool speakerStays_ = false;
+    ClipboardLink::Problem clipboardProblem_ = ClipboardLink::Problem::None;
+    POINT scroll_{}; // of a picture shown pixel for pixel
+    ClipboardLink clipboard_{windowsClipboard(), [this](std::function<void()> work) { toWindow(std::move(work)); },
+                             {[this] { input_.holdPastes(); }, [this](ClipboardLink::Problem p) { clipboardSent(p); }, [this] { input_.refusePaste(false); }}};
+    Worker requests_;
+
     WINDOWPLACEMENT placement_{sizeof(placement_)};
     HCURSOR cursor_ = LoadCursorW(nullptr, IDC_ARROW);
     bool busy_ = false, fullscreen_ = false, ready_ = false, cursorDrawn_ = false, away_ = false, shown_ = false, h265Broken_ = false, closing_ = false;
@@ -303,11 +345,11 @@ bool App::createWindows() {
     ImmAssociateContext(video_, nullptr); // keys are for the remote PC's input method, not this one's
     const HMENU menu = GetSystemMenu(video_, FALSE);
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu, MF_STRING, kMenuFullscreen, tr(L"전체 화면\tCtrl+Alt+Shift+F", L"Full screen\tCtrl+Alt+Shift+F"));
-    AppendMenuW(menu, MF_STRING, kMenuStats, tr(L"성능 지표\tCtrl+Alt+Shift+S", L"Statistics\tCtrl+Alt+Shift+S"));
-    AppendMenuW(menu, MF_STRING, kMenuDisplay, tr(L"다음 모니터", L"Next display"));
-    AppendMenuW(menu, MF_STRING, kMenuAttention, tr(L"Ctrl+Alt+Del 보내기\tCtrl+Alt+End", L"Send Ctrl+Alt+Del\tCtrl+Alt+End"));
+    sessionMenu_ = CreatePopupMenu();
+    AppendMenuW(menu, MF_POPUP, UINT_PTR(sessionMenu_), tr(L"원격 PC\tCtrl+Alt+Shift+M", L"Remote PC\tCtrl+Alt+Shift+M"));
     input_.attach(video_);
+    clipboard_.setOn(settings_.clipboard);
+    AddClipboardFormatListener(video_);
     SetTimer(video_, kTick, 250, nullptr);
     SetWinEventHook(EVENT_SYSTEM_DESKTOPSWITCH, EVENT_SYSTEM_DESKTOPSWITCH, nullptr, desktopSwitched, 0, 0, WINEVENT_OUTOFCONTEXT);
     return true;
@@ -487,7 +529,6 @@ void App::endHint() {
 
 void App::toggleStats() {
     statsOn_ = !statsOn_;
-    CheckMenuItem(GetSystemMenu(video_, FALSE), kMenuStats, MF_BYCOMMAND | (statsOn_ ? MF_CHECKED : MF_UNCHECKED));
     if (statsOn_) {
         SetTimer(video_, kStats, 1000, nullptr);
         startStats();
@@ -682,7 +723,7 @@ void App::startConnect(std::shared_ptr<Secret> typed, Saved saved) {
     EnableWindow(GetDlgItem(dialog_, IDOK), FALSE);
     const double localHz = refreshRateOf(video_);
     const bool h265 = options_.h265 && !h265Broken_, h264 = options_.h264;
-    later([this, client = client_, typed = std::move(typed), saved = std::move(saved), localHz, h265, h264, wanted = displayId_, fps = options_.fps]() mutable {
+    later([this, client = client_, typed = std::move(typed), saved = std::move(saved), localHz, h265, h264, wanted = displayId_, fps = options_.fps, settings = settings_, scroll = scroll_]() mutable {
         using R = HostClient::Result;
         auto out = std::make_unique<Outcome>();
         out->result = signIn(*client, typed->text, saved, *out);
@@ -694,12 +735,20 @@ void App::startConnect(std::shared_ptr<Secret> typed, Saved saved) {
             const RemoteDisplay& d = all[out->display];
             auto stream = std::make_unique<Stream>(video_);
             std::string sdp, answer;
-            if (!stream->createOffer(h265 && out->status.h265, h264, sdp, &out->detail)) out->result = R::Refused;
+            const bool opened = stream->openDevice(&out->detail);
+            bool hevc = h265 && out->status.h265 && stream->decodes(Codec::Hevc), avc = h264 && stream->decodes(Codec::H264);
+            if (settings.codec == Settings::Video::H265 && hevc) avc = false; // the choice counts only where it is possible
+            if (settings.codec == Settings::Video::H264 && avc) hevc = false;
+            out->sound = settings.sound;
+            stream->enableSound(settings.sound);
+            if (settings.actualSize) stream->setActualSize(true, scroll);
+            if (!opened || !stream->createOffer(hevc, avc, sdp, &out->detail)) out->result = R::Refused;
             else {
-                const int rate = fps ? fps : chooseFps(d.refreshRate, localHz, d.width, d.height);
+                const int rate = fps ? fps : settings.dataSaver ? kSaverFps : chooseFps(d.refreshRate, localHz, d.width, d.height);
                 const std::string json = "{\"sdp\":" + jsonString(sdp) + ",\"displayID\":" + jsonString(d.id) + ",\"fps\":" + std::to_string(rate) +
-                                         ",\"audio\":false,\"showCursor\":false,\"clientId\":\"" + clientId_ + "\",\"preferredCodec\":\"" +
-                                         (h265 && out->status.h265 ? "H265" : "H264") + "\"}";
+                                         (settings.dataSaver ? kSaverLimit : "") + (settings.sound ? ",\"audio\":true" : ",\"audio\":false") +
+                                         (out->status.speaker && !settings.remoteSpeaker ? ",\"speaker\":false" : "") +
+                                         ",\"showCursor\":false,\"clientId\":\"" + clientId_ + "\",\"preferredCodec\":\"" + (hevc ? "H265" : "H264") + "\"}";
                 out->result = client->offer(json, out->sessionId, answer, out->detail);
                 if (out->result == R::Ok && !stream->connect(answer, &out->detail)) {
                     client->end(out->sessionId);
@@ -737,12 +786,16 @@ void App::finished(std::unique_ptr<Outcome> o) {
         status_ = std::move(o->status);
         sessionId_ = std::move(o->sessionId);
         displayId_ = status_.displays[o->display].id;
+        side_ = client_->another();
+        soundAsked_ = o->sound;
+        speakerStays_ = false;
         say(L"");
         title();
         if (statsOn_) startStats();
         return;
     }
     if (retries_ > 0 && (o->result == R::Unreachable || o->result == R::Limited)) return ended(Stream::Lost);
+    if (undo_) return revert();
     const std::wstring detail = widen(o->detail);
     switch (o->result) {
     case R::NeedCode:
@@ -770,6 +823,12 @@ void App::finished(std::unique_ptr<Outcome> o) {
 
 void App::dropStream() {
     ready_ = false;
+    ++connection_;
+    side_.reset();
+    soundBusy_ = false;
+    clipboard_.connect(nullptr, false);
+    KillTimer(video_, kPan);
+    if (menuOpen_) EndMenu();
     updateCapture();
     input_.setSender(nullptr);
     if (stream_) OutputDebugStringA(("OptiRemote: " + stream_->statistics() + "\n").c_str()); // counts and times only
@@ -781,6 +840,7 @@ void App::ended(Stream::End why) {
     sessionId_.clear();
     if (why == Stream::Replaced) return backToDialog(tr(L"다른 곳에서 접속해 이 접속이 끝났습니다.", L"Another connection took over."));
     if (why == Stream::DecoderFailed) {
+        if (undo_) return revert();
         if (h265Broken_ || !options_.h264) return backToDialog(tr(L"이 PC에서 영상을 풀 수 없습니다.", L"This PC cannot decode the video."));
         h265Broken_ = true;
     }
@@ -792,6 +852,7 @@ void App::ended(Stream::End why) {
 
 void App::backToDialog(const std::wstring& message, bool askSecret) {
     KillTimer(video_, kRetry);
+    undo_.reset();
     if (fullscreen_) setFullscreen(false);
     ShowWindow(video_, SW_HIDE);
     shown_ = false;
@@ -819,7 +880,7 @@ void App::setFullscreen(bool on) {
         const RECT& r = info.rcMonitor;
         SetWindowLongW(video_, GWL_STYLE, (style & ~WS_OVERLAPPEDWINDOW) | WS_POPUP);
         SetWindowPos(video_, HWND_TOP, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_FRAMECHANGED | SWP_NOOWNERZORDER);
-        hint(tr(L"전체 화면 나가기: Ctrl+Alt+Shift+F", L"Leave full screen: Ctrl+Alt+Shift+F"));
+        hint(tr(L"전체 화면 나가기: Ctrl+Alt+Shift+F    메뉴: Ctrl+Alt+Shift+M", L"Leave full screen: Ctrl+Alt+Shift+F    Menu: Ctrl+Alt+Shift+M"));
     } else {
         SetWindowLongW(video_, GWL_STYLE, (style & ~WS_POPUP) | WS_OVERLAPPEDWINDOW);
         SetWindowPlacement(video_, &placement_);
@@ -835,7 +896,9 @@ void App::updateCapture() {
         away_ = false;
         if (GetForegroundWindow() == video_) input_.focusChanged(true);
     }
-    input_.capture(fullscreen_ && ready_ && !away_ && IsWindowVisible(video_) && !IsIconic(video_) && GetForegroundWindow() == video_ && onOwnDesktop());
+    const bool front = ready_ && !away_ && IsWindowVisible(video_) && !IsIconic(video_) && GetForegroundWindow() == video_;
+    clipboard_.setFront(front, GetTickCount64()); // first: a paste must not get ahead of it
+    input_.capture(fullscreen_ && front && !menuOpen_ && onOwnDesktop());
 }
 
 void CALLBACK App::desktopSwitched(HWINEVENTHOOK, DWORD, HWND, LONG, LONG, DWORD, DWORD) {
@@ -844,13 +907,193 @@ void CALLBACK App::desktopSwitched(HWINEVENTHOOK, DWORD, HWND, LONG, LONG, DWORD
     app_->updateCapture();
 }
 
-void App::nextDisplay() {
-    if (busy_ || status_.displays.size() < 2) return;
-    size_t i = 0;
-    while (i < status_.displays.size() && status_.displays[i].id != displayId_) ++i;
-    displayId_ = status_.displays[(i + 1) % status_.displays.size()].id;
+MenuState App::menuState() const {
+    MenuState s;
+    s.settings = settings_;
+    s.connected = ready_;
+    s.fullscreen = fullscreen_;
+    s.stats = statsOn_;
+    if (stream_) s.sound = stream_->sound();
+    s.speaker = status_.speaker && !speakerStays_;
+    s.clipboardRefused = clipboard_.refused();
+    s.h265 = options_.h265 && !h265Broken_ && status_.h265 && (!stream_ || stream_->decodes(Codec::Hevc));
+    s.h264 = options_.h264 && (!stream_ || stream_->decodes(Codec::H264));
+    for (size_t i = 0; i < status_.displays.size(); ++i) {
+        const RemoteDisplay& d = status_.displays[i];
+        s.displays.push_back(widen(d.name) + L" (" + std::to_wstring(d.width) + L"x" + std::to_wstring(d.height) + L")");
+        if (d.id == displayId_) s.display = i;
+    }
+    return s;
+}
+
+void App::openMenu() {
+    if (menuOpen_ || !shown_) return;
+    menuOpen_ = true;
+    updateCapture(); // the menu needs the keyboard
+    input_.releaseAll();
+    POINT at{};
+    RECT client{};
+    GetClientRect(video_, &client);
+    if (!GetCursorPos(&at) || !ScreenToClient(video_, &at) || !PtInRect(&client, at)) at = {client.right / 2, client.bottom / 2};
+    ClientToScreen(video_, &at);
+    const HMENU menu = CreatePopupMenu();
+    fillMenu(menu, menuState(), tr);
+    const UINT chosen = UINT(TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, at.x, at.y, 0, video_, nullptr));
+    DestroyMenu(menu);
+    menuOpen_ = false;
+    input_.menuClosed();
+    updateCapture();
+    if (chosen) command(chosen);
+}
+
+void App::command(UINT id) {
+    const Before before{settings_, displayId_};
+    Settings& s = settings_;
+    if (id == kMenuFullscreen) return setFullscreen(!fullscreen_);
+    if (id == kMenuStats) return toggleStats();
+    if (id == kMenuAttention) { input_.releaseAll(); if (stream_) stream_->secureAttention(); return; }
+    if (id == kMenuDisconnect) { PostMessageW(video_, WM_CLOSE, 0, 0); return; }
+    if (id == kMenuSound) s.sound = !s.sound;
+    else if (id == kMenuRemoteSpeaker) s.remoteSpeaker = !s.remoteSpeaker;
+    else if (id == kMenuClipboard) s.clipboard = !s.clipboard;
+    else if (id == kMenuBest || id == kMenuSaver) s.dataSaver = id == kMenuSaver;
+    else if (id == kMenuCodecAuto) s.codec = Settings::Video::Auto;
+    else if (id == kMenuH265) s.codec = Settings::Video::H265;
+    else if (id == kMenuH264) s.codec = Settings::Video::H264;
+    else if (id == kMenuFit || id == kMenuActual) s.actualSize = id == kMenuActual;
+    else if (const size_t i = (id - kMenuDisplay) / 0x10; id >= kMenuDisplay && i < status_.displays.size()) displayId_ = status_.displays[i].id;
+    if (s == before.settings && displayId_ == before.display) return;
+    if (s != before.settings) saveSettings(settingsFile_, s);
+
+    if (s.codec != before.settings.codec || displayId_ != before.display) return reconnect(before);
+    if (s.dataSaver != before.settings.dataSaver) changeMode();
+    if (s.remoteSpeaker != before.settings.remoteSpeaker) changeSpeaker();
+    if (s.clipboard != before.settings.clipboard) {
+        clipboard_.setOn(s.clipboard);
+        if (!s.clipboard) input_.refusePaste(false);
+    }
+    if (s.actualSize != before.settings.actualSize && stream_) stream_->setActualSize(s.actualSize, scroll_);
+    if (s.sound != before.settings.sound && stream_) {
+        stream_->setSound(s.sound);
+        negotiateSound();
+    }
+}
+
+// The same client id, so the host ends the old session. While that is under way already, only the next one can differ.
+void App::reconnect(const Before& before) {
+    if (busy_ || !stream_) return;
+    undo_ = before;
     dropStream();
-    startConnect(); // the same client id, so the host ends the old session
+    startConnect();
+}
+
+void App::revert() {
+    settings_ = undo_->settings;
+    displayId_ = undo_->display;
+    undo_.reset();
+    saveSettings(settingsFile_, settings_);
+    hint(tr(L"바꾸지 못해 이전 설정으로 돌아갑니다", L"That did not work. Going back to the previous setting"));
+    startConnect();
+}
+
+void App::toWindow(std::function<void()> work) {
+    auto* message = new std::function<void()>(std::move(work));
+    if (!PostMessageW(video_, kRun, 0, reinterpret_cast<LPARAM>(message))) delete message;
+}
+
+// done runs on the window's thread, unless the connection is another one by then.
+void App::ask(std::function<int(HostClient&, const std::string&)> request, std::function<void(bool)> done) {
+    if (!side_) return;
+    requests_.run([this, host = side_, id = sessionId_, connection = connection_.load(), request = std::move(request), done = std::move(done)] {
+        if (connection != connection_) return;
+        const int status = request(*host, id);
+        toWindow([this, connection, status, done] { if (connection == connection_) done(status >= 200 && status < 300); });
+    });
+}
+
+// So that the host stops sending sound that nobody hears, without touching the video.
+void App::negotiateSound() {
+    const bool on = settings_.sound;
+    std::string sdp;
+    if (!stream_ || !ready_ || soundBusy_ || on == soundAsked_ || !stream_->offerSound(on, sdp)) return;
+    soundBusy_ = true;
+    auto answer = std::make_shared<std::string>();
+    ask([sdp = std::move(sdp), answer](HostClient& host, const std::string& id) { return host.offerSound(id, sdp, *answer); },
+        [this, on, answer](bool ok) {
+            soundBusy_ = false;
+            soundAsked_ = on; // not again and again if it does not work
+            if (!ok || !stream_->acceptSound(*answer)) {
+                if (on) hint(tr(L"원격 PC의 소리를 받지 못했습니다", L"Could not get the remote PC's sound"));
+                return;
+            }
+            negotiateSound(); // it may have been switched again meanwhile
+        });
+}
+
+void App::changeMode() {
+    const bool saver = settings_.dataSaver;
+    int rate = kSaverFps;
+    for (const RemoteDisplay& d : status_.displays)
+        if (d.id == displayId_ && !saver) rate = options_.fps ? options_.fps : chooseFps(d.refreshRate, refreshRateOf(video_), d.width, d.height);
+    const std::string json = "{\"fps\":" + std::to_string(rate) + ",\"updateBitrate\":true" + (saver ? kSaverLimit : "") + "}";
+    ask([json](HostClient& host, const std::string& id) { return host.changeStream(id, json); }, [this, saver](bool ok) {
+        if (ok || settings_.dataSaver != saver) return;
+        settings_.dataSaver = !saver;
+        saveSettings(settingsFile_, settings_);
+        hint(tr(L"원격 PC에서 화면 모드를 바꾸지 못했습니다", L"The remote PC could not change the display mode"));
+    });
+}
+
+void App::changeSpeaker() {
+    const bool on = settings_.remoteSpeaker;
+    ask([on](HostClient& host, const std::string& id) { return host.setSpeaker(id, on); }, [this, on](bool ok) {
+        if (ok || settings_.remoteSpeaker != on) return;
+        settings_.remoteSpeaker = !on;
+        saveSettings(settingsFile_, settings_);
+        hint(tr(L"원격 PC의 스피커 설정을 바꾸지 못했습니다", L"Could not change the remote PC's speakers"));
+    });
+}
+
+void App::clipboardSent(ClipboardLink::Problem problem) {
+    using P = ClipboardLink::Problem;
+    const bool waited = input_.pastes(problem == P::None);
+    clipboardProblem_ = problem;
+    if (problem == P::None) return;
+    if (waited || problem == P::TooLarge || problem == P::Refused) clipboardHint();
+    // Otherwise the next paste would insert what was copied before that.
+    input_.refusePaste(problem == P::Failed || (problem != P::Refused && !waited));
+}
+
+void App::clipboardHint() {
+    using P = ClipboardLink::Problem;
+    hint(clipboardProblem_ == P::Refused ? tr(L"원격 PC가 클립보드 공유를 막았습니다", L"The remote PC does not allow sharing the clipboard")
+         : clipboardProblem_ == P::Failed ? tr(L"클립보드를 보내지 못했습니다. 다시 붙여 넣어 주세요", L"The clipboard was not sent. Paste once more")
+         : clipboardProblem_ == P::TooLarge ? tr(L"복사한 글이 2MB를 넘어 보내지 않았습니다", L"Not sent: more than 2 MB of text was copied")
+         : tr(L"보낼 수 없는 복사본입니다. 다시 누르면 원격 PC의 것을 붙여 넣습니다", L"That copy is not sent. Press again to paste the remote PC's own"));
+}
+
+// While the pointer rests near an edge that hides more of the picture. Input goes by where the picture is on the screen.
+void App::pan() {
+    POINT at{};
+    RECT client{};
+    GetClientRect(video_, &client);
+    const RECT r = stream_ ? stream_->videoRect() : RECT{};
+    if (!settings_.actualSize || !ready_ || menuOpen_ || r.right <= r.left || GetForegroundWindow() != video_ || !GetCursorPos(&at) || !ScreenToClient(video_, &at)) {
+        KillTimer(video_, kPan);
+        return;
+    }
+    const int band = MulDiv(48, int(GetDpiForWindow(video_)), 96), width = r.right - r.left, height = r.bottom - r.top;
+    const bool inside = PtInRect(&client, at) != FALSE;
+    const POINT to{std::clamp(scroll_.x + (inside ? scrollStep(at.x, client.right, band) : 0), 0L, LONG(scrollLimit(width, client.right))),
+                   std::clamp(scroll_.y + (inside ? scrollStep(at.y, client.bottom, band) : 0), 0L, LONG(scrollLimit(height, client.bottom)))};
+    if (inside) input_.mouseMove(at.x, at.y, r);
+    if (to.x != scroll_.x || to.y != scroll_.y) {
+        scroll_ = to;
+        stream_->setActualSize(true, scroll_);
+        SetTimer(video_, kPan, 15, nullptr);
+    } else if (r.left == placedAt(width, client.right, scroll_.x) && r.top == placedAt(height, client.bottom, scroll_.y)) {
+        KillTimer(video_, kPan); // and what is on the screen has caught up
+    }
 }
 
 LRESULT App::dialogMessage(UINT m, WPARAM w, LPARAM l) {
@@ -889,6 +1132,7 @@ LRESULT App::videoMessage(UINT m, WPARAM w, LPARAM l) {
     case kOutcome: finished(std::unique_ptr<Outcome>(reinterpret_cast<Outcome*>(l))); return 0;
     case kUpdateLooked: updateLooked(); return 0;
     case kUpdateFound: updateFound(); return 0;
+    case kRun: (*std::unique_ptr<std::function<void()>>(reinterpret_cast<std::function<void()>*>(l)))(); return 0;
     case Stream::kReady: {
         if (!ours) return 0;
         const bool first = !shown_;
@@ -903,8 +1147,12 @@ LRESULT App::videoMessage(UINT m, WPARAM w, LPARAM l) {
             if (options_.fullscreen) setFullscreen(true);
         }
         title();
+        undo_.reset();
         input_.setSender(stream_.get());
+        clipboard_.connect(std::make_shared<HostClipboard>(client_->another()), first);
         updateCapture();
+        stream_->setSound(settings_.sound); // it may have been switched while connecting
+        negotiateSound();
         if (first && client_->address() == streamAddress_) {
             recent_.remember(streamAddress_, status_.name, protectedKey_, time(nullptr));
             if (const std::string& mark = client_->deviceMark(); !mark.empty()) recent_.keepMark(streamAddress_, protectSecret(streamAddress_, widen(mark)));
@@ -915,13 +1163,32 @@ LRESULT App::videoMessage(UINT m, WPARAM w, LPARAM l) {
     case Stream::kCursor: if (ours) { cursor_ = w ? LoadCursorW(nullptr, reinterpret_cast<LPCWSTR>(w)) : nullptr; PostMessageW(video_, WM_SETCURSOR, WPARAM(video_), MAKELPARAM(HTCLIENT, 0)); } return 0;
     case Stream::kCursorDrawn: if (ours) cursorDrawn_ = w != 0; return 0;
     case Stream::kNoAttention: if (ours) hint(tr(L"원격 PC에서 Ctrl+Alt+Del을 실행하지 못했습니다", L"The remote PC could not do Ctrl+Alt+Del")); return 0;
+    case Stream::kSpeakerStays:
+        if (!ours) return 0;
+        speakerStays_ = true;
+        hint(tr(L"이 원격 PC는 스피커를 끄면 소리를 보낼 수 없어 켜 둡니다", L"This remote PC cannot send sound with its speakers off, so they stay on"));
+        return 0;
+    case Stream::kClipboard:
+        if (!ours) return 0;
+        if (!w) clipboard_.remoteChanged(std::nullopt, GetTickCount64());
+        else if (std::string text = stream_->takeClipboard(); !text.empty()) clipboard_.remoteChanged(std::move(text), GetTickCount64());
+        return 0;
+    case WM_CLIPBOARDUPDATE: clipboard_.localChanged(); return 0;
+    case Input::kOpenMenu: openMenu(); return 0;
+    case Input::kPasteRefused:
+        clipboardHint();
+        clipboard_.localChanged(); // tries again if it only failed
+        return 0;
     case Input::kToggleFullscreen: setFullscreen(!fullscreen_); return 0;
     case Input::kToggleStats: toggleStats(); return 0;
 
     case WM_KEYDOWN: case WM_KEYUP: case WM_SYSKEYDOWN: case WM_SYSKEYUP: case WM_CHAR: case WM_SYSCHAR: case WM_DEADCHAR: case WM_SYSDEADCHAR:
         if (input_.keyMessage(m, w, l)) return 0;
         break;
-    case WM_MOUSEMOVE: if (stream_) input_.mouseMove(GET_X_LPARAM(l), GET_Y_LPARAM(l), stream_->videoRect()); return 0;
+    case WM_MOUSEMOVE:
+        if (stream_) input_.mouseMove(GET_X_LPARAM(l), GET_Y_LPARAM(l), stream_->videoRect());
+        if (settings_.actualSize) pan();
+        return 0;
     case WM_LBUTTONDOWN: case WM_LBUTTONUP: button(0, m == WM_LBUTTONDOWN); return 0;
     case WM_MBUTTONDOWN: case WM_MBUTTONUP: button(1, m == WM_MBUTTONDOWN); return 0;
     case WM_RBUTTONDOWN: case WM_RBUTTONUP: button(2, m == WM_RBUTTONDOWN); return 0;
@@ -937,13 +1204,16 @@ LRESULT App::videoMessage(UINT m, WPARAM w, LPARAM l) {
         if (LOWORD(w) == WA_INACTIVE) input_.focusChanged(false);
         else input_.focusChanged(true);
         updateCapture();
+        clipboard_.setFront(LOWORD(w) != WA_INACTIVE && ready_, GetTickCount64()); // Windows may not name the new window yet
         return 0;
+    case WM_INITMENU:
+        if (HMENU(w) != GetSystemMenu(video_, FALSE)) break;
+        while (DeleteMenu(sessionMenu_, 0, MF_BYPOSITION)) {}
+        fillMenu(sessionMenu_, menuState(), tr);
+        break;
     case WM_EXITMENULOOP: input_.menuClosed(); break;
     case WM_SYSCOMMAND:
-        if ((w & 0xFFF0) == kMenuFullscreen) { setFullscreen(!fullscreen_); return 0; }
-        if ((w & 0xFFF0) == kMenuStats) { toggleStats(); return 0; }
-        if ((w & 0xFFF0) == kMenuDisplay) { nextDisplay(); return 0; }
-        if ((w & 0xFFF0) == kMenuAttention) { input_.releaseAll(); if (stream_) stream_->secureAttention(); return 0; }
+        if ((w & 0xFFF0) >= kMenuFullscreen && (w & 0xFFF0) < kMenuDisplay + 0x10 * kMaxMenuDisplays) { command(UINT(w & 0xFFF0)); return 0; }
         if ((w & 0xFFF0) == SC_KEYMENU && l != L' ') return 0;
         break;
     case WM_SIZE: if (stream_) stream_->resized(); return 0;
@@ -976,6 +1246,7 @@ LRESULT App::videoMessage(UINT m, WPARAM w, LPARAM l) {
             connectTyped();
         }
         else if (w == kHint) endHint();
+        else if (w == kPan) pan();
         else if (w == kStats && stream_) {
             StatsSample now = stream_->sample();
             const StatsRates rates = statsRates(statsBefore_, now);

@@ -1,5 +1,6 @@
 #pragma once
 #include "../core/Keys.h"
+#include "../core/PasteGate.h"
 #include "../core/Wire.h"
 #include "KeyboardHook.h"
 #include <windows.h>
@@ -22,6 +23,8 @@ class Input final : KeySink {
 public:
     static constexpr UINT kToggleFullscreen = WM_APP + 20; // posted to the window
     static constexpr UINT kToggleStats = WM_APP + 21;      // likewise
+    static constexpr UINT kOpenMenu = WM_APP + 22;         // likewise
+    static constexpr UINT kPasteRefused = WM_APP + 23;     // likewise: refusePaste() was right
 
     void attach(HWND window) { window_ = window; }
     // nullptr when not connected. After it returns, the previous sender is no longer used.
@@ -31,6 +34,12 @@ public:
     void capture(bool wanted);
     bool capturing() const { return hook_.active(); }
     void releaseAll();
+
+    // Between these two a paste waits; other keys do not. pastes() returns whether one had waited.
+    void holdPastes();
+    bool pastes(bool go);
+    // Whether the next paste is to be swallowed, once.
+    void refusePaste(bool on);
 
     // Returns true when the message is dealt with and must not reach DefWindowProc.
     bool keyMessage(UINT message, WPARAM w, LPARAM l);
@@ -45,11 +54,13 @@ private:
     void secureAttention() override;
     void toggleFullscreen() override;
     void toggleStats() override;
+    void openMenu() override;
     void releaseButtons();
     uint32_t nextSequence() { return ++sequence_ ? sequence_ : ++sequence_; } // 0 means "no number" to the host
 
     std::mutex mutex_;
     KeyPolicy policy_{*this};
+    PasteGate paste_;
     KeyboardHook hook_;
     InputSender* sender_ = nullptr;
     HWND window_ = nullptr;

@@ -5,7 +5,7 @@
 namespace viewer {
 namespace {
 
-constexpr size_t kMaxReply = 4 * 1024 * 1024;
+constexpr size_t kMaxReply = 4 * 1024 * 1024, kMaxRequest = kMaxReply;
 constexpr char kKeyCookie[] = "tr_direct", kMarkCookie[] = "tr_device";
 
 std::string systemMessage(DWORD code) {
@@ -163,6 +163,7 @@ HostClient::Result HostClient::status(RemoteStatus& out, std::string& detail) {
     if (!doc.isObject() || !doc["displays"].isArray()) { detail = "Unexpected response"; return Result::Refused; }
     out = {};
     out.name = doc.root().str("name");
+    out.speaker = doc.root().boolean("speaker");
     doc["codecs"].forEachArray([&](tv::JsonVal v) { out.h265 |= v.str() == "H265"; });
     doc["displays"].forEachArray([&](tv::JsonVal v) {
         RemoteDisplay d;
@@ -225,6 +226,47 @@ HostClient::Result HostClient::offer(const std::string& json, std::string& sessi
 
 void HostClient::end(const std::string& sessionId) {
     if (!sessionId.empty()) request(L"DELETE", "/api/sessions/" + sessionId, nullptr);
+}
+
+std::unique_ptr<HostClient> HostClient::another() const {
+    auto other = std::make_unique<HostClient>(address_);
+    other->cookies_ = cookies_;
+    if (other->session_) WinHttpSetTimeouts(other->session_.get(), 5000, 5000, 5000, 5000);
+    return other;
+}
+
+int HostClient::offerSound(const std::string& sessionId, const std::string& sdp, std::string& answer) {
+    const std::string body = "{\"sdp\":" + jsonString(sdp) + "}";
+    const Reply reply = request(L"POST", "/api/sessions/" + sessionId + "/audio", &body);
+    const auto doc = tv::JsonDoc::parse(reply.body);
+    if (doc.isObject()) answer = doc.root().str("sdp");
+    return reply.status;
+}
+
+int HostClient::changeStream(const std::string& sessionId, const std::string& json) {
+    return request(L"POST", "/api/sessions/" + sessionId + "/stream", &json).status;
+}
+
+int HostClient::setSpeaker(const std::string& sessionId, bool on) {
+    const std::string body = on ? "{\"on\":true}" : "{\"on\":false}";
+    return request(L"POST", "/api/sessions/" + sessionId + "/speaker", &body).status;
+}
+
+int HostClient::clipboard(std::string& text) {
+    const Reply reply = request(L"GET", "/api/clipboard", nullptr);
+    if (reply.status != 200) return reply.status;
+    const auto doc = tv::JsonDoc::parse(reply.body);
+    text = doc.isObject() ? doc.root().str("text") : std::string();
+    return reply.status;
+}
+
+int HostClient::setClipboard(const std::string& text) {
+    std::string body;
+    body.reserve(text.size() * 6 + 16);
+    body = "{\"text\":";
+    body += jsonString(text);
+    body += '}';
+    return text.size() > kMaxClipboard || body.size() > kMaxRequest ? 413 : request(L"POST", "/api/clipboard", &body).status;
 }
 
 } // namespace viewer
