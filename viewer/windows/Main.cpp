@@ -34,6 +34,7 @@ struct Options {
     std::wstring address, display;
     bool fullscreen = false, h264 = true, h265 = true;
     bool resume = false; // the address is from before an update: closing the session does not end the program
+    bool moved = false;  // this is the copy just put in the user's own folder
     int fps = 0;
 };
 
@@ -46,6 +47,7 @@ Options readOptions() {
         auto value = [&] { return i + 1 < n ? std::wstring(args[++i]) : std::wstring(); };
         if (a == L"--address") o.address = value();          // a code or password is never taken from here:
         else if (a == L"--resume") { o.address = value(); o.resume = true; }
+        else if (a == L"--moved") o.moved = true;
         else if (a == L"--display") o.display = value();     // other programs can read a command line
         else if (a == L"--fps") o.fps = _wtoi(value().c_str());
         else if (a == L"--codec") { const auto c = value(); o.h264 = c != L"h265"; o.h265 = c != L"h264"; }
@@ -169,7 +171,7 @@ public:
     int run();
 
 private:
-    static constexpr UINT kOutcome = WM_APP + 50, kUpdateLooked = WM_APP + 51, kUpdateFound = WM_APP + 52, kRun = WM_APP + 53;
+    static constexpr UINT kOutcome = WM_APP + 50, kUpdateLooked = WM_APP + 51, kUpdateFound = WM_APP + 52, kRun = WM_APP + 53, kMoved = WM_APP + 54;
     static_assert(kConnect == IDOK);
     static constexpr UINT_PTR kTick = 1, kRetry = 2, kHint = 3, kStats = 4, kUpdateWait = 5, kPan = 6;
     static constexpr int kMaxRetries = 6;
@@ -183,6 +185,14 @@ private:
     void showStatus();
     std::wstring updateNotice() const;
     int updateButtons() const;
+    std::wstring whyNot(const UpdateResult& result) const;
+    bool canMove() const;
+    bool canElevate() const;
+    UpdateOffer offer() const;
+    void elevate();
+    void moveAndUpdate();
+    void moved();
+    void openOther();
     void title(const wchar_t* state = nullptr);
     void hint(const wchar_t* text);
     void drawHint();
@@ -288,7 +298,16 @@ private:
     enum class Gate { None, Waiting, Asking, Updating } gate_ = Gate::None;
     const std::string running_ = tv::update::fileVersion(exe_); // exe_ may become newer than this process
     std::string newer_;                                         // a version that is newer than running_
-    UpdateResult::Kind failure_ = UpdateResult::Nothing;        // why newer_ could not be had
+    UpdateResult failure_;                                      // why newer_ could not be had
+    const std::wstring installed_ = installedViewerPath();      // where a viewer goes that cannot stay where it is
+    std::string elsewhere_;                                     // the version there, if newer than this one, and not turned down
+    std::thread mover_;
+    UpdateResult move_;       // written by mover_
+    bool moving_ = false;     // mover_ is at work
+    bool elevating_ = false;  // moving_ with administrator rights, staying where it is
+    const bool elevatable_ = mayElevate(exe_);
+    std::wstring restartExe_; // what restart() starts, if not exe_
+    std::string restartHash_; // what it must be, if that is known
     bool fetched_ = false;                                      // exe_ is newer_: it only takes a restart
     std::optional<uint64_t> checkedAt_;
     std::atomic<bool> urgent_ = false; // the user waits for the download
@@ -331,7 +350,7 @@ bool App::createWindows() {
         {L"STATIC", tr(L"6자리 코드 또는 원격 비밀번호", L"6-character code or remote password"), 0, kSecretLabel},
         {L"EDIT", L"", WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL | ES_PASSWORD, kSecret},
         {L"BUTTON", tr(L"접속", L"Connect"), WS_TABSTOP | BS_DEFPUSHBUTTON, IDOK},
-        {L"STATIC", L"", 0, kStatus},
+        {L"STATIC", L"", SS_EDITCONTROL, kStatus}, // breaks a long path too
         {L"BUTTON", L"", WS_TABSTOP, kUpdateYes},
         {L"BUTTON", L"", WS_TABSTOP, kUpdateNo},
         {L"STATIC", tr(L"Lewis Orton의 TailRemote를 바탕으로 만들었습니다(AGPL-3.0). 공식 TailRemote가 아니며, 보증은 없습니다.",
@@ -360,17 +379,37 @@ bool App::createWindows() {
 void App::layoutDialog() {
     const UINT dpi = GetDpiForWindow(dialog_);
     const bool recent = !recent_.list().empty();
-    const std::wstring notice = updateNotice();
-    const int buttons = updateButtons();
-    const ConnectLayout layout = connectLayout(recent, int(dpi), !notice.empty(), buttons);
-    SetDlgItemTextW(dialog_, kUpdateYes, gate_ == Gate::Asking ? tr(L"업데이트하고 접속", L"Update and connect") : tr(L"다시 시작", L"Restart"));
-    SetDlgItemTextW(dialog_, kUpdateNo, tr(L"그냥 접속", L"Just connect"));
-    ShowWindow(GetDlgItem(dialog_, kUpdateYes), buttons ? SW_SHOWNA : SW_HIDE);
-    ShowWindow(GetDlgItem(dialog_, kUpdateNo), buttons == 2 ? SW_SHOWNA : SW_HIDE);
     NONCLIENTMETRICSW metrics{sizeof(metrics)};
     SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0, dpi);
     const HFONT old = font_;
     font_ = CreateFontIndirectW(&metrics.lfMessageFont);
+    // As tall as what the status says.
+    int more = 0;
+    wchar_t status[1200]{};
+    if (GetDlgItemTextW(dialog_, kStatus, status, 1200)) {
+        RECT needed{0, 0, MulDiv(348, int(dpi), 96), 0};
+        const HDC measure = CreateCompatibleDC(nullptr);
+        const HGDIOBJ before = SelectObject(measure, font_);
+        DrawTextW(measure, status, -1, &needed, DT_CALCRECT | DT_WORDBREAK | DT_EDITCONTROL | DT_EXPANDTABS | DT_NOPREFIX);
+        SelectObject(measure, before);
+        DeleteDC(measure);
+        more = (std::max)(0, MulDiv(int(needed.bottom), 96, int(dpi)) + 4 - 54);
+    }
+    const UpdateOffer offered = offer();
+    const int buttons = updateButtons();
+    const ConnectLayout layout = connectLayout(recent, int(dpi), more, buttons);
+    const wchar_t* const elevated = tr(L"관리자 권한으로 업데이트", L"Update as administrator");
+    const wchar_t* const move = tr(L"내 폴더로 옮겨서 업데이트", L"Move and update");
+    SetDlgItemTextW(dialog_, kUpdateYes, offered == UpdateOffer::Ask         ? tr(L"업데이트하고 접속", L"Update and connect")
+                                        : offered == UpdateOffer::Restart   ? tr(L"다시 시작", L"Restart")
+                                        : offered == UpdateOffer::OpenOther ? tr(L"새 버전 열기", L"Open the new one")
+                                        : offered == UpdateOffer::Move      ? move
+                                                                            : elevated);
+    SetDlgItemTextW(dialog_, kUpdateNo, offered == UpdateOffer::Ask         ? tr(L"그냥 접속", L"Just connect")
+                                       : offered == UpdateOffer::OpenOther ? tr(L"이대로 계속", L"Keep this one")
+                                                                           : move);
+    ShowWindow(GetDlgItem(dialog_, kUpdateYes), buttons ? SW_SHOWNA : SW_HIDE);
+    ShowWindow(GetDlgItem(dialog_, kUpdateNo), buttons == 2 ? SW_SHOWNA : SW_HIDE);
     for (const PartBox& b : layout.boxes) {
         const HWND h = GetDlgItem(dialog_, b.id);
         SendMessageW(h, WM_SETFONT, WPARAM(font_), TRUE); // first: the list box rounds its height to whole lines
@@ -400,29 +439,74 @@ void App::layoutDialog() {
     SetWindowPos(dialog_, nullptr, at.left, at.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
+// Why a new version could not be had. The number at the end is Windows' own, for whoever has to find out more.
+std::wstring App::whyNot(const UpdateResult& r) const {
+    const std::wstring page = widen(tv::update::kReleasePage);
+    const std::wstring number = r.error ? tr(L" (오류 ", L" (error ") + std::to_wstring(r.error) + L")" : L"";
+    switch (r.kind) {
+    case UpdateResult::CannotWrite: return tr(L"이 폴더에 쓸 수 없습니다.", L"This folder cannot be written to.") + number;
+    case UpdateResult::CannotReplace: return tr(L"이 드라이브에서는 실행 파일을 바꿀 수 없습니다.", L"This drive does not let the program file be replaced.") + number;
+    case UpdateResult::InUse:
+        return tr(L"다른 프로그램이 파일을 쓰고 있습니다. 열려 있는 뷰어를 모두 닫고 다시 켜 주세요.",
+                  L"Another program is using the file. Close every viewer and start it again.") + number;
+    case UpdateResult::NoSpace: return tr(L"디스크에 남은 공간이 모자랍니다.", L"There is not enough space left on the disk.") + number;
+    case UpdateResult::NoTemp: return tr(L"압축을 풀 임시 폴더를 만들지 못했습니다.", L"No temporary folder could be made to unpack in.") + number;
+    case UpdateResult::Refused:
+        return tr(L"새 버전의 서명이나 정보가 맞지 않아 설치하지 않았습니다. 지금 버전은 그대로입니다.", L"The signature or the information of the new version is wrong, so it was not installed. This version is unchanged.");
+    case UpdateResult::Damaged:
+        return tr(L"새 버전을 끝까지 받지 못했거나 받은 파일이 원본과 달라 설치하지 않았습니다. 지금 버전은 그대로입니다.", L"The new version did not arrive whole or differs from the original, so it was not installed. This version is unchanged.");
+    case UpdateResult::Failed: return tr(L"새 버전을 설치하지 못했습니다. 여기서 받아 주세요.", L"The new version could not be installed. Get it here:") + number + L"\n" + page;
+    default: return tr(L"깃허브에 연결할 수 없습니다.", L"GitHub cannot be reached.");
+    }
+}
+
+// Whether a copy of the viewer in the user's own folder would get around what stopped the update.
+bool App::canMove() const {
+    return (failure_.kind == UpdateResult::CannotWrite || failure_.kind == UpdateResult::CannotReplace) && !installed_.empty() &&
+           _wcsicmp(installed_.c_str(), exe_.c_str()) != 0;
+}
+
+bool App::canElevate() const { return failure_.kind == UpdateResult::CannotWrite && elevatable_; }
+
+UpdateOffer App::offer() const {
+    return updateOffer(gate_ == Gate::Asking, busy_ || gate_ != Gate::None, fetched_, !elsewhere_.empty(), canElevate(), canMove());
+}
+
 // What there is to say about a new version. Empty if nothing.
 std::wstring App::updateNotice() const {
     const std::wstring version = widen(newer_);
+    if (elevating_) return tr(L"윈도우 확인 창에서 허용하면 업데이트합니다...", L"Allow it in Windows' prompt, and it updates...");
+    if (moving_) return tr(L"새 버전을 받아 내 폴더에 두는 중입니다...", L"Putting the new version in your folder...");
     if (gate_ == Gate::Asking) return tr(L"새 버전 ", L"Version ") + version + tr(L"이 있습니다.", L" is available.");
     if (gate_ == Gate::Updating) return tr(L"새 버전 ", L"Downloading version ") + version + tr(L"을 받는 중입니다...", L"...");
     if (fetched_) return tr(L"새 버전 ", L"Version ") + version + tr(L"을 받았습니다.", L" has been downloaded.");
-    if (failure_ == UpdateResult::CannotWrite)
-        return tr(L"새 버전(", L"There is a new version (") + version + tr(L")이 있지만 이 폴더에 쓸 수 없습니다. 여기서 받아 주세요.\n", L"), but this folder cannot be written to. Get it here:\n") +
-               widen(tv::update::kReleasePage);
-    if (failure_ == UpdateResult::Refused)
-        return tr(L"새 버전의 서명이나 정보가 맞지 않아 설치하지 않았습니다. 지금 버전은 그대로입니다.", L"The signature or the information of the new version is wrong, so it was not installed. This version is unchanged.");
-    if (failure_ == UpdateResult::Damaged)
-        return tr(L"새 버전을 끝까지 받지 못했거나 받은 파일이 원본과 달라 설치하지 않았습니다. 지금 버전은 그대로입니다.", L"The new version did not arrive whole or differs from the original, so it was not installed. This version is unchanged.");
-    return {};
+    if (!elsewhere_.empty())
+        return tr(L"내 폴더에 더 새로운 뷰어(", L"Your folder has a newer viewer (") + widen(elsewhere_) + tr(L")가 있습니다. 그것을 열까요?", L"). Open that one?");
+    if (failure_.kind == UpdateResult::Nothing) return {};
+    if (failure_.kind == UpdateResult::Refused || failure_.kind == UpdateResult::Damaged) return whyNot(failure_);
+    std::wstring text = tr(L"새 버전(", L"There is a new version (") + version + tr(L")이 있습니다. ", L"). ") + whyNot(failure_);
+    if (failure_.kind == UpdateResult::CannotWrite || failure_.kind == UpdateResult::CannotReplace) {
+        text += L"\n" + exe_.substr(0, exe_.find_last_of(L'\\')); // on the screen only: it may hold the user's name
+        if (canElevate()) text += tr(L"\n관리자 권한: 여기에 두며, 업데이트할 때마다 윈도우 확인 창이 나옵니다.", L"\nAdministrator: stays here; Windows asks at every update.");
+        if (canMove() && canElevate()) text += tr(L"\n내 폴더: 한 번만 옮기면 됩니다.", L"\nMy folder: move once, and that is all.");
+        if (!canMove() && !canElevate()) text += tr(L"\n여기서 받아 주세요.\n", L"\nGet it here:\n") + widen(tv::update::kReleasePage);
+    }
+    return text;
 }
 
 int App::updateButtons() const {
-    if (gate_ == Gate::Asking) return 2;
-    return fetched_ && !busy_ && gate_ == Gate::None ? 1 : 0;
+    switch (offer()) {
+    case UpdateOffer::None: return 0;
+    case UpdateOffer::Ask:
+    case UpdateOffer::OpenOther:
+    case UpdateOffer::ElevateOrMove: return 2;
+    default: return 1;
+    }
 }
 
 void App::showStatus() {
     const std::wstring notice = updateNotice();
+    // (layoutDialog reads it back to see how tall it is)
     SetWindowTextW(GetDlgItem(dialog_, kStatus), (message_ + (message_.empty() || notice.empty() ? L"" : L"\n") + notice).c_str());
     layoutDialog();
 }
@@ -577,7 +661,7 @@ bool App::fetchedAlready() {
     if (!tv::update::isNewerVersion(there, running_)) return false;
     newer_ = there;
     fetched_ = true;
-    failure_ = UpdateResult::Nothing;
+    failure_ = {};
     return true;
 }
 
@@ -600,12 +684,12 @@ void App::lookForUpdate(UpdateMoment moment) {
 }
 
 void App::updateFound() {
-    if (newer_ != found_) failure_ = UpdateResult::Nothing;
+    if (newer_ != found_) failure_ = {};
     newer_ = found_;
     checkedAt_ = GetTickCount64();
     if (gate_ != Gate::Waiting) return;
     KillTimer(video_, kUpdateWait);
-    if (failure_ != UpdateResult::Nothing) { // it could not be had before, and the reason is on show
+    if (failure_.kind != UpdateResult::Nothing || !elsewhere_.empty()) { // no question: the reason or the other one is on show
         gate_ = Gate::None;
         return connectTyped();
     }
@@ -626,9 +710,9 @@ void App::updateLooked() {
     if (update_.kind == UpdateResult::Ready) {
         newer_ = update_.version;
         fetched_ = true;
-        failure_ = UpdateResult::Nothing;
+        failure_ = {};
     } else if (!fetchedAlready() && update_.kind != UpdateResult::Nothing) {
-        failure_ = update_.kind;
+        failure_ = update_;
         if (!update_.version.empty()) newer_ = update_.version;
     }
     if (gate_ == Gate::Waiting) { // no newer version, or no way to tell
@@ -636,14 +720,14 @@ void App::updateLooked() {
         gate_ = Gate::None;
         return connectTyped();
     }
-    if (gate_ == Gate::Updating) {
+    if (gate_ == Gate::Updating && !moving_) {
         if (fetched_) return restart(resumeAt_);
         gate_ = Gate::None;
         EnableWindow(GetDlgItem(dialog_, IDOK), TRUE);
-        if (failure_ == UpdateResult::Nothing) newer_.clear(); // ask again after the next look
+        if (failure_.kind == UpdateResult::Nothing) newer_.clear(); // ask again after the next look
         return say(tr(L"업데이트하지 못했습니다. 접속을 누르면 지금 버전으로 접속합니다.", L"Could not update. Press Connect to go on with this version."));
     }
-    if (gate_ == Gate::Asking && failure_ != UpdateResult::Nothing) { // no use asking any more
+    if (gate_ == Gate::Asking && failure_.kind != UpdateResult::Nothing) { // no use asking any more
         gate_ = Gate::None;
         return say(tr(L"접속을 누르면 지금 버전으로 접속합니다.", L"Press Connect to go on with this version."));
     }
@@ -660,7 +744,7 @@ void App::startFromDialog() {
         return connectTyped();
     }
     fetchedAlready();
-    switch (beforeConnect(!newer_.empty() && failure_ == UpdateResult::Nothing, checkedAt_, GetTickCount64())) {
+    switch (beforeConnect(!newer_.empty() && failure_.kind == UpdateResult::Nothing && elsewhere_.empty(), checkedAt_, GetTickCount64())) {
     case BeforeConnect::Connect: return connectTyped();
     case BeforeConnect::Ask:
         gate_ = Gate::Asking;
@@ -693,7 +777,85 @@ void App::updateOrNot(int button) {
         if (button == kUpdateYes) return updateAndConnect();
         gate_ = Gate::None;
         connectTyped();
-    } else if (button == kUpdateYes && fetched_ && !busy_ && gate_ == Gate::None) restart({});
+        return;
+    }
+    // Only ever by the user's own press: nothing else brings up Windows' prompt.
+    switch (offer()) {
+    case UpdateOffer::Restart: if (button == kUpdateYes) restart({}); break;
+    case UpdateOffer::OpenOther:
+        if (button == kUpdateYes) return openOther();
+        elsewhere_.clear(); // keep this one
+        showStatus();
+        if (!options_.address.empty()) startFromDialog();
+        break;
+    case UpdateOffer::ElevateOrMove: button == kUpdateYes ? elevate() : moveAndUpdate(); break;
+    case UpdateOffer::Elevate: if (button == kUpdateYes) elevate(); break;
+    case UpdateOffer::Move: if (button == kUpdateYes) moveAndUpdate(); break;
+    default: break;
+    }
+}
+
+// The same program, started with administrator rights, updates this file where it is. This one stays as it is and,
+// if that worked, starts the new file itself, without those rights.
+void App::elevate() {
+    if (mover_.joinable()) mover_.join();
+    gate_ = Gate::Updating;
+    moving_ = elevating_ = true;
+    updateUntil_ = ULLONG_MAX;
+    EnableWindow(GetDlgItem(dialog_, IDOK), FALSE);
+    say(L"");
+    mover_ = std::thread([this, owner = dialog_] {
+        move_ = updateElevated(exe_, owner, [this] { return updateStopped(); });
+        PostMessageW(video_, kMoved, 0, 0);
+    });
+}
+
+void App::openOther() {
+    if (newerViewerAt(installed_, running_).empty()) { // it has gone meanwhile
+        elsewhere_.clear();
+        return showStatus();
+    }
+    restartExe_ = installed_;
+    restart({});
+}
+
+// The folder of this viewer cannot be written to, so the new one goes where it can, with a shortcut to it. Nothing
+// here is deleted, and nobody is asked for more rights.
+void App::moveAndUpdate() {
+    if (mover_.joinable()) mover_.join();
+    gate_ = Gate::Updating;
+    moving_ = true;
+    updateUntil_ = ULLONG_MAX;
+    EnableWindow(GetDlgItem(dialog_, IDOK), FALSE);
+    say(L"");
+    mover_ = std::thread([this] {
+        move_ = installViewer(installed_, running_, [this] { return updateStopped(); });
+        if (move_.kind == UpdateResult::Ready)
+            for (const std::wstring& folder : {startMenuFolder(), desktopFolder()})
+                if (!folder.empty()) makeShortcut(folder + L"\\" + kShortcutName, installed_);
+        PostMessageW(video_, kMoved, 0, 0);
+    });
+}
+
+void App::moved() {
+    mover_.join();
+    moving_ = false;
+    if (std::exchange(elevating_, false)) {
+        if (fetchedAlready()) return restart({}); // the file says so, not only the exit code
+        gate_ = Gate::None;
+        EnableWindow(GetDlgItem(dialog_, IDOK), TRUE);
+        if (move_.kind == UpdateResult::Cancelled) return say(L""); // the user said no: back to what was offered
+        if (move_.kind == UpdateResult::Ready) move_.kind = UpdateResult::Failed;
+        return say(tr(L"업데이트하지 못했습니다. ", L"Could not update. ") + whyNot(move_));
+    }
+    if (move_.kind == UpdateResult::Ready) {
+        restartExe_ = installed_;
+        restartHash_ = move_.sha256;
+        return restart({});
+    }
+    gate_ = Gate::None;
+    EnableWindow(GetDlgItem(dialog_, IDOK), TRUE);
+    say(tr(L"옮기지 못했습니다. ", L"Could not move. ") + whyNot(move_));
 }
 
 // run() starts the new version once everything of this one is put away.
@@ -1148,6 +1310,7 @@ LRESULT App::videoMessage(UINT m, WPARAM w, LPARAM l) {
     case kOutcome: finished(std::unique_ptr<Outcome>(reinterpret_cast<Outcome*>(l))); return 0;
     case kUpdateLooked: updateLooked(); return 0;
     case kUpdateFound: updateFound(); return 0;
+    case kMoved: moved(); return 0;
     case kRun: (*std::unique_ptr<std::function<void()>>(reinterpret_cast<std::function<void()>*>(l)))(); return 0;
     case Stream::kReady: {
         if (!ours) return 0;
@@ -1299,13 +1462,22 @@ int App::run() {
     if (!createWindows()) return 1;
     // Right after a restart the old program may still be running from the file it left, so give it a moment.
     bool replaced = removeReplacedViewer(exe_);
-    for (int i = 0; !replaced && i < 20 && GetFileAttributesW((exe_ + L".update-old").c_str()) != INVALID_FILE_ATTRIBUTES; ++i) {
+    // In a closed folder only an update with more rights can delete it, so there is nothing to wait for.
+    for (int i = 0; !replaced && !elevatable_ && i < 20 && hasReplacedViewer(exe_); ++i) {
         Sleep(50);
         replaced = removeReplacedViewer(exe_);
     }
     if (replaced) say(widen(tv::update::fileVersion(exe_)) + tr(L" 버전으로 업데이트했습니다.", L" is installed now."));
+    if (options_.moved) {
+        const bool linked = GetFileAttributesW((startMenuFolder() + L"\\" + kShortcutName).c_str()) != INVALID_FILE_ATTRIBUTES;
+        say(widen(running_) + tr(L" 버전을 내 폴더에 두었습니다. 앞으로는 ", L" is now in your folder. From now on use ") +
+            (linked ? tr(L"시작 메뉴나 바탕 화면의 OptiRemote를 쓰세요.", L"OptiRemote in the Start menu or on the desktop.") : exe_) +
+            tr(L" 예전 파일은 지우지 않았습니다.", L" The old file was not deleted."));
+    }
+    if (!installed_.empty() && _wcsicmp(installed_.c_str(), exe_.c_str()) != 0) elsewhere_ = newerViewerAt(installed_, running_);
+    if (!elsewhere_.empty()) showStatus();
     ShowWindow(dialog_, SW_SHOW);
-    if (!options_.address.empty()) startFromDialog();
+    if (!options_.address.empty() && elsewhere_.empty()) startFromDialog(); // with another one on offer, that question first
     else {
         SetFocus(GetDlgItem(dialog_, recent_.list().empty() ? kAddress : kRecent));
         lookForUpdate(UpdateMoment::Start);
@@ -1323,6 +1495,10 @@ int App::run() {
         if (sessionId_.empty()) sessionId_ = late->sessionId;
     }
     if (client_) client_->end(sessionId_);
+    if (mover_.joinable()) { // closed while moving: stop that
+        updateUntil_ = 0;
+        mover_.join();
+    }
     // Whoever always connects at once and then closes the window gets updates too: now it is in nobody's way.
     updateUntil_ = GetTickCount64() + 20000;
     if (updater_.joinable()) {
@@ -1330,10 +1506,14 @@ int App::run() {
         updateDone_ = update_.kind != UpdateResult::Cancelled;
     }
     if (restart_) {
-        std::wstring command = restartCommand(exe_, *restart_, !options_.address.empty() && !options_.resume);
+        const std::wstring& target = restartExe_.empty() ? exe_ : restartExe_;
+        std::wstring command = restartCommand(target, *restart_, !options_.address.empty() && !options_.resume, !restartHash_.empty());
         STARTUPINFOW si{sizeof(si)};
         PROCESS_INFORMATION pi{};
-        if (!CreateProcessW(exe_.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
+        // Another file than our own is checked once more, and cannot be changed until it runs.
+        tv::update::LockedFile program;
+        if ((!restartExe_.empty() && !holdViewer(target, restartHash_, program)) ||
+            !CreateProcessW(target.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
             MessageBoxW(nullptr, tr(L"다시 시작하지 못했습니다. 프로그램을 직접 실행해 주세요.", L"Could not restart. Start the program yourself."), L"OptiRemote", MB_OK | MB_ICONWARNING);
             return 1;
         }
@@ -1348,6 +1528,15 @@ int App::run() {
 } // namespace
 
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
+    int count = 0;
+    LPWSTR* arguments = CommandLineToArgvW(GetCommandLineW(), &count);
+    const bool apply = arguments && isApplyCommand(count, arguments);
+    LocalFree(arguments);
+    if (apply) { // no window, nothing from whoever started us: see updateElevated
+        SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
+        SetDllDirectoryW(L"");
+        return int(applyUpdate(ownPath()));
+    }
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     timeBeginPeriod(1);
     App app(readOptions());

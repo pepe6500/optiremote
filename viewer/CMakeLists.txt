@@ -34,9 +34,11 @@ add_library(viewer_windows STATIC
 )
 target_include_directories(viewer_windows PUBLIC ../windows/host PRIVATE ../windows/host/json)
 target_compile_definitions(viewer_windows PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE _WIN32_WINNT=0x0A00)
-target_link_libraries(viewer_windows PUBLIC viewer_core tailrtc_viewer avrt bcrypt d3d11 dxgi dxguid mfuuid winhttp crypt32 ole32 user32 normaliz version)
+target_link_libraries(viewer_windows PUBLIC viewer_core tailrtc_viewer avrt bcrypt d3d11 dxgi dxguid mfuuid winhttp crypt32 ole32 shell32 user32 normaliz version)
 
 add_executable(OptiRemoteViewer WIN32 windows/Main.cpp ../windows/Packaging/Icon.rc)
+# Its DLLs come from System32 only, never from beside it: it may be started with administrator rights to update itself.
+target_link_options(OptiRemoteViewer PRIVATE /DEPENDENTLOADFLAG:0x800)
 target_link_libraries(OptiRemoteViewer PRIVATE viewer_windows bcrypt gdi32 imm32 ole32 shell32 winmm)
 tv_add_version_rc(OptiRemoteViewer "OptiRemote Viewer" "OptiRemoteViewer" "OptiRemoteViewer.exe")
 

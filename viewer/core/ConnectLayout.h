@@ -18,13 +18,13 @@ struct ConnectLayout {
     std::vector<PartBox> boxes; // a part that is not here is hidden
 };
 
-// In pixels. With no recent hosts, the window is only as tall as the parts for a new one need. A notice about a new
-// version takes room below the status, and so do its buttons, of which there are none, one or two.
-inline ConnectLayout connectLayout(bool recent, int dpi, bool notice = false, int buttons = 0) {
+// In pixels. With no recent hosts, the window is only as tall as the parts for a new one need. A long status takes
+// more room, given at 96 dpi, and so do the buttons about a new version, of which there are none, one or two.
+inline ConnectLayout connectLayout(bool recent, int dpi, int more = 0, int buttons = 0) {
     std::vector<PartBox> boxes;
     const int top = recent ? 150 : 0;
     if (recent) boxes = {{kRecentLabel, 16, 16, 348, 18}, {kRecent, 16, 36, 348, 80}, {kRemove, 234, 122, 130, 26}};
-    const int said = notice ? 72 : 0, row = buttons ? 36 : 0;
+    const int said = more, row = buttons ? 36 : 0;
     for (const PartBox& b : {PartBox{kAddressLabel, 16, 16, 348, 18}, {kAddress, 16, 36, 348, 26}, {kSecretLabel, 16, 74, 348, 18}, {kSecret, 16, 94, 348, 26},
                          {kConnect, 16, 136, 348, 30}, {kStatus, 16, 178, 348, 54 + said}, {kNotice, 16, 236 + said + row, 348, 34}})
         boxes.push_back({b.id, b.x, b.y + top, b.w, b.h});

@@ -1,6 +1,7 @@
 // The viewer changes its own exe only for a whole release of ours, and has the old one back if that fails.
 #include "../../windows/tests/UpdateFixture.h"
 #include "../windows/Update.h"
+#include "../core/UpdatePolicy.h"
 #include <vector>
 
 using namespace fixture;
@@ -156,7 +157,7 @@ void testRollback(const std::wstring& root) {
 
     // While somebody has the exe open without letting others rename it, nothing happens to it.
     const HANDLE held = CreateFileW(place.exe.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
-    CHECK(held != INVALID_HANDLE_VALUE && tryUpdate(place) == UpdateResult::CannotWrite && place.untouched());
+    CHECK(held != INVALID_HANDLE_VALUE && tryUpdate(place) == UpdateResult::InUse && place.untouched());
     CloseHandle(held);
 }
 
@@ -172,7 +173,7 @@ void testReadOnlyFolder(const std::wstring& root, const std::string& good) {
     allow(L"D:P(A;;0x1200a9;;;WD)"); // read and execute
     const UpdateResult result = viewer::updateViewer(place.exe, nullptr);
     allow(L"D:P(A;;FA;;;WD)");
-    CHECK(result.kind == UpdateResult::CannotWrite && result.version == "1.0.3" && place.untouched());
+    CHECK(result.kind == UpdateResult::CannotWrite && result.error == ERROR_ACCESS_DENIED && result.version == "1.0.3" && place.untouched());
     CHECK(world().server.asked(World::path("1.0.3")) == 0);
 }
 
@@ -192,6 +193,121 @@ void testTogether(const std::wstring& root, const std::string& good) {
     CHECK(viewer::removeReplacedViewer(place.exe) && place.files() == 1);
 }
 
+bool there(const std::wstring& path) { return GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES; }
+
+// A viewer left open through two updates still runs from the name the first one gave it.
+void testOldViewerLeftOpen(const std::wstring& root, const std::string& good, const std::string& next) {
+    const Place place(fs::join(root, L"left open"));
+    const std::wstring old = place.exe + L".update-old";
+    // Not names we give, so not ours to delete.
+    const std::wstring others[] = {old + L".bak", old + L"-keep", old + L"-0123456789ABCDEF", old + L"-0123456789abcde"};
+    for (const std::wstring& other : others) CHECK(CopyFileW(place.exe.c_str(), other.c_str(), TRUE));
+    CHECK(!viewer::hasReplacedViewer(place.exe) && !viewer::removeReplacedViewer(place.exe));
+
+    const std::wstring name = L"optiremote-update-open-" + std::to_wstring(GetCurrentProcessId());
+    const HANDLE stop = CreateEventW(nullptr, TRUE, FALSE, name.c_str());
+    const PROCESS_INFORMATION open = run(place.exe, L"--wait " + name, root);
+    world().release("1.0.1", kFile, good);
+    CHECK(tryUpdate(place) == UpdateResult::Ready);
+    world().release("1.0.2", kFile, next);
+    CHECK(tryUpdate(place) == UpdateResult::Ready && update::fileVersion(place.exe) == "1.0.2");
+    CHECK(there(old) && update::fileVersion(old) == "1.0.0" && place.files() == 3 + 4);
+    SetEvent(stop);
+    CHECK(end(open) == 0);
+    for (int i = 0; i < 50 && viewer::hasReplacedViewer(place.exe); ++i) {
+        viewer::removeReplacedViewer(place.exe);
+        Sleep(100);
+    }
+    CHECK(!viewer::hasReplacedViewer(place.exe) && place.files() == 1 + 4);
+    for (const std::wstring& other : others) CHECK(there(other));
+    CloseHandle(stop);
+}
+
+void testReasons(const std::wstring& root, const std::string& good) {
+    CHECK(viewer::kindOfError(ERROR_ACCESS_DENIED) == UpdateResult::CannotWrite);
+    CHECK(viewer::kindOfError(ERROR_WRITE_PROTECT) == UpdateResult::CannotWrite);
+    CHECK(viewer::kindOfError(ERROR_SHARING_VIOLATION) == UpdateResult::InUse);
+    CHECK(viewer::kindOfError(ERROR_DISK_FULL) == UpdateResult::NoSpace);
+    CHECK(viewer::kindOfError(ERROR_INVALID_FUNCTION) == UpdateResult::CannotReplace);
+    CHECK(viewer::kindOfError(ERROR_CRC) == UpdateResult::Failed);
+    if (fs::isCurrentProcessElevated()) return; // then it unpacks in the machine's temporary folder
+    const Place place(fs::join(root, L"no temp"));
+    world().release("1.0.1", kFile, good);
+    wchar_t tmp[MAX_PATH]{}, temp[MAX_PATH]{};
+    GetEnvironmentVariableW(L"TMP", tmp, MAX_PATH);
+    GetEnvironmentVariableW(L"TEMP", temp, MAX_PATH);
+    const std::wstring nowhere = fs::join(root, L"not here");
+    SetEnvironmentVariableW(L"TMP", nowhere.c_str());
+    SetEnvironmentVariableW(L"TEMP", nowhere.c_str());
+    const UpdateResult result = viewer::updateViewer(place.exe, nullptr);
+    SetEnvironmentVariableW(L"TMP", tmp);
+    SetEnvironmentVariableW(L"TEMP", temp);
+    CHECK(result.kind == UpdateResult::NoTemp && result.error != 0 && place.untouched());
+}
+
+void testMove(const std::wstring& root, const std::string& good, const std::string& next) {
+    const std::wstring home = fs::join(root, L"home"), target = fs::join(fs::join(fs::join(home, L"Programs"), L"OptiRemote"), L"OptiRemoteViewer.exe");
+    CHECK(viewer::newerViewerAt(target, "1.0.0").empty());
+    world().release("1.0.1", kFile, good);
+    CHECK(viewer::installViewer(target, "1.0.1", nullptr).kind == UpdateResult::Nothing && !there(home));
+    UpdateResult result = viewer::installViewer(target, "1.0.0", nullptr);
+    CHECK(result.kind == UpdateResult::Ready && result.version == "1.0.1" && result.sha256.size() == 64);
+    CHECK(update::fileVersion(target) == "1.0.1");
+    result = viewer::installViewer(target, "1.0.0", nullptr); // there already
+    CHECK(result.kind == UpdateResult::Ready && !viewer::hasReplacedViewer(target));
+    {
+        update::LockedFile program;
+        CHECK(viewer::holdViewer(target, result.sha256, program));
+    }
+    {
+        update::LockedFile program;
+        CHECK(!viewer::holdViewer(target, std::string(64, '0'), program));
+    }
+    CHECK(viewer::newerViewerAt(target, "1.0.0") == "1.0.1" && viewer::newerViewerAt(target, "1.0.1").empty());
+
+    const std::wstring name = L"optiremote-update-moved-" + std::to_wstring(GetCurrentProcessId());
+    const HANDLE stop = CreateEventW(nullptr, TRUE, FALSE, name.c_str());
+    const PROCESS_INFORMATION open = run(target, L"--wait " + name, root);
+    world().release("1.0.2", kFile, next);
+    CHECK(viewer::installViewer(target, "1.0.0", nullptr).kind == UpdateResult::Ready && update::fileVersion(target) == "1.0.2");
+    SetEvent(stop);
+    CHECK(end(open) == 0);
+    CloseHandle(stop);
+
+    // Not through a link, and nothing is made at the other end of one.
+    const std::wstring real = fs::join(root, L"elsewhere"), link = fs::join(root, L"link");
+    wchar_t system[MAX_PATH];
+    GetSystemDirectoryW(system, MAX_PATH);
+    CHECK(CreateDirectoryW(real.c_str(), nullptr));
+    CHECK(end(run(fs::join(system, L"cmd.exe"), L"/c mklink /J \"" + link + L"\" \"" + real + L"\"", root)) == 0);
+    const std::wstring through = fs::join(fs::join(link, L"made"), L"OptiRemoteViewer.exe");
+    result = viewer::installViewer(through, "1.0.0", nullptr);
+    CHECK(result.kind == UpdateResult::Failed && result.error == ERROR_REPARSE_POINT_ENCOUNTERED && !there(fs::join(real, L"made")));
+    CHECK(CopyFileW(target.c_str(), fs::join(real, L"v.exe").c_str(), TRUE));
+    CHECK(viewer::newerViewerAt(fs::join(link, L"v.exe"), "1.0.0").empty());
+    CHECK(RemoveDirectoryW(link.c_str()));
+
+    const std::wstring shortcut = fs::join(fs::join(root, L"menu"), viewer::kShortcutName);
+    CHECK(viewer::makeShortcut(shortcut, target) && viewer::makeShortcut(shortcut, target) && !read(shortcut).empty());
+}
+
+// The two ways out of a folder this user cannot write to. Nothing here asks for more rights.
+void testElevation(const std::wstring& root, const std::string& good) {
+    const Place place(fs::join(root, L"elevate"));
+    CHECK(!viewer::mayElevate(place.exe)); // anybody could put another file there
+    CHECK(!viewer::mayElevate(L"\\\\server\\share\\viewer.exe"));
+    wchar_t system[MAX_PATH];
+    GetSystemDirectoryW(system, MAX_PATH);
+    CHECK(viewer::mayElevate(fs::join(system, L"cmd.exe")) == !fs::isCurrentProcessElevated());
+
+    world().release("1.0.1", kFile, good);
+    unsigned kind = 99;
+    unsigned long error = 99;
+    CHECK(viewer::readApplyExitCode(viewer::applyUpdate(place.exe), kind, error));
+    CHECK(kind == UpdateResult::Ready && error == 0 && update::fileVersion(place.exe) == "1.0.1");
+    CHECK(viewer::readApplyExitCode(viewer::applyUpdate(place.exe), kind, error) && kind == UpdateResult::Nothing);
+}
+
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
@@ -209,12 +325,19 @@ int wmain(int argc, wchar_t** argv) {
     makeViewer(program, 1, 0, 1);
     const std::string good = zipOf(root, L"OptiRemoteViewer.exe");
     CHECK(DeleteFileW(program.c_str()));
+    makeViewer(program, 1, 0, 2);
+    const std::string next = zipOf(root, L"OptiRemoteViewer.exe");
+    CHECK(DeleteFileW(program.c_str()));
 
     testRefusals(root, good);
     testWhileRunning(root, good);
     testRollback(root);
     testReadOnlyFolder(root, good);
     testTogether(root, good);
+    testOldViewerLeftOpen(root, good, next);
+    testReasons(root, good);
+    testMove(root, good, next);
+    testElevation(root, good);
     fs::removeAll(root);
     std::puts("viewer update: all passed");
     return 0;
