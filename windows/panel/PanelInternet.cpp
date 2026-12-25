@@ -133,9 +133,12 @@ void layoutInternet(int cardTop) {
     putScrollable(NetCertificate, kLeft, cardTop + p.address + 24, besideQr, kLine);
     putScrollable(NetHomeAddress, kLeft, cardTop + p.address + 24 + kLine, besideQr, kLine);
     putScrollable(NetQrBtn, width - kLeft - 88, cardTop + p.address + 2, 88, 88);
+    // The longer words of some languages are cut short in a narrow window.
+    const int wanted = buttonWidth(NetCopyBtn) + 20 + buttonWidth(NetSettings) + buttonWidth(NetRetry), room = full - 16;
     int x = kLeft;
     for (int id : {NetCopyBtn, NetSettings, NetRetry}) {
-        const int w = id == NetCopyBtn ? buttonWidth(id) + 20 : buttonWidth(id);
+        int w = id == NetCopyBtn ? buttonWidth(id) + 20 : buttonWidth(id);
+        if (wanted > room) w = w * room / wanted;
         putScrollable(id, x, cardTop + p.buttons, w, 30);
         x += w + 8;
     }

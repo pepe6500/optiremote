@@ -32,7 +32,6 @@ struct Internet {
 };
 Internet readInternet(tv::JsonVal answer);
 
-// The words come in Korean and English; every other language gets English.
 enum class Say {
     Title, SubtitleOff, SubtitleAddress, SubtitleCertificate, SubtitleOpen, SubtitleConnectedFmt, SubtitleAttention,
     Unsupported, Tab, Settings, Retry, Copy, SignOutEveryone,

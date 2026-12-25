@@ -30,16 +30,26 @@ constexpr const char* kOn = R"({"enabled":true,"state":"on","step":"","provider"
   "minPasswordLength":12,"sessions":0,"loginsHeldUp":false,"problems":[],
   "logins":[{"at":1767225600,"ok":true,"from":"203.0.113.x"},{"at":1767225500,"ok":false,"from":"203.0.113.x"},
             {"at":1767225400,"ok":false,"from":"203.0.113.x"},{"at":1767225300,"ok":false,"from":"198.51.100.x"}]})";
+constexpr const char* kLanguages[] = {"en", "zh-Hans", "zh-Hant", "ja", "ko", "de", "fr", "es", "pt"};
 } // namespace
 
 int main() {
     for (int i = 0; i < int(Say::Count); ++i) {
-        const auto en = say("en", Say(i)), ko = say("ko", Say(i));
-        CHECK(!en.empty() && !ko.empty());
-        CHECK(say("de", Say(i)) == en);
-        // Both languages have to fill in the same values.
-        for (const wchar_t* token : {L"{n}", L"{date}", L"{ip}", L"{time}", L"{detail}", L"{provider}", L"{from}", L"{text}"})
-            CHECK(has(en, token) == has(ko, token));
+        const auto en = say("en", Say(i));
+        CHECK(!en.empty() && say("xx", Say(i)) == en);
+        for (const char* language : kLanguages) {
+            const auto text = say(language, Say(i));
+            CHECK(!text.empty() && !has(text, L"\uFFFD"));
+            // Every language has to fill in the same values.
+            for (const wchar_t* token : {L"{n}", L"{date}", L"{ip}", L"{time}", L"{detail}", L"{provider}", L"{from}", L"{text}"})
+                CHECK(has(en, token) == has(text, token));
+        }
+    }
+    // Whatever language the panel can be set to has words of its own here.
+    for (const auto& option : tv::i18n::allOptions()) {
+        const auto code = tv::i18n::resolveLanguage(option.code);
+        CHECK(std::find(std::begin(kLanguages), std::end(kLanguages), code) != std::end(kLanguages));
+        CHECK(code == "en" || say(code, Say::SubtitleOff) != say("en", Say::SubtitleOff));
     }
 
     // --- A host that does not know the feature, and one that has it off -----------------------------------------------
@@ -52,7 +62,7 @@ int main() {
     // --- On -----------------------------------------------------------------------------------------------------------
     auto on = from(kOn);
     CHECK(on.enabled && on.ready() && on.logins.size() == 4);
-    for (const char* language : {"en", "ko"}) {
+    for (const char* language : kLanguages) {
         const auto text = describe(on, language);
         CHECK(text.subtitle == say(language, Say::SubtitleOpen) && text.trouble.empty());
         CHECK(finished(text.certificate) && has(text.certificate, L"2026-0"));
@@ -76,7 +86,7 @@ int main() {
     on.step = "address";
     CHECK(describe(on, "en").subtitle == say("en", Say::SubtitleAddress));
     on.state = "attention";
-    for (const char* language : {"en", "ko"}) {
+    for (const char* language : kLanguages) {
         std::set<std::wstring> seen;
         for (const char* provider : {"duckdns", "cloudflare"}) {
             for (const char* code : {"password-needed", "password-recheck", "token-unreadable", "provider-unreachable", "token-rejected",
@@ -102,7 +112,7 @@ int main() {
     }
 
     // --- Refused changes -------------------------------------------------------------------------------------------------
-    for (const char* language : {"en", "ko"}) {
+    for (const char* language : kLanguages) {
         std::set<std::wstring> reasons;
         for (const char* code : {"domain-invalid", "token-missing", "token-invalid", "terms", "port-invalid", "port-taken", "password-needed",
                                  "password-short", "password-domain", "password-common", "password-sequence", "password-repeats",
