@@ -17,10 +17,11 @@
 #include <string>
 #include <thread>
 
+namespace tv::internet { class Gate; }
 namespace tv::host_detail {
 using Req = http::Request;
 using Res = http::Response;
-struct Active { std::string owner, hostIP, clientId; bool direct = false; std::shared_ptr<Session> session; };
+struct Active { std::string owner, hostIP, clientId; bool direct = false; std::shared_ptr<Session> session; bool internet = false; };
 using SessionMap = tv::FlatMap<std::string, Active>;
 struct AuthFailures {
     tv::FlatMap<std::string, std::vector<std::chrono::steady_clock::time_point>> byPeer;
@@ -50,6 +51,9 @@ struct HostState {
     pwa_sessions_t passwordSessions{};
     AuthFailures passwordFailures;
     std::mutex passwordKdfMutex;
+    // Set while internet access is looked after. The first returns why this password (empty: none) will not do.
+    std::function<std::string(std::string_view password)> passwordObjection;
+    std::function<void(const std::string& verifier, std::string_view password)> passwordReplaced;
     Rtc rtc;
     Transfer transfer;
     updater::RemoteManager updaterMgr;
@@ -113,10 +117,13 @@ bool passwordSatisfiedLocked(HostState& state, const Req& r);
 void registerPasswordRoutes(http::Server& server, HostState& state, bool persist);
 std::string loadPasswordVerifier();
 bool savePasswordVerifier(const std::string& verifier, std::string* err = nullptr);
+// Puts a new verifier (empty: none) in place and signs out everyone who used the old password.
+bool replacePassword(HostState& state, const std::string& verifier, std::string_view password, bool persist, std::string* err);
 void registerDirectAuth(http::Server& srv, HostState& state);
 void expireAuthFailures(HostState& state);
-void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state);
-void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state);
+// `gate` is set on the internet listener only. There it decides whose request it is, in place of codes and addresses.
+void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state, const internet::Gate* gate = nullptr);
+void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state, const internet::Gate* gate = nullptr);
 void registerPeersRoute(http::Server& server, HostState& state, ProgressiveDiscovery& progDisc,
                         std::atomic<bool>& quitting, std::function<void()> onLocalRequest = {});
 } // namespace tv::host_detail

@@ -19,7 +19,7 @@
     <string name="address_example" translatable="false">192.168.0.10</string>
     <string name="code">Access code (6 characters)</string>
     <string name="code_example" translatable="false">ABC123</string>
-    <string name="password_later">This is a Tailscale address. The remote password is asked on the next screen, and the app does not save it.</string>
+    <string name="password_later">The remote password is asked on the next screen, and the app does not save it.</string>
     <string name="connect">Connect</string>
 
     <string name="address_missing">Type the PC address.</string>

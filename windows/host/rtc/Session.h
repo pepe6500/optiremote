@@ -44,12 +44,18 @@ struct SessionDiag {
     uint64_t connectedAtMs = 0;
 };
 
+// UDP ports a session may use. 0: any free one.
+struct UdpPortRange {
+    uint16_t first = 0, last = 0;
+};
+
 class Session {
 public:
     Session(Rtc&, Display, int fps, int maxBitrate, bool showCursor = false,
-            Input::InputSink inputSink = nullptr, void* inputSinkCtx = nullptr);
+            Input::InputSink inputSink = nullptr, void* inputSinkCtx = nullptr, UdpPortRange ports = {});
     ~Session();
     bool valid() const { return transport_ != nullptr; }
+    bool portsTaken() const { return portsTaken_; }
 
     bool updateStream(std::optional<int> fps, std::optional<int> maxBitrate,
                       std::optional<bool> showCursor = std::nullopt, std::string* err = nullptr);
@@ -61,7 +67,7 @@ public:
                 std::string& sdpOut, std::string& errOut,
                 const std::string& codec = "", const std::string& preferredCodec = "",
                 bool direct = false, int hevcLevel = 0, int maxWidth = 0, int maxHeight = 0,
-                bool hdr = false);
+                bool hdr = false, const std::string& alternativeIp = {});
     std::shared_ptr<StreamStats> stats = std::make_shared<StreamStats>();
     SessionDiag diagnostics() const;
     bool expired() const;
@@ -88,6 +94,7 @@ private:
     Display display_;
     Input input_;
     tailrtc_t* transport_ = nullptr;
+    bool portsTaken_ = false;
     tailrtc_video_codec_t negotiatedCodec_ = TAILRTC_CODEC_H264;
     CaptureFitPolicy fitPolicy_{};
     std::unique_ptr<VideoPipeline> video_;

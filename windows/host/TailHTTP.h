@@ -6,6 +6,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -51,10 +52,36 @@ struct Response {
     uint64_t fileSize{};
     std::function<bool(const Sink&)> provider;
     const std::atomic<bool>* stopFlag = nullptr;
+    // Longest time the whole answer may take to leave. 0: only each send on its own is limited.
+    DWORD sendBudgetMs = 0;
     void set_header(std::string key, std::string value) { headers[std::move(key)] = std::move(value); }
     void set_content(std::string data, std::string type);
     bool file(const std::wstring& path, std::string type);
     bool file(HANDLE handle, std::string type);
+};
+
+// Encryption on top of an accepted socket. The server keeps owning the socket.
+class Tunnel {
+public:
+    virtual ~Tunnel() = default;
+    // Bytes read, or 0 and below when the connection ended or `budgetMs` ran out.
+    virtual int read(char* out, int size, DWORD budgetMs) = 0;
+    // `deadline` is in GetTickCount64 time. 0: none.
+    virtual bool write(const char* data, size_t size, ULONGLONG deadline) = 0;
+    virtual void finish() = 0;
+};
+using TunnelFactory = std::function<std::unique_ptr<Tunnel>(SOCKET, DWORD budgetMs)>;
+
+struct Limits {
+    size_t headerBytes = 65536;
+    size_t bodyBytes = 0;    // For bodies a route takes whole. 0: the route checks for itself.
+    DWORD handshakeMs = 10000;
+    DWORD headerMs = 30000;
+    DWORD idleMs = 30000;
+    size_t connections = 64;
+    size_t perAddress = 0;   // 0: no limit
+    size_t strangers = 0;    // Connections from addresses `known` does not vouch for. 0: no limit
+    std::function<bool(const std::string& address)> known;
 };
 
 class Server {
@@ -72,6 +99,9 @@ public:
     void Post(std::string path, StreamHandler h) { routes.push_back({"POST", std::move(path), {}, std::move(h)}); }
     void set_pre_routing_handler(PreRoute h) { pre = std::move(h); }
     void mount(const std::wstring& path);
+    // Both have to be set before the first connection.
+    void encrypt(TunnelFactory factory) { tunnels = std::move(factory); }
+    void restrict(Limits next) { limits = std::move(next); }
     int bind_to_any_port(const char* address) { return bind(address, 0); }
     bool bind_to_port(const char* address, int port) { return bind(address, port) > 0; }
     void listen_after_bind();
@@ -79,7 +109,8 @@ public:
 private:
     struct Route { std::string method, path; Handler handler; StreamHandler stream; };
     int bind(const char*, int);
-    void serve(SOCKET, std::string, int);
+    void serve(SOCKET, const std::string&, int);
+    bool roomFor(const std::string& address, bool stranger) const;
     bool staticFile(const std::string&, Response&) const;
     std::wstring root;
     std::vector<Route> routes;
@@ -89,6 +120,9 @@ private:
     std::atomic<bool> stopping_{false};
     std::mutex mutex;
     std::condition_variable done;
-    std::vector<SOCKET> workers;
+    struct Worker { SOCKET socket; std::string address; bool stranger; };
+    std::vector<Worker> workers;
+    TunnelFactory tunnels;
+    Limits limits;
 };
 } // namespace tv::http

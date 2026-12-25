@@ -159,9 +159,16 @@ add_library(host STATIC
   host/VirtualDisplay.cpp
   host/VirtualDisplayPackage.cpp
   ../shared/PasswordAuth.c
+  host/internet/Acme.cpp
+  host/internet/DnsProvider.cpp
+  host/internet/InternetAccess.cpp
+  host/internet/InternetGate.cpp
+  host/internet/KeyVault.cpp
+  host/internet/TlsServer.cpp
+  host/internet/WebRequest.cpp
 )
 target_include_directories(host PUBLIC ../shared)
-target_link_libraries(host PUBLIC rtc winhttp wtsapi32 wintrust version setupapi cfgmgr32 newdev windowscodecs powrprof)
+target_link_libraries(host PUBLIC rtc winhttp dnsapi ncrypt secur32 wtsapi32 wintrust version setupapi cfgmgr32 newdev windowscodecs powrprof)
 
 add_executable(TailRemote WIN32
   host/Main.cpp
@@ -304,12 +311,22 @@ if(TAILREMOTE_BUILD_TESTS)
   target_link_libraries(test_peers_auth PRIVATE host)
   add_test(NAME test_peers_auth COMMAND test_peers_auth)
 
+  add_executable(test_internet_gate tests/test_internet_gate.cpp)
+  target_link_libraries(test_internet_gate PRIVATE host)
+  target_compile_definitions(test_internet_gate PRIVATE TV_WEB_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../web" TV_VERSION_TEXT="${TV_NUMERIC_VERSION}")
+  add_test(NAME test_internet_gate COMMAND test_internet_gate)
+
+  add_executable(test_internet_access tests/test_internet_access.cpp)
+  target_link_libraries(test_internet_access PRIVATE host)
+  target_compile_definitions(test_internet_access PRIVATE TV_WEB_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../web")
+  add_test(NAME test_internet_access COMMAND test_internet_access)
+
   add_executable(test_wgc_seh tests/test_wgc_seh.cpp)
   target_link_libraries(test_wgc_seh PRIVATE media)
   add_test(NAME test_wgc_seh COMMAND test_wgc_seh)
 
   if(MSVC)
-    foreach(_tv_test test_json test_capture_fit test_software_pipeline test_encoder_async test_transfer_path test_miniqr test_tailopus test_lzma_bcj test_wake_on_lan test_direct_network test_input test_tailnet_serve test_session_bitrate test_transfer_download test_privileged_boundaries test_password_auth test_peers_auth test_wgc_seh)
+    foreach(_tv_test test_json test_capture_fit test_software_pipeline test_encoder_async test_transfer_path test_miniqr test_tailopus test_lzma_bcj test_wake_on_lan test_direct_network test_input test_tailnet_serve test_session_bitrate test_transfer_download test_privileged_boundaries test_password_auth test_peers_auth test_internet_gate test_internet_access test_wgc_seh)
       target_compile_options(${_tv_test} PRIVATE /utf-8)
     endforeach()
   endif()

@@ -326,6 +326,28 @@ bool passwordSatisfiedLocked(HostState& state, const Req& r) {
            pwa_session_check(&state.passwordSessions, ip.c_str(), token.c_str(), GetTickCount64());
 }
 
+bool replacePassword(HostState& state, const std::string& verifier, std::string_view password, bool persist, std::string* err) {
+    if (persist && !savePasswordVerifier(verifier, err)) return false;
+    // Everyone signed in with the old password has to sign in again.
+    std::vector<std::shared_ptr<Session>> closed;
+    {
+        std::lock_guard lock(state.mutex);
+        state.passwordVerifier = verifier;
+        pwa_session_clear(&state.passwordSessions);
+        state.passwordFailures.clear();
+        for (auto it = state.sessions.begin(); it != state.sessions.end();) {
+            if (it->second.direct) {
+                ++it;
+                continue;
+            }
+            closed.push_back(std::move(it->second.session));
+            it = state.sessions.erase(it);
+        }
+    }
+    if (state.passwordReplaced) state.passwordReplaced(verifier, password);
+    return true;
+}
+
 void registerPasswordRoutes(http::Server& server, HostState& state, bool persist) {
     // Sign in from another tailnet device.
     server.Post("/api/auth/password", [&state](const Req& r, Res& res) {
@@ -378,40 +400,24 @@ void registerPasswordRoutes(http::Server& server, HostState& state, bool persist
         auto bodyDoc = parseBody(r.body);
         if (!bodyDoc || !bodyDoc.root().isObject()) return replyError(res, "Expected a JSON object", 400);
         const bool clear = bodyDoc.root().boolean("clear", false);
-        std::string next;
+        std::string next, password;
+        if (!clear && bodyDoc.root()["password"].isString()) password = bodyDoc.root().str("password");
         if (!clear) {
-            std::string password;
-            if (bodyDoc.root()["password"].isString()) password = bodyDoc.root().str("password");
             if (!pwa_password_acceptable(password.data(), password.size())) {
                 return replyError(res, "Use at least 8 characters.", 400);
             }
             char verifier[PWA_VERIFIER_CAP];
             const bool made = pwa_make_verifier(password.data(), password.size(), verifier);
-            pwa_wipe(password.data(), password.size());
             if (!made) return replyError(res, "Could not protect the password.", 500);
             next = verifier;
         }
+        if (state.passwordObjection) {
+            if (auto objection = state.passwordObjection(password); !objection.empty()) return replyError(res, objection, 400);
+        }
         std::string saveErr;
-        if (persist && !savePasswordVerifier(next, &saveErr)) {
-            return replyError(res, saveErr.empty() ? "Could not save the password." : saveErr, 500);
-        }
-        // Everyone signed in with the old password has to sign in again.
-        std::vector<std::shared_ptr<Session>> closed;
-        {
-            std::lock_guard lock(state.mutex);
-            state.passwordVerifier = next;
-            pwa_session_clear(&state.passwordSessions);
-            state.passwordFailures.clear();
-            for (auto it = state.sessions.begin(); it != state.sessions.end();) {
-                if (it->second.direct) {
-                    ++it;
-                    continue;
-                }
-                closed.push_back(std::move(it->second.session));
-                it = state.sessions.erase(it);
-            }
-        }
-        closed.clear();
+        const bool saved = replacePassword(state, next, password, persist, &saveErr);
+        pwa_wipe(password.data(), password.size());
+        if (!saved) return replyError(res, saveErr.empty() ? "Could not save the password." : saveErr, 500);
         auto doc = MutJsonDoc::object();
         doc.root().set("ok", true).set("passwordSet", !next.empty());
         reply(res, doc);

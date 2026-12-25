@@ -8,6 +8,7 @@
 #include "SettingsStore.h"
 #include "VirtualDisplay.h"
 #include "WinFs.h"
+#include "internet/InternetAccess.h"
 #include <algorithm>
 #include <charconv>
 #include <cmath>
@@ -160,6 +161,10 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
     }
     state.restorePending = state.physicalModes;
     if (!test) state.passwordVerifier = loadPasswordVerifier();
+    if (options && !options->password.empty()) {
+        char verifier[PWA_VERIFIER_CAP]{};
+        if (pwa_make_verifier(options->password.data(), options->password.size(), verifier)) state.passwordVerifier = verifier;
+    }
 
     http::Server server;
     if (!server.wsaOk()) {
@@ -535,6 +540,10 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
         }
         // Release revoked Direct sessions after both locks.
     });
+    std::unique_ptr<internet::Access> internetAccess;
+    if (!test) internetAccess = std::make_unique<internet::Access>(state, internet::depsForThisPc());
+    else if (options && options->internet) internetAccess = std::make_unique<internet::Access>(state, *options->internet);
+    if (internetAccess) internetAccess->registerRoutes(server);
     if (state.port == 0) state.port = server.bind_to_any_port("127.0.0.1");
     else if (!server.bind_to_port("127.0.0.1", state.port)) state.port = -1;
     if (state.port <= 0) {
@@ -548,6 +557,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
             directBindPending.store(true, std::memory_order_release);
         }
     }
+    if (internetAccess) internetAccess->start();
     rtc.startHevcProbe();
     if (test) refresh();
     std::jthread maintenance([&](std::stop_token stop){
@@ -656,6 +666,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
     });
     if (options && options->listening) options->listening(state.port);
     server.listen_after_bind();
+    if (internetAccess) internetAccess->stop();
     stopDirectServer();
     maintenance.request_stop();
     maintenance.join();
