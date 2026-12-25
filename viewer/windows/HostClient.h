@@ -1,5 +1,6 @@
 #pragma once
 #include "../core/Address.h"
+#include "WakeOnLAN.h"
 #include <windows.h>
 #include <winhttp.h>
 #include <atomic>
@@ -25,6 +26,7 @@ struct RemoteStatus {
     bool displayModes = false, virtualDisplays = false; // it can change the size of its displays, and add one
     bool virtualDriver = false;                         // adding one needs no driver to be installed first
     std::vector<RemoteDisplay> displays;
+    std::vector<tv::LanInterface> lan; // its network cards
 };
 
 // Talks to a host's HTTP API exactly as its web page does, so every check the host makes on a browser applies here.

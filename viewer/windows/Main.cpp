@@ -5,6 +5,7 @@
 #include "../core/StreamChoice.h"
 #include "../core/UpdatePolicy.h"
 #include "../core/View.h"
+#include "../core/Wake.h"
 #include "Input.h"
 #include "Menu.h"
 #include "SignIn.h"
@@ -214,6 +215,11 @@ private:
     void matchRecent();
     void pickRecent(int index);
     void removeRecent();
+    const RecentHost* chosen();
+    void showWake();
+    void wake();
+    void stopWaking();
+    void woken(Waking how);
 
     void startFromDialog();
     void connectTyped();
@@ -311,8 +317,10 @@ private:
     UpdateResult update_;                    // written by updater_
     std::string found_;                      // likewise, before it posts kUpdateFound
     bool updateDone_ = false;                // the last look was not cut short
-    // What the connect window is doing about a new version before a session.
-    enum class Gate { None, Waiting, Asking, Updating } gate_ = Gate::None;
+    // What the connect window is doing before a session: about a new version, or about a PC that is asleep.
+    enum class Gate { None, Waiting, Asking, Updating, Waking } gate_ = Gate::None;
+    std::shared_ptr<std::atomic<bool>> stopWaking_; // set it, and the thread that wakes the PC ends by itself
+    std::wstring otherNetwork_;                     // said about that PC, if it is so
     const std::string running_ = tv::update::fileVersion(exe_); // exe_ may become newer than this process
     std::string newer_;                                         // a version that is newer than running_
     UpdateResult failure_;                                      // why newer_ could not be had
@@ -367,6 +375,7 @@ bool App::createWindows() {
         {L"STATIC", tr(L"6자리 코드 또는 원격 비밀번호", L"6-character code or remote password"), 0, kSecretLabel},
         {L"EDIT", L"", WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL | ES_PASSWORD, kSecret},
         {L"BUTTON", tr(L"접속", L"Connect"), WS_TABSTOP | BS_DEFPUSHBUTTON, IDOK},
+        {L"BUTTON", L"", WS_TABSTOP, kWake},
         {L"STATIC", L"", SS_EDITCONTROL, kStatus}, // breaks a long path too
         {L"BUTTON", L"", WS_TABSTOP, kUpdateYes},
         {L"BUTTON", L"", WS_TABSTOP, kUpdateNo},
@@ -432,7 +441,7 @@ void App::layoutDialog() {
         SendMessageW(h, WM_SETFONT, WPARAM(font_), TRUE); // first: the list box rounds its height to whole lines
         SetWindowPos(h, nullptr, b.x, b.y, b.w, b.h, SWP_NOZORDER | SWP_NOACTIVATE);
     }
-    for (int id : {kRecentLabel, kRecent, kRemove}) ShowWindow(GetDlgItem(dialog_, id), recent ? SW_SHOWNA : SW_HIDE);
+    for (int id : {kRecentLabel, kRecent, kRemove, kWake}) ShowWindow(GetDlgItem(dialog_, id), recent ? SW_SHOWNA : SW_HIDE);
     int widest = 0;
     const HWND list = GetDlgItem(dialog_, kRecent);
     const HDC dc = GetDC(list);
@@ -526,6 +535,7 @@ void App::showStatus() {
     // (layoutDialog reads it back to see how tall it is)
     SetWindowTextW(GetDlgItem(dialog_, kStatus), (message_ + (message_.empty() || notice.empty() ? L"" : L"\n") + notice).c_str());
     layoutDialog();
+    showWake();
 }
 
 bool App::typedAddress(Address& out) {
@@ -560,6 +570,7 @@ void App::matchRecent() {
     while (i < all.size() && !(valid && all[i].address == typed)) ++i;
     SendDlgItemMessageW(dialog_, kRecent, LB_SETCURSEL, i < all.size() ? WPARAM(i) : WPARAM(-1), 0);
     EnableWindow(GetDlgItem(dialog_, kRemove), i < all.size());
+    showWake();
 }
 
 void App::pickRecent(int index) {
@@ -570,7 +581,7 @@ void App::pickRecent(int index) {
 
 void App::removeRecent() {
     const int index = int(SendDlgItemMessageW(dialog_, kRecent, LB_GETCURSEL, 0, 0));
-    if (busy_ || index < 0 || size_t(index) >= recent_.list().size()) return;
+    if (busy_ || gate_ == Gate::Waking || index < 0 || size_t(index) >= recent_.list().size()) return;
     const Address gone = recent_.list()[size_t(index)].address;
     const bool saved = recent_.forget(gone);
     if (client_ && client_->address() == gone) client_.reset(); // its key is gone too
@@ -583,6 +594,63 @@ void App::removeRecent() {
     SendDlgItemMessageW(dialog_, kRemove, BM_SETSTYLE, BS_PUSHBUTTON, TRUE);
     SendDlgItemMessageW(dialog_, IDOK, BM_SETSTYLE, BS_DEFPUSHBUTTON, TRUE);
     SetFocus(GetDlgItem(dialog_, recent_.list().empty() ? kAddress : kRecent));
+}
+
+// The entry of the list that the address box means.
+const RecentHost* App::chosen() {
+    Address address;
+    return typedAddress(address) ? recent_.find(address) : nullptr;
+}
+
+void App::showWake() {
+    const bool waking = gate_ == Gate::Waking;
+    const RecentHost* const host = chosen();
+    const bool known = host && !host->lan.empty();
+    SetDlgItemTextW(dialog_, kWake, waking           ? tr(L"취소", L"Cancel")
+                                    : host && !known ? tr(L"깨우기 (다음 접속 뒤부터)", L"Wake (once connected)")
+                                                     : tr(L"깨우기", L"Wake"));
+    EnableWindow(GetDlgItem(dialog_, kWake), waking || (known && !busy_ && (gate_ == Gate::None || gate_ == Gate::Asking)));
+    for (int id : {kRecent, kAddress}) EnableWindow(GetDlgItem(dialog_, id), !waking);
+    if (waking) EnableWindow(GetDlgItem(dialog_, kRemove), FALSE);
+}
+
+// Only ever by the user's own press. The same button stops it.
+void App::wake() {
+    if (gate_ == Gate::Waking) return stopWaking();
+    const RecentHost* const host = chosen();
+    if (busy_ || gate_ == Gate::Waiting || gate_ == Gate::Updating || !host || host->lan.empty()) return;
+    otherNetwork_ = onAnotherNetwork(host->lan, tv::wol::activeLanInterfaces())
+                        ? tr(L"다른 네트워크라 깨우지 못할 수 있습니다. ", L"It is on another network, so this may not wake it. ") : L"";
+    gate_ = Gate::Waking;
+    stopWaking_ = std::make_shared<std::atomic<bool>>(false);
+    EnableWindow(GetDlgItem(dialog_, IDOK), FALSE);
+    say(otherNetwork_ + tr(L"깨우는 중... 응답하면 바로 접속합니다. 2분까지 기다립니다.", L"Waking it... This connects as soon as it answers, and waits up to 2 minutes."));
+    std::thread([this, window = video_, stop = stopWaking_, address = host->address, lan = host->lan] {
+        HostClient client(address);
+        const Waking how = wakeAndWait([&] { return sendWake(wakePackets(lan, tv::wol::activeLanInterfaces())); }, [&] {
+            RemoteStatus status;
+            std::string detail;
+            return client.status(status, detail) != HostClient::Result::Unreachable;
+        }, *stop);
+        toWindow(window, [this, stop, how] { if (!*stop) woken(how); });
+    }).detach();
+}
+
+void App::stopWaking() {
+    *stopWaking_ = true;
+    gate_ = Gate::None;
+    EnableWindow(GetDlgItem(dialog_, IDOK), TRUE);
+    say(L"");
+    matchRecent();
+}
+
+void App::woken(Waking how) {
+    stopWaking();
+    // At once, and with no question about a new version: Windows soon goes back to sleep if nobody uses it.
+    if (how == Waking::Answered) return connectTyped();
+    if (how == Waking::NotSent) return say(tr(L"깨우는 신호를 보내지 못했습니다. 이 PC의 네트워크 연결을 확인해 주세요.", L"The wake signal could not be sent. Check this PC's network connection."));
+    say(otherNetwork_ + tr(L"2분 동안 응답이 없습니다. 그 PC가 이 PC와 같은 공유기에 유선으로 연결되어 있는지, BIOS와 랜 카드 설정에서 WOL이 켜져 있는지 확인해 주세요.",
+                           L"No answer for 2 minutes. Check that the PC is wired to the same router as this one, and that Wake-on-LAN is on in its BIOS and network card settings."));
 }
 
 void App::title(const wchar_t* state) {
@@ -753,7 +821,7 @@ void App::updateLooked() {
 
 // The user asked for a session: first see to a new version.
 void App::startFromDialog() {
-    if (busy_ || gate_ == Gate::Waiting || gate_ == Gate::Updating) return;
+    if (busy_ || gate_ == Gate::Waiting || gate_ == Gate::Updating || gate_ == Gate::Waking) return;
     Address address;
     if (!typedAddress(address)) return say(tr(L"주소를 확인해 주세요.", L"Check the address."));
     if (gate_ == Gate::Asking) { // Connect once more means as it is
@@ -959,7 +1027,7 @@ void App::keepKey(const SignIn& in) {
     if (!in.rejectedCode.empty()) recent_.forgetSecret(client_->address(), in.rejectedCode);
     if (in.protectedKey.empty()) return;
     protectedKey_ = in.protectedKey;
-    recent_.remember(client_->address(), in.status.name, protectedKey_, time(nullptr));
+    recent_.remember(client_->address(), in.status.name, protectedKey_, time(nullptr), in.status.lan);
 }
 
 void App::finished(std::unique_ptr<Outcome> o) {
@@ -1008,7 +1076,12 @@ void App::finished(std::unique_ptr<Outcome> o) {
         backToDialog(tr(L"호스트가 임시 공유 중이라 새 기기를 더할 수 없습니다. 공유가 끝난 뒤 다시 해 주세요.",
                         L"The host is being shared right now and adds no new devices. Try again after that ends."), true);
         break;
-    case R::Unreachable: backToDialog(tr(L"호스트에 연결할 수 없습니다. ", L"Cannot reach the host. ") + detail); break;
+    case R::Unreachable: {
+        const RecentHost* const known = recent_.find(client_->address());
+        backToDialog(tr(L"호스트에 연결할 수 없습니다. ", L"Cannot reach the host. ") + detail +
+                     (known && !known->lan.empty() ? tr(L"\n꺼졌거나 잠든 PC라면 깨우기를 눌러 주세요.", L"\nIf the PC is off or asleep, press Wake.") : L""));
+        break;
+    }
     default: backToDialog(tr(L"호스트가 거절했습니다. ", L"The host refused. ") + detail); break;
     }
 }
@@ -1407,8 +1480,10 @@ LRESULT App::dialogMessage(UINT m, WPARAM w, LPARAM l) {
     switch (m) {
     case WM_COMMAND:
         if (LOWORD(w) == IDOK) startFromDialog();
+        else if (LOWORD(w) == IDCANCEL && gate_ == Gate::Waking) stopWaking();
         else if (LOWORD(w) == IDCANCEL) DestroyWindow(video_);
         else if (LOWORD(w) == kRemove) removeRecent();
+        else if (LOWORD(w) == kWake) wake();
         else if (LOWORD(w) == kUpdateYes || LOWORD(w) == kUpdateNo) updateOrNot(LOWORD(w));
         else if (w == MAKEWPARAM(kAddress, EN_CHANGE)) {
             matchRecent();
@@ -1463,7 +1538,7 @@ LRESULT App::videoMessage(UINT m, WPARAM w, LPARAM l) {
         negotiateSound();
         lookAtSizes();
         if (first && client_->address() == streamAddress_) {
-            recent_.remember(streamAddress_, status_.name, protectedKey_, time(nullptr));
+            recent_.remember(streamAddress_, status_.name, protectedKey_, time(nullptr), status_.lan);
             if (const std::string& mark = client_->deviceMark(); !mark.empty()) recent_.keepMark(streamAddress_, protectSecret(streamAddress_, widen(mark)));
         }
         return 0;
@@ -1580,6 +1655,7 @@ LRESULT App::videoMessage(UINT m, WPARAM w, LPARAM l) {
         return 0;
     case WM_DESTROY:
         closing_ = true;
+        if (stopWaking_) *stopWaking_ = true;
         dropStream();
         ShowWindow(dialog_, SW_HIDE);
         PostQuitMessage(0);

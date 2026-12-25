@@ -450,7 +450,8 @@ void otherSizes() {
         };
     };
     host.server.Get("/api/status", answer("GET", R"({"name":"PC","displayModes":true,"virtualDisplays":true,"virtualDisplayDriverInstalled":true,"codecs":[],"displays":[)"
-                                                 R"({"id":"\\\\.\\DISPLAY1","pixelWidth":1920,"pixelHeight":1080,"primary":true,"canRestore":true},{"id":"v 1",)" + row + "}]}"));
+                                                 R"({"id":"\\\\.\\DISPLAY1","pixelWidth":1920,"pixelHeight":1080,"primary":true,"canRestore":true},{"id":"v 1",)" + row +
+                                                 R"(}],"lan":[{"mac":"02:00:5e:00:53:01","ip":"192.0.2.10","broadcast":"192.0.2.255","subnet":"192.0.2.0/24"},{"mac":"?"}]})"));
     host.server.Get("/api/displays/{id}/modes", answer("GET", R"([{"width":1920,"height":1080},{"width":1280,"height":720},{"width":0,"height":5},7])"));
     host.server.Post("/api/displays/{id}/mode", answer("POST", "{\"id\":\"v2\",\"reconnectRequired\":true," + row + "}"));
     host.server.Post("/api/displays", answer("POST", "{\"id\":\"v2\"," + row + "}"));
@@ -461,6 +462,7 @@ void otherSizes() {
     std::string detail;
     CHECK(client.status(status, detail) == R::Ok && status.displayModes && status.virtualDisplays && status.virtualDriver && status.displays.size() == 2);
     CHECK(status.displays[0].canRestore && !status.displays[0].isVirtual && status.displays[1].isVirtual && status.displays[1].height == 1440);
+    CHECK(status.lan.size() == 1 && status.lan[0] == (LanInterface{"", "02:00:5E:00:53:01", "192.0.2.10", "192.0.2.255", "192.0.2.0/24"}));
     using Size = viewer::HostClient::Size;
     std::vector<Size> sizes{{1, 1}};
     const std::string id = status.displays[0].id; // of a Windows host: with backslashes

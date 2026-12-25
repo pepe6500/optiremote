@@ -9,9 +9,14 @@ add_library(viewer_core STATIC
   core/RecentHosts.cpp
   core/Settings.cpp
   core/Sound.cpp
+  core/Wake.cpp
+  ../windows/host/I18n.cpp
+  ../windows/host/WakeOnLAN.cpp
   ../windows/host/json/Json.cpp
 )
-target_include_directories(viewer_core PUBLIC core)
+set_source_files_properties(../windows/host/WakeOnLAN.cpp PROPERTIES COMPILE_DEFINITIONS TV_WOL_NO_PEERS)
+target_link_libraries(viewer_core PUBLIC ws2_32 iphlpapi)
+target_include_directories(viewer_core PUBLIC core ../windows/host)
 target_include_directories(viewer_core PRIVATE ../windows/host/json)
 target_compile_options(viewer_core PUBLIC /utf-8)
 
@@ -32,7 +37,7 @@ add_library(viewer_windows STATIC
   ../windows/host/updater/SignedUpdate.cpp
   ../windows/host/updater/UpdateTrust.cpp
 )
-target_include_directories(viewer_windows PUBLIC ../windows/host PRIVATE ../windows/host/json)
+target_include_directories(viewer_windows PRIVATE ../windows/host/json)
 target_compile_definitions(viewer_windows PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE _WIN32_WINNT=0x0A00)
 target_link_libraries(viewer_windows PUBLIC viewer_core tailrtc_viewer avrt bcrypt d3d11 dxgi dxguid mfuuid winhttp crypt32 ole32 shell32 user32 normaliz version)
 
@@ -63,7 +68,7 @@ if(TAILREMOTE_BUILD_TESTS)
   target_link_libraries(test_viewer_sound PRIVATE viewer_windows)
   add_test(NAME test_viewer_sound COMMAND test_viewer_sound)
   # Links the host itself, whose login code it talks to, so it takes the client's sources instead of viewer_windows.
-  add_executable(test_host_client tests/test_host_client.cpp windows/HostClient.cpp windows/SignIn.cpp core/Address.cpp)
+  add_executable(test_host_client tests/test_host_client.cpp windows/HostClient.cpp windows/SignIn.cpp core/Address.cpp core/Wake.cpp)
   target_link_libraries(test_host_client PRIVATE host winhttp crypt32 normaliz)
   add_test(NAME test_host_client COMMAND test_host_client)
   add_executable(test_viewer_update tests/test_viewer_update.cpp windows/Update.cpp)

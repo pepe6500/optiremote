@@ -1,4 +1,7 @@
 // Everything the viewer decides without Windows: where keys go, what goes on the wire, when a frame is shown.
+#define NOGDI
+#define NOMINMAX
+#include <winsock2.h>
 #include "Address.h"
 #include "Bits.h"
 #include "ClipboardLink.h"
@@ -8,6 +11,7 @@
 #include "Pacer.h"
 #include "PasteGate.h"
 #include "RecentHosts.h"
+#include "Wake.h"
 #include "Settings.h"
 #include "Stats.h"
 #include "StreamChoice.h"
@@ -523,16 +527,93 @@ void recentHosts() {
         RecentHosts hosts(file);
         CHECK(hosts.forgetSecret(at("192.0.2.1"), "c2VhbGVk") && RecentHosts(file).list()[0].protectedCode.empty()); // a refused code
     }
+    {
+        // What a PC is woken by. An older viewer ignores it, and its own list, without it, is read as before.
+        const std::vector<tv::LanInterface> card{{"", "02:00:5E:00:53:01", "192.0.2.10", "192.0.2.255", "192.0.2.0/24"}}, other{{"", "02:00:5E:00:53:02", "192.0.2.10", "192.0.2.255", "192.0.2.0/24"}};
+        writeText(file, good);
+        RecentHosts hosts(file);
+        CHECK(hosts.list()[0].lan.empty());
+        CHECK(hosts.remember(at("192.0.2.1"), "A", "", 12, card) && RecentHosts(file).list()[0].lan == card);
+        CHECK(hosts.remember(at("192.0.2.1"), "A", "", 13) && RecentHosts(file).list()[0].lan == card); // it said nothing this time
+        CHECK(hosts.keepMark(at("192.0.2.1"), "bWFyaw==") && hosts.forgetSecret(at("192.0.2.1"), "c2VhbGVk") && RecentHosts(file).list()[0].lan == card);
+        CHECK(hosts.remember(at("192.0.2.1"), "A", "", 14, other) && RecentHosts(file).list()[0].lan == other); // another card
+        CHECK(hosts.remember(at("192.0.2.2"), "B", "", 15) && RecentHosts(file).list()[0].lan.empty() && RecentHosts(file).list()[1].lan == other);
+    }
+    for (const char* lan : {"7", "{}", "[]", "[3,null]", R"([{"mac":"no","ip":"192.0.2.1","broadcast":"192.0.2.255"}])", R"([{"mac":"02:00:5E:00:53:01","ip":"desk","broadcast":"192.0.2.255"}])",
+                            R"([{"mac":"02:00:5E:00:53:01","ip":"192.0.2.1","broadcast":"127.0.0.1"}])"}) {
+        writeText(file, std::string(R"({"hosts":[{"address":"192.0.2.1","name":"A","lan":)") + lan + "}]}");
+        CHECK(RecentHosts(file).list().size() == 1 && RecentHosts(file).list()[0].name == "A" && RecentHosts(file).list()[0].lan.empty());
+    }
     RecentHosts nowhere({});
     CHECK(!nowhere.remember(at("desk"), "Desk", "", 1) && nowhere.list().size() == 1);
     fs::remove_all(root);
+}
+
+// Nothing here leaves this PC: the only packets sent go to 127.0.0.1.
+void waking() {
+    using namespace std::chrono_literals;
+    using Cards = std::vector<tv::LanInterface>;
+    const Cards host{{"", "02:00:5E:00:53:01", "192.0.2.10", "192.0.2.255", "192.0.2.0/24"}};
+    const Cards wired{{"", "02:00:5E:00:53:0A", "192.0.2.20", "192.0.2.255", "192.0.2.0/24"}}, away{{"", "02:00:5E:00:53:0B", "198.51.100.7", "198.51.100.127", "198.51.100.0/25"}};
+    const std::string mac = host[0].mac;
+
+    CHECK(!onAnotherNetwork(host, wired) && onAnotherNetwork(host, away) && onAnotherNetwork(host, {}));
+    CHECK(!onAnotherNetwork(host, {away[0], wired[0]}) && !onAnotherNetwork({away[0], host[0]}, wired)); // one in common is enough
+    CHECK(!onAnotherNetwork({{"", mac, "192.0.2.10", "192.0.2.255", ""}}, wired));
+
+    using Packets = std::vector<WakePacket>;
+    CHECK((wakePackets(host, wired) == Packets{{mac, "192.0.2.20", "192.0.2.255"}, {mac, "192.0.2.20", "255.255.255.255"}}));
+    CHECK((wakePackets(host, away) == Packets{{mac, "198.51.100.7", "198.51.100.127"}, {mac, "198.51.100.7", "255.255.255.255"}, {mac, "", "192.0.2.255"}}));
+    CHECK((wakePackets(host, {}) == Packets{{mac, "", "192.0.2.255"}}) && wakePackets({}, wired).empty());
+    CHECK(wakePackets({host[0], away[0]}, {wired[0], away[0]}).size() == 8); // every card of it, through every one of ours
+
+    WSADATA data;
+    CHECK(WSAStartup(MAKEWORD(2, 2), &data) == 0);
+    const SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    sockaddr_in here{}, sender{};
+    here.sin_family = AF_INET;
+    here.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    int size = sizeof(here);
+    const DWORD patience = 5000;
+    CHECK(s != INVALID_SOCKET && bind(s, reinterpret_cast<sockaddr*>(&here), size) == 0 && getsockname(s, reinterpret_cast<sockaddr*>(&here), &size) == 0);
+    CHECK(setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&patience), sizeof(patience)) == 0);
+    CHECK(sendWake({{mac, "127.0.0.1", "127.0.0.1"}}, ntohs(here.sin_port)));
+    for (int i = 0; i < 3; ++i) {
+        uint8_t got[200]{};
+        size = sizeof(sender);
+        CHECK(recvfrom(s, reinterpret_cast<char*>(got), sizeof(got), 0, reinterpret_cast<sockaddr*>(&sender), &size) == 102 && sender.sin_addr.s_addr == here.sin_addr.s_addr);
+        const uint8_t card[6] = {0x02, 0x00, 0x5E, 0x00, 0x53, 0x01};
+        for (int k = 0; k < 102; ++k) CHECK(got[k] == (k < 6 ? 0xFF : card[k % 6]));
+    }
+    CHECK(!sendWake({}) && !sendWake({{"not a card", "127.0.0.1", "127.0.0.1"}, {mac, "127.0.0.1", "nowhere"}, {mac, "192.0.2.20", "127.0.0.1"}}, ntohs(here.sin_port)));
+    closesocket(s);
+    WSACleanup();
+
+    std::atomic<bool> stop = false;
+    int sent = 0, asked = 0;
+    const auto send = [&] { return ++sent > 0; };
+    const auto never = [&] { ++asked; return false; };
+    CHECK(wakeAndWait(send, [&] { return ++asked == 4; }, stop, 1min, 1ms) == Waking::Answered && sent == 4); // and sent again meanwhile
+    sent = asked = 0;
+    CHECK(wakeAndWait(send, [] { return true; }, stop, 1min, 1min) == Waking::Answered && sent == 1); // it was on: no waiting
+    CHECK(wakeAndWait([] { return false; }, never, stop, 1min, 1ms) == Waking::NotSent && asked == 1);
+    CHECK(wakeAndWait([] { return false; }, [] { return true; }, stop, 1min, 1ms) == Waking::Answered);
+    const auto began = std::chrono::steady_clock::now();
+    sent = asked = 0;
+    CHECK(wakeAndWait(send, never, stop, 100ms, 10ms) == Waking::NoAnswer && sent == asked && sent >= 1);
+    CHECK(std::chrono::steady_clock::now() - began >= 80ms);
+    sent = 0;
+    CHECK(wakeAndWait([&] { return ++sent < 3; }, never, stop, 100ms, 1ms) == Waking::NoAnswer); // the network went away meanwhile
+    sent = 0;
+    CHECK(wakeAndWait(send, [&] { stop = sent == 3; return stop.load(); }, stop, 1min, 1ms) == Waking::Stopped && sent == 3); // an answer after that does not count
+    CHECK(wakeAndWait(send, never, stop, 1min, 1ms) == Waking::Stopped && sent == 3);
 }
 
 void connectWindow() {
     for (const int dpi : {96, 110, 120, 144, 168, 192, 240, 288, 480}) {
         for (const bool recent : {false, true}) {
             const ConnectLayout l = connectLayout(recent, dpi);
-            CHECK(l.boxes.size() == (recent ? 10u : 7u));
+            CHECK(l.boxes.size() == (recent ? 11u : 7u));
             for (size_t i = 0; i < l.boxes.size(); ++i) {
                 const PartBox& a = l.boxes[i];
                 CHECK(a.x > 0 && a.y > 0 && a.w > 0 && a.h > 0 && a.x + a.w < l.width && a.y + a.h < l.height);
@@ -888,6 +969,7 @@ int main() {
     addresses();
     addressesReadBack();
     recentHosts();
+    waking();
     connectWindow();
     frameRates();
     labels();

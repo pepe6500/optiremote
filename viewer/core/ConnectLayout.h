@@ -7,7 +7,7 @@ namespace viewer {
 enum ConnectPart {
     kConnect = 1,
     kAddress = 101, kSecret, kStatus, kAddressLabel, kSecretLabel, kNotice,
-    kRecentLabel, kRecent, kRemove,
+    kRecentLabel, kRecent, kRemove, kWake,
     kUpdateYes, kUpdateNo, // shown only while there is something to say about a new version
 };
 
@@ -23,10 +23,10 @@ struct ConnectLayout {
 inline ConnectLayout connectLayout(bool recent, int dpi, int more = 0, int buttons = 0) {
     std::vector<PartBox> boxes;
     const int top = recent ? 150 : 0;
-    if (recent) boxes = {{kRecentLabel, 16, 16, 348, 18}, {kRecent, 16, 36, 348, 80}, {kRemove, 234, 122, 130, 26}};
+    if (recent) boxes = {{kRecentLabel, 16, 16, 348, 18}, {kRecent, 16, 36, 348, 80}, {kRemove, 234, 122, 130, 26}, {kWake, 194, 286, 170, 30}};
     const int said = more, row = buttons ? 36 : 0;
     for (const PartBox& b : {PartBox{kAddressLabel, 16, 16, 348, 18}, {kAddress, 16, 36, 348, 26}, {kSecretLabel, 16, 74, 348, 18}, {kSecret, 16, 94, 348, 26},
-                         {kConnect, 16, 136, 348, 30}, {kStatus, 16, 178, 348, 54 + said}, {kNotice, 16, 236 + said + row, 348, 34}})
+                         {kConnect, 16, 136, recent ? 170 : 348, 30}, {kStatus, 16, 178, 348, 54 + said}, {kNotice, 16, 236 + said + row, 348, 34}})
         boxes.push_back({b.id, b.x, b.y + top, b.w, b.h});
     const int y = 236 + said + top;
     if (buttons == 1) boxes.push_back({kUpdateYes, 16, y, 348, 30});

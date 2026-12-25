@@ -1,5 +1,6 @@
 #pragma once
 #include "Address.h"
+#include "WakeOnLAN.h"
 #include <cstdint>
 #include <filesystem>
 #include <string>
@@ -15,6 +16,7 @@ struct RecentHost {
     // From protectSecret(), never the key or code itself; empty if there is none. The code is from a viewer up to 0.5.1.
     std::string protectedKey, protectedCode;
     std::string protectedMark; // the same for HostClient::deviceMark(), which only internet hosts give
+    std::vector<tv::LanInterface> lan; // its network cards, to wake it by; empty if it never said
 };
 
 // The hosts connected to before, latest first, one entry for each address. Every change reads the file again first,
@@ -28,8 +30,9 @@ public:
     const RecentHost* find(const Address& address) const;
 
     // These return false if the file could not be written.
-    // An empty protectedKey keeps what the entry has. A new one takes the place of an old code too.
-    bool remember(const Address& address, std::string_view name, const std::string& protectedKey, int64_t now);
+    // An empty protectedKey or lan keeps what the entry has. A new key takes the place of an old code too.
+    bool remember(const Address& address, std::string_view name, const std::string& protectedKey, int64_t now,
+                  std::vector<tv::LanInterface> lan = {});
     bool forget(const Address& address);
     // For an address that is in the list.
     bool keepMark(const Address& address, const std::string& protectedMark);

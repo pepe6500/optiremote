@@ -1,4 +1,5 @@
 #include "HostClient.h"
+#include "../core/Wake.h"
 #include "Json.h"
 #include <cstdio>
 
@@ -200,6 +201,7 @@ HostClient::Result HostClient::status(RemoteStatus& out, std::string& detail) {
         RemoteDisplay d = readDisplay(v);
         if (!d.id.empty()) out.displays.push_back(std::move(d));
     });
+    out.lan = readLan(doc["lan"]);
     return Result::Ok;
 }
 

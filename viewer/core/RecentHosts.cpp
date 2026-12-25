@@ -1,5 +1,6 @@
 #include "RecentHosts.h"
 #include "Json.h"
+#include "Wake.h"
 #include "WholeFile.h"
 #include <algorithm>
 #include <cerrno>
@@ -54,6 +55,7 @@ void RecentHosts::reload() {
         h.protectedKey = v.str("protectedKey");
         h.protectedCode = v.str("protectedCode");
         h.protectedMark = v.str("protectedMark");
+        h.lan = readLan(v["lan"]);
         hosts_.push_back(std::move(h));
     });
 }
@@ -68,17 +70,23 @@ bool RecentHosts::save() const {
         if (!h.protectedKey.empty()) entry.set("protectedKey", h.protectedKey);
         if (!h.protectedCode.empty()) entry.set("protectedCode", h.protectedCode);
         if (!h.protectedMark.empty()) entry.set("protectedMark", h.protectedMark);
+        if (h.lan.empty()) continue;
+        auto lan = entry.addArr("lan");
+        for (const tv::LanInterface& card : h.lan)
+            lan.pushObj().set("mac", card.mac).set("ip", card.ip).set("broadcast", card.broadcast).set("subnet", card.subnet);
     }
     return writeWhole(file_, doc.dump(true));
 }
 
-bool RecentHosts::remember(const Address& address, std::string_view name, const std::string& protectedKey, int64_t now) {
+bool RecentHosts::remember(const Address& address, std::string_view name, const std::string& protectedKey, int64_t now,
+                           std::vector<tv::LanInterface> lan) {
     reload();
-    RecentHost h{address, shownName(name), now, protectedKey, {}, {}};
+    RecentHost h{address, shownName(name), now, protectedKey, {}, {}, std::move(lan)};
     if (const RecentHost* old = find(address)) {
         if (h.name.empty()) h.name = old->name;
         if (h.protectedKey.empty()) { h.protectedKey = old->protectedKey; h.protectedCode = old->protectedCode; }
         h.protectedMark = old->protectedMark;
+        if (h.lan.empty()) h.lan = old->lan;
         hosts_.erase(hosts_.begin() + (old - hosts_.data()));
     }
     hosts_.insert(hosts_.begin(), std::move(h));

@@ -9,13 +9,15 @@
 #include <ws2tcpip.h>
 #include <iphlpapi.h>
 #include <windows.h>
+#include "I18n.h"
+#include "SmallContainers.h"
+#ifndef TV_WOL_NO_PEERS // the viewer uses what does not need the host's settings or its peers
 #include <ctime>
 #include "HttpClient.h"
-#include "I18n.h"
 #include "Json.h"
 #include "SettingsStore.h"
-#include "SmallContainers.h"
 #include "Tailnet.h"
+#endif
 #else
 #include <arpa/inet.h>
 #endif
@@ -79,6 +81,7 @@ struct WsaGuard {
     ~WsaGuard() { if (active) WSACleanup(); }
 };
 
+#ifndef TV_WOL_NO_PEERS
 bool relayWakeHttp(const std::string& dns, std::string_view mac, std::string_view broadcast,
                    std::string& viaOut, std::string& errOut) {
     if (dns.empty() || dns.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-") != std::string::npos) {
@@ -113,6 +116,7 @@ bool relayWakeHttp(const std::string& dns, std::string_view mac, std::string_vie
     if (parsed.isObject()) viaOut = parsed.root().str("via");
     return true;
 }
+#endif
 #endif
 
 } // namespace
@@ -329,6 +333,7 @@ bool sendMagicPacket(std::string_view mac, std::string_view broadcast, std::stri
     return sentCount > 0 ? true : fail("Could not send Wake-on-LAN packet.", 500);
 }
 
+#ifndef TV_WOL_NO_PEERS
 std::vector<CachedPeerWol> loadCachedPeers() {
     std::vector<CachedPeerWol> out;
     auto doc = settings::read();
@@ -447,6 +452,7 @@ WakeResult wakeInterfaces(const std::vector<LanInterface>& interfaces, std::stri
     }
     return {false, false, {}, {}, "Not on " + subnets + " and no online OptiRemote peer on that LAN is available to relay Wake-on-LAN.", 409};
 }
+#endif
 
 #endif
 
