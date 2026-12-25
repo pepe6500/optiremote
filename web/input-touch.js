@@ -37,17 +37,9 @@ export function installTouchInput({
   onRemoteClipboardAction,
 }) {
   const { latched } = state;
-  const mouseDock = document.getElementById('mouseDock');
   const statsHud = document.getElementById('statsHud');
-  let dockRect = null;
   let hudRect = null;
-  const invalidateDockRect = () => { dockRect = null; };
   const invalidateHudRect = () => { hudRect = null; };
-  if (touchViewer && mouseDock) {
-    window.addEventListener('resize', invalidateDockRect, { passive: true });
-    window.visualViewport?.addEventListener('resize', invalidateDockRect, { passive: true });
-    new MutationObserver(invalidateDockRect).observe(mouseDock, { attributes: true, attributeFilter: ['hidden', 'aria-hidden'] });
-  }
   if (statsHud) {
     window.addEventListener('resize', invalidateHudRect, { passive: true });
     window.visualViewport?.addEventListener('resize', invalidateHudRect, { passive: true });
@@ -91,7 +83,6 @@ export function installTouchInput({
     const visible = Boolean(!hardwarePointer && mode() !== 'direct' && frame && viewport);
     touchCursor.hidden = !visible;
     if (!visible) {
-      if (mouseDock?.classList.contains('cursor-under')) mouseDock.classList.remove('cursor-under');
       if (statsHud?.classList.contains('cursor-near')) statsHud.classList.remove('cursor-near');
       return;
     }
@@ -101,35 +92,6 @@ export function installTouchInput({
     const cursorScale = 0.42 + 0.58 * Math.min(1, Math.max(0, (z - 1) / 2));
     touchCursor.style.transform =
       'translate3d(' + x.toFixed(1) + 'px,' + y.toFixed(1) + 'px,0) scale(' + cursorScale.toFixed(3) + ')';
-    if (mouseDock && !mouseDock.hidden && !mouseDock.classList.contains('dock-hidden')) {
-      if (!dockRect) dockRect = mouseDock.getBoundingClientRect();
-      const r = dockRect;
-      const cx = viewport.left + x;
-      const cy = viewport.top + y;
-      let under = cx >= r.left && cx <= r.right && cy >= r.top && cy <= r.bottom;
-      if (under) {
-        // Clip hit area to the 76px top corner radius.
-        const rx = Math.min(76, r.width / 2);
-        const ry = Math.min(76, r.height);
-        if (cy < r.top + ry) {
-          const leftCx = r.left + rx;
-          const rightCx = r.right - rx;
-          const archCy = r.top + ry;
-          if (cx < leftCx) {
-            const dx = (cx - leftCx) / rx;
-            const dy = (cy - archCy) / ry;
-            under = dx * dx + dy * dy <= 1;
-          } else if (cx > rightCx) {
-            const dx = (cx - rightCx) / rx;
-            const dy = (cy - archCy) / ry;
-            under = dx * dx + dy * dy <= 1;
-          }
-        }
-      }
-      mouseDock.classList.toggle('cursor-under', under);
-    } else {
-      mouseDock?.classList.remove('cursor-under');
-    }
     updateHudAvoidance(viewport.left + x, viewport.top + y);
     if (state.buttons !== 0) {
       touchCursor.classList.add('pressed');

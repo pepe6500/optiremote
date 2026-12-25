@@ -33,6 +33,8 @@ OptiRemote was first named KeyTail.
 - What is typed on an Android phone keyboard reaches the other computer letter by letter, and Korean syllable by
   syllable, instead of after a space. Later corrections by the keyboard follow, and Enter no longer arrives before the
   syllable that was being typed (`web/input-soft-keyboard.js`).
+- The mouse buttons at the bottom of the page on phones were removed, and the button that switched them, which also
+  chooses how touches work, is now called Touchpad.
 - tailrtc can also be the receiving side of a connection, in a separate library that the hosts do not
   link (`tailrtc/src/viewer*`, `tailrtc/include/tailrtc_viewer.h`).
 - On NVIDIA GPUs the Windows host calls the NVENC encoder directly instead of through Media Foundation, and uses its
