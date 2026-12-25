@@ -43,6 +43,7 @@ bool readBook(JsonVal root, Book& out) {
     list.forEachArray([&](JsonVal v) {
         Device d{v.str("id"), v.str("keyHash"), share::cleanGuestName(v.str("name")), v.i64("firstSeen"), v.i64("lastSeen")};
         d.storedSeen = d.lastSeen;
+        d.byOldCode = v.boolean("byOldCode", false);
         if (!d.id.empty() && isHash(d.keyHash) && out.devices.size() < kMaxDevices) out.devices.push_back(std::move(d));
     });
     if (auto old = root[kOldCode]; old.isObject()) {
@@ -55,8 +56,10 @@ bool readBook(JsonVal root, Book& out) {
 void writeBook(MutJsonVal root, const Book& book) {
     auto list = root.addArr(kDevices);
     for (const Device& d : book.devices) {
-        list.pushObj().set("id", d.id).set("keyHash", d.keyHash).set("name", d.name)
-                      .set("firstSeen", d.firstSeen).set("lastSeen", d.lastSeen);
+        auto item = list.pushObj();
+        item.set("id", d.id).set("keyHash", d.keyHash).set("name", d.name)
+            .set("firstSeen", d.firstSeen).set("lastSeen", d.lastSeen);
+        if (d.byOldCode) item.set("byOldCode", true);
     }
     if (book.oldCode.empty()) root.erase(kOldCode);
     else root.addObj(kOldCode).set("code", book.oldCode).set("until", book.oldCodeUntil);
@@ -166,6 +169,18 @@ bool inUseLocked(const HostState& state, const std::string& device) {
     return false;
 }
 
+// The old code can be shown any number of times, so what it adds to the list has an end and pushes nobody out.
+bool roomByOldCode(HostState& state, const std::string& name) {
+    std::lock_guard lock(state.mutex);
+    size_t all = 0, byOldCode = 0;
+    for (const Device& d : state.pairing.book.devices) {
+        if (pairing::forgetsItsKey(name) && d.name == name && !inUseLocked(state, d.id)) continue;  // addDevice() replaces it
+        ++all;
+        byOldCode += d.byOldCode;
+    }
+    return all < pairing::kMaxDevices && byOldCode < pairing::kOldCodeDevices;
+}
+
 // Makes a change on a copy, stores it, and only then lets it count. Call with pairing.changing held.
 bool change(HostState& state, const std::function<void(std::string& code, Book& book)>& edit, std::string* err) {
     std::string code;
@@ -207,8 +222,10 @@ std::string otherCode(const std::string& than) {
     return code;
 }
 
-// Adds the caller of `r` to the list. `spendCode`: with it the code is used up.
+// Adds the caller of `r` to the list. `spendCode`: the code is used up with it. Otherwise it came with the old code.
 bool addCaller(HostState& state, const Req& r, const std::string& sentName, bool spendCode, std::string& keyOut) {
+    const std::string name = pairing::deviceName(sentName, r.get_header_value("User-Agent"));
+    if (!spendCode && !roomByOldCode(state, name)) return false;
     std::string key = pairing::newKey(), id = pairing::newKey(), hash = pairing::hashKey(key);
     if (key.empty() || id.empty() || hash.empty()) return false;
     std::string next;
@@ -222,7 +239,8 @@ bool addCaller(HostState& state, const Req& r, const std::string& sentName, bool
         if (next.empty()) return false;
     }
     const int64_t now = nowOf(state);
-    Device device{id.substr(0, 16), hash, pairing::deviceName(sentName, r.get_header_value("User-Agent")), now, now};
+    Device device{id.substr(0, 16), hash, name, now, now};
+    device.byOldCode = !spendCode;
     const std::string added = device.id;
     const bool ok = change(state, [&](std::string& code, Book& book) {
         if (spendCode) code = next;
@@ -314,7 +332,12 @@ PairResult pairDevice(HostState& state, const Req& r, const std::string& typed, 
         if (!next.empty()) change(state, [&](std::string& code, Book&) { code = next; }, nullptr);
         return PairResult::Wrong;
     }
-    if (!addCaller(state, r, sentName, byCode, keyOut)) return PairResult::Failed;
+    if (!addCaller(state, r, sentName, byCode, keyOut)) {
+        if (byCode) return PairResult::Failed;
+        std::lock_guard lock(state.mutex);
+        r.device = kByOldCode;  // Goes on as before keys
+        keyOut = state.pairing.book.oldCode;
+    }
     std::lock_guard lock(state.mutex);
     clearAuthFailuresLocked(state.authFailures, peer);
     return PairResult::Ok;
@@ -353,7 +376,7 @@ CookieCheck checkDevice(HostState& state, const Req& r, const std::string& cooki
     // Exchanged where one request comes before all others, so that a page gets one key and not ten.
     if (startPage || (r.method == "GET" && r.path == "/api/status")) {
         std::lock_guard changing(state.pairing.changing);
-        // If it cannot be stored, the old code still works.
+        // Without room, or if it cannot be stored, the old code still works.
         addCaller(state, r, {}, false, out.setKey);
     }
     return out;

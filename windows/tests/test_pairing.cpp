@@ -340,6 +340,49 @@ void fromBeforeKeys() {
     }
 }
 
+// A browser that takes no cookies, or someone who read the old code, asks for the first page again and again.
+void theOldCodePushesNobodyOut() {
+    settingsWith(kOld);
+    const std::string viewer = "OptiRemoteViewer";
+    std::vector<std::string> owners, others;
+    {
+        Fixture f;
+        for (int i = 0; i < 8; ++i, ++f.now) owners.push_back(f.pair("Owner " + std::to_string(i)));
+        const auto mine = f.visit("GET", "/", kOld).cookie("tr_direct"); // the owner's own phone, by the old code
+        CHECK(mine.size() == 64);
+        owners.push_back(mine);
+        for (int i = 0; i < 60; ++i, ++f.now) {
+            const auto page = f.visit("GET", i % 2 ? "/" : "/api/status", kOld);
+            CHECK(i % 2 || page.status == 200);
+            if (const auto key = page.cookie("tr_direct"); !key.empty()) others.push_back(key);
+        }
+        CHECK(others.size() == pairing::kOldCodeDevices - 1 && f.book().devices.size() == 8 + pairing::kOldCodeDevices);
+        for (const auto& key : owners) CHECK(f.works(key));
+        CHECK(f.works(kOld)); // whoever still holds it goes on
+        const auto before = settingsText();
+        CHECK(f.visit("GET", "/api/status", kOld).status == 200 && settingsText() == before);
+        // So does a viewer that types it, and what it gets is no new key.
+        const auto typed = f.enter(kOld, {}, viewer);
+        CHECK(typed.status == 200 && typed.cookie("tr_direct") == kOld && f.book().devices.size() == 8 + pairing::kOldCodeDevices);
+    }
+    {
+        Fixture f; // still counted after a restart
+        CHECK(f.visit("GET", "/", kOld).cookie("tr_direct").empty());
+        // The owner clears one of them: one more may come.
+        CHECK(f.remove("{\"id\":\"" + f.idOf(others[0]) + "\"}"));
+        CHECK(f.visit("GET", "/", kOld).cookie("tr_direct").size() == 64 && f.visit("GET", "/", kOld).cookie("tr_direct").empty());
+    }
+    // A full list has no room for the old code, though nobody came by it. The code the PC shows still makes room.
+    settingsWith(kOld);
+    Fixture f;
+    owners.clear();
+    for (size_t i = 0; i < pairing::kMaxDevices; ++i, ++f.now) owners.push_back(f.pair("Owner " + std::to_string(i)));
+    CHECK(f.visit("GET", "/", kOld).cookie("tr_direct").empty() && f.enter(kOld, {}, viewer).status == 200);
+    for (const auto& key : owners) CHECK(f.works(key));
+    f.pair("One more");
+    CHECK(f.book().devices.size() == pairing::kMaxDevices);
+}
+
 void nothingCountsUntilItIsStored() {
     settingsWith("");
     Fixture f;
@@ -505,6 +548,7 @@ int main() {
     aYearWithoutUse();
     removingADevice();
     fromBeforeKeys();
+    theOldCodePushesNobodyOut();
     nothingCountsUntilItIsStored();
     roomForTwenty();
     guessesAreLimited();
