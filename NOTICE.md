@@ -33,8 +33,11 @@ OptiRemote was first named KeyTail.
 - The owner of a Windows PC can hand it to someone else for a short time (temporary sharing): a one-time code, a
   question on the PC before control starts, a bar that stays on top, and a fixed list of what the guest may do
   (`windows/host/share/`, `windows/panel/ShareWindow.cpp`, `windows/panel/PanelShare.*`, `web/guest*.js`).
-- On a phone keyboard that composes text, such as a Korean one, Enter no longer reaches the other computer before the
+- What is typed on an Android phone keyboard reaches the other computer letter by letter, and Korean syllable by
+  syllable, instead of after a space. Later corrections by the keyboard follow, and Enter no longer arrives before the
   syllable that was being typed (`web/input-soft-keyboard.js`).
+- The mouse buttons at the bottom of the page on phones were removed, and the button that switched them, which also
+  chooses how touches work, is now called Touchpad.
 - tailrtc can also be the receiving side of a connection, in a separate library that the hosts do not
   link (`tailrtc/src/viewer*`, `tailrtc/include/tailrtc_viewer.h`).
 - On NVIDIA GPUs the Windows host calls the NVENC encoder directly instead of through Media Foundation, and uses its
