@@ -39,6 +39,9 @@ OptiRemote was first named KeyTail.
   direct NVENC is not available or fails (`windows/host/media/Nvenc*`).
 - While the viewer is sending input, and for ten seconds after, the Windows host asks an NVIDIA GPU that it encodes on
   for full clocks. This uses more power during that time and is not done on battery (`windows/host/media/GpuBoost.*`).
+- The Windows host can be reached at an ordinary https address through the home router, without Tailscale. It gets its
+  certificate from Let's Encrypt and keeps the DNS record at DuckDNS or Cloudflare up to date. Only the remote password
+  opens it, and it is off until someone turns it on (`windows/host/internet/`, `windows/panel/*Internet*`).
 - LAN mode (Direct Network), which does not ask for that password, is never turned on by itself.
 - The hosts no longer ask upstream's server for updates. The Windows host and the viewer look for new versions in the
   releases of this repository instead, and only install what is signed with this fork's own key

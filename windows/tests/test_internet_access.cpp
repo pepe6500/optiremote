@@ -1,6 +1,7 @@
 // Internet access from end to end against stand-ins: the address behind the name, the certificate, the
 // listener and the settings. Nothing leaves this PC and nothing is written to the program's own settings.
 #include "InternetFixture.h"
+#include "InternetView.h"
 #include "Firewall.h"
 #include "I18n.h"
 #include "SettingsStore.h"
@@ -365,6 +366,12 @@ void running() {
     CHECK(status.root().i64("certificateExpiresAt") > std::time(nullptr) + 86400 * 80);
     CHECK(status.root().i64("certificateExpiresAt") - status.root().i64("certificateRenewsAt") == 86400 * 30);
     CHECK(pc.world.duckText.empty() && pc.world.issued == 1);
+    {
+        const auto seen = panel::readInternet(status.root());   // The window reads the same answer
+        CHECK(seen.supported && seen.enabled && seen.ready() && seen.state == "on" && seen.problems.empty() && seen.domain == kName);
+        CHECK(seen.insidePort == pc.port && seen.lastUdpPort - seen.firstUdpPort + 1 == kUdpPorts);
+        CHECK(panel::describe(seen, "ko").trouble == panel::say("ko", panel::Say::RecordReplaced));
+    }
 
     // Secrets stay out of the file and out of the panel's answer.
     for (const std::string& text : {pc.store.snapshot(), pc.panel().body}) {

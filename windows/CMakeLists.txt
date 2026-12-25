@@ -181,6 +181,9 @@ add_executable(TailRemote WIN32
   panel/PanelActions.cpp
   panel/PanelRender.cpp
   panel/PanelDialogs.cpp
+  panel/PanelInternet.cpp
+  panel/InternetDialog.cpp
+  panel/InternetView.cpp
   panel/PanelPopupMenu.cpp
   panel/PanelUia.cpp
   ../shared/MiniQr.c
@@ -219,6 +222,7 @@ target_link_libraries(TailRemote.Setup PRIVATE advapi32 kernel32 user32)
 option(TAILREMOTE_HTTP_TESTS "Build isolated raw TCP HTTP contract fixture" OFF)
 if(TAILREMOTE_HTTP_TESTS)
   add_executable(tailremote-http-test ../tests/windows/http-test-host.cpp Packaging/Icon.rc)
+  target_include_directories(tailremote-http-test PRIVATE tests)
   target_link_libraries(tailremote-http-test PRIVATE host)
 endif()
 
@@ -270,6 +274,11 @@ if(TAILREMOTE_BUILD_TESTS)
   target_include_directories(test_direct_code PRIVATE panel)
   add_test(NAME test_direct_code COMMAND test_direct_code)
 
+  add_executable(test_internet_view tests/test_internet_view.cpp panel/InternetView.cpp)
+  target_include_directories(test_internet_view PRIVATE panel)
+  target_link_libraries(test_internet_view PRIVATE host)
+  add_test(NAME test_internet_view COMMAND test_internet_view)
+
   add_executable(test_direct_network tests/test_direct_network.cpp)
   target_link_libraries(test_direct_network PRIVATE host)
   add_test(NAME test_direct_network COMMAND test_direct_network)
@@ -316,10 +325,15 @@ if(TAILREMOTE_BUILD_TESTS)
   target_compile_definitions(test_internet_gate PRIVATE TV_WEB_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../web" TV_VERSION_TEXT="${TV_NUMERIC_VERSION}")
   add_test(NAME test_internet_gate COMMAND test_internet_gate)
 
-  add_executable(test_internet_access tests/test_internet_access.cpp)
+  add_executable(test_internet_access tests/test_internet_access.cpp panel/InternetView.cpp)
+  target_include_directories(test_internet_access PRIVATE panel)
   target_link_libraries(test_internet_access PRIVATE host)
   target_compile_definitions(test_internet_access PRIVATE TV_WEB_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../web")
   add_test(NAME test_internet_access COMMAND test_internet_access)
+
+  # Needs a running Pebble, so ctest does not run it. See tests/windows/pebble.ps1.
+  add_executable(test_acme_pebble tests/test_acme_pebble.cpp)
+  target_link_libraries(test_acme_pebble PRIVATE host)
 
   add_executable(test_wgc_seh tests/test_wgc_seh.cpp)
   target_link_libraries(test_wgc_seh PRIVATE media)

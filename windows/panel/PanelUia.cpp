@@ -6,8 +6,10 @@ namespace panel_ui {
 namespace {
 
 std::vector<int> visibleInteractiveIds() {
-    std::vector<int> ids{TabTailscale, TabDirect, WinMinBtn, WinCloseBtn, Copy, TsOpenConsole,
-                         TsCopyAiBtn, DirPortPill, DirToggle, DirCopyAiBtn, DirCode, DirAddrCombo, DirCopyBtn, DirResetBtn};
+    std::vector<int> ids{TabTailscale, TabDirect, TabInternet, WinMinBtn, WinCloseBtn, Copy, TsOpenConsole,
+                         TsCopyAiBtn, DirPortPill, DirToggle, DirCopyAiBtn, DirCode, DirAddrCombo, DirCopyBtn, DirResetBtn,
+                         NetToggle, NetSubtitle, NetTrouble, NetUrl, NetCertificate, NetHomeAddress, NetCopyBtn, NetSettings,
+                         NetRetry, NetPortsTitle, NetPortTcp, NetPortUdp, NetPortsHint, NetLoginsTitle, NetLogins};
     for (int id = FirstPeer; id < int(controls.size()); ++id) ids.push_back(id);
     ids.insert(ids.end(), {FooterVersion, RemoteUnlock, Login});
     std::erase_if(ids, [](int id) { return id < 0 || id >= int(controls.size()) || !controls[id].visible; });
@@ -15,8 +17,10 @@ std::vector<int> visibleInteractiveIds() {
 }
 
 bool isToggleId(int id) {
-    return id == Login || id == RemoteUnlock || id == DirToggle;
+    return id == Login || id == RemoteUnlock || id == DirToggle || id == NetToggle;
 }
+
+bool isTextId(int id) { return id == DirCode || isInternetText(id); }
 
 int stablePeerRuntimeId(const std::wstring &dns) {
     uint32_t h = 2166136261u;
@@ -31,6 +35,11 @@ std::wstring automationIdFor(int id) {
     switch (id) {
     case TabTailscale:  return L"TabTailscale";
     case TabDirect:     return L"TabDirect";
+    case TabInternet:   return L"TabInternet";
+    case NetToggle:     return L"NetToggle";
+    case NetCopyBtn:    return L"NetCopyBtn";
+    case NetSettings:   return L"NetSettings";
+    case NetRetry:      return L"NetRetry";
     case Copy:          return L"Copy";
     case TsOpenConsole: return L"TsOpenConsole";
     case TsCopyAiBtn:   return L"TsCopyAiBtn";
@@ -61,6 +70,7 @@ std::wstring nameFor(int id) {
     case WinMinBtn:    return L"Minimize";
     case WinCloseBtn:  return L"Close";
     case DirToggle:    return T(tv::i18n::Key::DirectCardTitle);
+    case NetToggle:    return controls[NetTitle].text;
     case DirResetBtn:  return T(tv::i18n::Key::DirectRotateTooltip);
     case DirCode:      return T(tv::i18n::Key::DirectCodeLabel) + L": " + controls[DirCode].text;
     default: break;
@@ -77,9 +87,9 @@ std::wstring nameFor(int id) {
 }
 
 long controlTypeFor(int id) {
-    if (id == TabTailscale || id == TabDirect) return UIA_TabItemControlTypeId;
+    if (id == TabTailscale || id == TabDirect || id == TabInternet) return UIA_TabItemControlTypeId;
     if (isToggleId(id)) return UIA_CheckBoxControlTypeId;
-    if (id == DirCode) return UIA_TextControlTypeId;
+    if (isTextId(id)) return UIA_TextControlTypeId;
     return UIA_ButtonControlTypeId;
 }
 
@@ -248,7 +258,7 @@ public:
             *ppv = static_cast<IRawElementProviderSimple *>(this);
         } else if (riid == __uuidof(IRawElementProviderFragment)) {
             *ppv = static_cast<IRawElementProviderFragment *>(this);
-        } else if (riid == __uuidof(IInvokeProvider) && staticId_ != DirCode) {
+        } else if (riid == __uuidof(IInvokeProvider) && !isTextId(staticId_)) {
             *ppv = static_cast<IInvokeProvider *>(this);
         } else if (riid == __uuidof(IToggleProvider) && isToggleId(staticId_)) {
             *ppv = static_cast<IToggleProvider *>(this);
@@ -267,7 +277,7 @@ public:
     }
     HRESULT STDMETHODCALLTYPE GetPatternProvider(PATTERNID patternId, IUnknown **pRetVal) override {
         if (!pRetVal) return E_POINTER;
-        if (patternId == UIA_InvokePatternId && staticId_ != DirCode) {
+        if (patternId == UIA_InvokePatternId && !isTextId(staticId_)) {
             *pRetVal = static_cast<IInvokeProvider *>(this);
             AddRef();
             return S_OK;
@@ -302,7 +312,7 @@ public:
             break;
         case UIA_IsKeyboardFocusablePropertyId:
             pRetVal->vt = VT_BOOL;
-            pRetVal->boolVal = controls[id].enabled && id != DirCode ? VARIANT_TRUE : VARIANT_FALSE;
+            pRetVal->boolVal = controls[id].enabled && !isTextId(id) ? VARIANT_TRUE : VARIANT_FALSE;
             break;
         case UIA_HasKeyboardFocusPropertyId:
             pRetVal->vt = VT_BOOL;
@@ -390,7 +400,7 @@ public:
     HRESULT STDMETHODCALLTYPE SetFocus() override {
         int id = resolveId();
         if (id < 0) return UIA_E_ELEMENTNOTAVAILABLE;
-        if (id == DirCode) return UIA_E_INVALIDOPERATION;
+        if (isTextId(id)) return UIA_E_INVALIDOPERATION;
         if (!controls[id].enabled) return UIA_E_ELEMENTNOTENABLED;
         ::SetFocus(root_->hwnd());
         focused = id;
@@ -436,6 +446,7 @@ public:
         if (id < 0) return UIA_E_ELEMENTNOTAVAILABLE;
         bool on = (id == Login)        ? model.login
                 : (id == RemoteUnlock) ? model.remoteUnlock
+                : (id == NetToggle)    ? model.internet.enabled
                                        : model.directEnabled;
         *pRetVal = on ? ToggleState_On : ToggleState_Off;
         return S_OK;

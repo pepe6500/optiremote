@@ -68,13 +68,13 @@ ShareTab loadShareTab() {
             ERROR_SUCCESS &&
         _wcsicmp(buf, L"direct") == 0)
         return ShareTab::Direct;
-    return ShareTab::Tailscale;
+    return _wcsicmp(buf, L"internet") == 0 ? ShareTab::Internet : ShareTab::Tailscale;
 }
 
 void saveShareTab(ShareTab tab) {
     if (panel::isIsolated())
         return;
-    const wchar_t *val = tab == ShareTab::Direct ? L"direct" : L"tailscale";
+    const wchar_t *val = tab == ShareTab::Direct ? L"direct" : tab == ShareTab::Internet ? L"internet" : L"tailscale";
     RegSetKeyValueW(HKEY_CURRENT_USER, L"Software\\TailRemote", L"ShareTab", REG_SZ, val,
                     DWORD((wcslen(val) + 1) * sizeof(wchar_t)));
 }
@@ -105,6 +105,8 @@ float desiredCardHeight() {
             return 120.0f;
         return (isTailscaleHttpsRequired() || isTailscaleUnexpectedError()) ? 114.0f : 72.0f;
     }
+    if (shareTab == ShareTab::Internet)
+        return internetCardHeight();
     if (model.directEnabled)
         return (model.directError.empty() ? 182.0f : 224.0f) + float(directCodeShift());
     return model.directError.empty() ? 72.0f : 114.0f;
@@ -151,7 +153,7 @@ void startCardAnimation() {
         layout();
     }
     float targetT = model.directEnabled ? 1.0f : 0.0f;
-    bool needAnim = std::fabs(tabAnim - (shareTab == ShareTab::Direct ? 1.f : 0.f)) >= 0.01f || std::fabs(targetCardH - currentCardH) >= 0.5f || std::fabs(targetT - toggleAnim) >= 0.01f;
+    bool needAnim = std::fabs(tabAnim - float(shareTab)) >= 0.01f || std::fabs(targetCardH - currentCardH) >= 0.5f || std::fabs(targetT - toggleAnim) >= 0.01f;
     if (window && needAnim) {
         if (animQpcFreq.QuadPart == 0)
             QueryPerformanceFrequency(&animQpcFreq);
@@ -166,6 +168,8 @@ void startCardAnimation() {
 }
 
 bool compact() { return width < 448; }
+// A narrow window has no room for the status pill next to three tabs.
+int tabsLeft() { return compact() ? 8 : (width - kTabsW) / 2; }
 int deviceTop() { return 82 + int(std::round(currentCardH)) + 44; }
 int devicesCardHeight() {
     if (peers.empty())
@@ -196,15 +200,16 @@ void layout() {
     scrollY = std::clamp(scrollY, 0, maxContentScroll());
 
     // Fixed header: Left status | Center segmented Tailscale/LAN tabs | Right minimize & close
-    constexpr int kSegW = 178, kSegH = 26;
+    constexpr int kSegH = 26;
     constexpr int statusX = 16;
-    int segX = (width - kSegW) / 2;
+    int segX = tabsLeft();
+    controls[StatusLabel].visible = !compact();
     float stateTw = measureTextWidth(controls[StatusLabel].text, fmtSemiBold.Get()) / (float(dpi * textScale) / 9600.0f);
     int maxStateW = std::max(68, segX - statusX - 10);
     int statePillW = std::clamp(int(std::ceil(stateTw)) + 34, 68, std::min(compact() ? 104 : 124, maxStateW));
     put(StatusLabel, statusX, 12, statePillW, 25);
-    put(TabTailscale, segX + 2, 13, 86, kSegH - 4);
-    put(TabDirect, segX + 90, 13, 86, kSegH - 4);
+    for (int i = 0; i < 3; ++i)
+        put(i == 0 ? TabTailscale : i == 1 ? TabDirect : TabInternet, segX + 2 + kTabPitch * i, 13, kTabPitch - 2, kSegH - 4);
     put(WinMinBtn, width - 82, 8, 36, 32);
     put(WinCloseBtn, width - 44, 8, 36, 32);
 
@@ -259,6 +264,8 @@ void layout() {
     putScrollable(DirCopyBtn, 36, cardTop + 127 + dirBodyShift, 116, 30);
     putScrollable(DirResetBtn, 160, cardTop + 127 + dirBodyShift, 34, 30);
     putScrollable(DirQrBtn, width - 36 - 88, cardTop + 78 + dirBodyShift, 88, 88);
+
+    layoutInternet(cardTop);
 
     layoutDevices();
 
@@ -349,7 +356,8 @@ void render(bool forceLayout) {
     bool needLayout = forceLayout || !c.initialized;
     bool needHeaderRedraw = false;
 
-    if (!c.initialized || c.language != model.language) {
+    const bool languageChanged = !c.initialized || c.language != model.language;
+    if (languageChanged) {
         c.language = model.language;
         appliedLanguage = model.language;
         fonts();
@@ -505,11 +513,12 @@ void render(bool forceLayout) {
         invalidateControl(TabDirect);
     if (shareTab != c.shareTab)
         needLayout = true;
+    renderInternet(languageChanged);
     c.shareTab = shareTab;
     c.tsActive = tsActive;
     c.dirActive = dirActive;
 
-    const bool online = tsActive || dirActive;
+    const bool online = tsActive || dirActive || model.internet.state == "on";
     const std::wstring nextState = !hasFetched         ? T(tv::i18n::Key::StatusStarting)
                                    : !online           ? T(tv::i18n::Key::StatusOffline)
                                    : !model.displays   ? T(tv::i18n::Key::StatusNoDisplay)

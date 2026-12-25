@@ -48,3 +48,18 @@ in-memory `/api/direct` changes (normal test mode still forbids them). Transfer'
 optional fixture directory bypasses Known Folders and stale production clipboard
 file cleanup, and seeds the `known` token for a file named `文件 café.png` within
 that directory. Normal construction preserves the existing behavior.
+
+## Internet access
+
+`internet_first_frame.mjs` signs in through the internet listener in headless Chrome and waits for the first picture.
+The host is the same launcher with a fourth argument (the remote password); Let's Encrypt, DuckDNS and DNS are the
+stand-ins of `windows/tests/InternetFixture.h`, and only that browser is told to accept the made-up certificate. It
+captures the real screen for a few seconds, saves no picture and sends no input. The video socket listens on every
+address unless the launcher is built with `TAILRTC_HOST_LOOPBACK_ONLY`.
+
+```powershell
+node tests/windows/internet_first_frame.mjs --host=C:\absolute\path\tailremote-http-test.exe --web=web
+```
+
+`pebble.ps1` downloads Pebble, the test server of Let's Encrypt, and gets certificates from it.
+`run_as_system.ps1` runs a unit test as SYSTEM, the account of the installed service. Both are meant for CI.

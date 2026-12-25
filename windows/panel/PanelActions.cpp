@@ -228,6 +228,8 @@ void copyTextToClipboard(const std::wstring &text, UINT timerId, UINT durationMs
                         tsAiCopied = true;
                     if (timerId == 13)
                         dirAiCopied = true;
+                    if (timerId == 15)
+                        copiedInternetAddress(true);
                     if (timerId) {
                         SetTimer(window, timerId, durationMs, nullptr);
                         render();
@@ -573,9 +575,14 @@ void activate(int id) {
         }
         return;
     }
+    case NetToggle:
+    case NetCopyBtn:
+    case NetSettings:
+    case NetRetry: activateInternet(id); return;
     case TabTailscale:
-    case TabDirect: {
-        ShareTab next = id == TabDirect ? ShareTab::Direct : ShareTab::Tailscale;
+    case TabDirect:
+    case TabInternet: {
+        ShareTab next = id == TabDirect ? ShareTab::Direct : id == TabInternet ? ShareTab::Internet : ShareTab::Tailscale;
         if (shareTab != next) {
             shareTab = next;
             saveShareTab(shareTab);

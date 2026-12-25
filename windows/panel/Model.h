@@ -1,6 +1,7 @@
 #pragma once
 #include "HttpClient.h"
 #include "I18n.h"
+#include "InternetView.h"
 #include "SettingsStore.h"
 #include "Tailnet.h"
 #include <windows.h>
@@ -43,6 +44,7 @@ struct Snapshot {
     std::string updateCurrent, updateAvailable, updateNotes;
     double updateProgress = 0.0;
     std::vector<std::string> controllingPeerIds;
+    Internet internet;
 };
 inline uint16_t apiPort() {
     static const uint16_t cached = []() -> uint16_t {
@@ -168,6 +170,7 @@ inline Snapshot fetch(std::optional<bool> setting) {
         s.updateNotes = u.str("notes");
         s.updateProgress = u.num("progress", 0.0);
     }
+    s.internet = readInternet(request(conn, L"/api/internet").root());
     s.reachable = true;
     return s;
 }
