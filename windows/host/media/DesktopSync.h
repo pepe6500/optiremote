@@ -73,7 +73,8 @@ inline DesktopSyncState checkThreadInputDesktop() {
 
 // Switches the current thread to the active input desktop and retains the assigned HDESK.
 // When ownedOut is provided, transfers handle ownership to the caller (to close after thread exit).
-inline DesktopSyncState syncThreadInputDesktopDetailed(HDESK* ownedOut = nullptr) {
+// usersOnly never joins the lock screen or an administrator prompt: it reports isSecure instead.
+inline DesktopSyncState syncThreadInputDesktopDetailed(HDESK* ownedOut = nullptr, bool usersOnly = false) {
     struct Holder {
         HDESK owned = nullptr;
         ~Holder() {
@@ -93,6 +94,12 @@ inline DesktopSyncState syncThreadInputDesktopDetailed(HDESK* ownedOut = nullptr
 
     DWORD inputNameErr = ERROR_SUCCESS;
     const std::wstring inputName = desktopObjectName(input, &inputNameErr);
+    if (usersOnly && _wcsicmp(inputName.c_str(), L"Default") != 0) {
+        CloseDesktop(input);
+        state.isSecure = true;
+        state.mismatch = true;
+        return state;
+    }
     HDESK current = GetThreadDesktop(GetCurrentThreadId());
     const std::wstring currentName = desktopObjectName(current);
 

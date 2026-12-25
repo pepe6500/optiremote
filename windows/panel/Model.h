@@ -35,6 +35,7 @@ struct Snapshot {
     bool reachable = false, login = false, remoteUnlock = false, writeFailed = false;
     bool directEnabled = false;
     int directPort = 7444;
+    int directDevices = 0;
     std::wstring directError;
     std::vector<DirectAddress> directAddresses;
     std::string language = tv::i18n::detectSystemLanguage();
@@ -45,6 +46,8 @@ struct Snapshot {
     double updateProgress = 0.0;
     std::vector<std::string> controllingPeerIds;
     Internet internet;
+    bool shareActive = false; // a guest is in control: codes and settings stay out of the window
+    std::wstring shareGuest;
 };
 inline uint16_t apiPort() {
     static const uint16_t cached = []() -> uint16_t {
@@ -62,6 +65,13 @@ inline uint16_t apiPort() {
 }
 inline bool isIsolated() {
     return apiPort() != 17581;
+}
+// A window under test talks to a test host, so it reads that host's key and settings, not this PC's.
+inline void useTestFolder() {
+    wchar_t folder[MAX_PATH]{};
+    const DWORD n = GetEnvironmentVariableW(L"TAILREMOTE_PANEL_HOME", folder, ARRAYSIZE(folder));
+    if (isIsolated() && n > 0 && n < ARRAYSIZE(folder))
+        tv::settings::useFolderForTest(folder);
 }
 inline std::wstring originHeader() {
     std::wstring hdr = L"Origin: http://127.0.0.1:" + std::to_wstring(apiPort()) + L"\r\n";
@@ -152,6 +162,7 @@ inline Snapshot fetch(std::optional<bool> setting) {
     if (auto d = status["direct"]; d.isObject()) {
         s.directEnabled = d.boolean("enabled", false);
         s.directPort = d.i32("port", 7444);
+        s.directDevices = d.i32("deviceCount", 0);
         s.directError = wide(d.str("error"));
         d["addresses"].forEachArray([&](tv::JsonVal a) {
             if (!a.isObject()) return;
@@ -170,7 +181,11 @@ inline Snapshot fetch(std::optional<bool> setting) {
         s.updateNotes = u.str("notes");
         s.updateProgress = u.num("progress", 0.0);
     }
-    s.internet = readInternet(request(conn, L"/api/internet").root());
+    if (auto share = status["share"]; share.isObject()) {
+        s.shareActive = share.str("phase") == "active";
+        s.shareGuest = wide(share.str("guestName"));
+    }
+    if (!s.shareActive) s.internet = readInternet(request(conn, L"/api/internet").root());
     s.reachable = true;
     return s;
 }

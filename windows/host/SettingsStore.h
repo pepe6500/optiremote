@@ -12,6 +12,10 @@ inline constexpr const wchar_t* kLocalKeyHeaderW = L"X-TailRemote-Local";
 inline constexpr size_t kLocalKeyBytes = 32;
 inline constexpr size_t kLocalKeyHexLen = kLocalKeyBytes * 2;
 
+// Keeps a test or a test window away from the real settings and local key of this PC.
+// Call before anything else here. The host itself never calls it.
+void useFolderForTest(const std::wstring& folder);
+
 // Thread-safe read of %LOCALAPPDATA%\TailRemote\settings.json (returns {} on missing/corrupt).
 JsonDoc read();
 

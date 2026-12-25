@@ -100,6 +100,8 @@ static std::wstring currentDirectCode() {
 static int directCodeShift() { return currentDirectCode().empty() ? 0 : 36; }
 
 float desiredCardHeight() {
+    if (model.shareActive)
+        return 124.0f;
     if (shareTab == ShareTab::Tailscale) {
         if (!model.url.empty())
             return 120.0f;
@@ -172,6 +174,8 @@ bool compact() { return width < 448; }
 int tabsLeft() { return compact() ? 8 : (width - kTabsW) / 2; }
 int deviceTop() { return 82 + int(std::round(currentCardH)) + 44; }
 int devicesCardHeight() {
+    if (model.shareActive)
+        return 0;
     if (peers.empty())
         return 56;
     return int(peers.size()) * kRowH + 2;
@@ -214,7 +218,17 @@ void layout() {
     put(WinCloseBtn, width - 44, 8, 36, 32);
 
     // Scrollable middle content (Share This PC + My Devices)
-    putScrollable(SectionLabel, 22, 54, width - 44, 20);
+    int shareW = std::clamp(
+        int(std::ceil(measureTextWidth(controls[ShareBtn].text, fmtTabMedium.Get()) / (float(dpi * textScale) / 9600.0f))) + 24,
+        72, width - 160);
+    putScrollable(SectionLabel, 22, 54, width - 44 - shareW, 20);
+    putScrollable(ShareBtn, width - 20 - shareW, 52, shareW, 24);
+    putScrollable(ShareLockName, 36, 96, width - 72, 21);
+    putScrollable(ShareLockNote, 36, 119, width - 72, 20);
+    int endW = std::clamp(
+        int(std::ceil(measureTextWidth(controls[ShareEndBtn].text, fmtSemiBold.Get()) / (float(dpi * textScale) / 9600.0f))) + 36,
+        116, width - 72);
+    putScrollable(ShareEndBtn, 36, 156, endW, 34);
 
     // Tailscale card controls (card x = 20..width-20, h = 120; QR = 88x88 with exact 16dip top/bottom/right)
     int cardTop = 82;
@@ -263,6 +277,11 @@ void layout() {
     putScrollable(NoInterface, 36, cardTop + 92 + dirBodyShift, std::min(260, width - 160), 20);
     putScrollable(DirCopyBtn, 36, cardTop + 127 + dirBodyShift, 116, 30);
     putScrollable(DirResetBtn, 160, cardTop + 127 + dirBodyShift, 34, 30);
+    {
+        const float scaleF = float(dpi * textScale) / 9600.0f;
+        const int devicesW = int(std::ceil(measureTextWidth(controls[DirDevicesBtn].text, fmtSemiBold.Get()) / scaleF)) + 24;
+        putScrollable(DirDevicesBtn, 202, cardTop + 127 + dirBodyShift, std::min(devicesW, width - 334), 30);
+    }
     putScrollable(DirQrBtn, width - 36 - 88, cardTop + 78 + dirBodyShift, 88, 88);
 
     layoutInternet(cardTop);
@@ -329,6 +348,7 @@ struct RenderCache {
     size_t peerCount = 0;
     bool tsAiCopied = false;
     bool dirAiCopied = false;
+    bool shareActive = false;
 };
 RenderCache renderCache{};
 } // namespace
@@ -368,6 +388,9 @@ void render(bool forceLayout) {
         set(RemoteUnlock, T(tv::i18n::Key::RemoteUnlockLabel));
         set(Login, T(tv::i18n::Key::LaunchAtLoginLabel));
         set(NoInterface, T(tv::i18n::Key::DirectStatusNoInterface));
+        set(ShareBtn, T(tv::i18n::Key::ShareBtn));
+        set(ShareEndBtn, T(tv::i18n::Key::ShareEndBtn));
+        set(ShareLockNote, T(tv::i18n::Key::ShareLockBody));
         updateTooltipText(RemoteUnlock, T(tv::i18n::Key::RemoteUnlockTooltip));
         updateTooltipText(DirPortPill, T(tv::i18n::Key::DirectPortTooltip));
         updateTooltipText(DirResetBtn, T(tv::i18n::Key::DirectRotateTooltip));
@@ -478,6 +501,12 @@ void render(bool forceLayout) {
         invalidateControl(DirQrBtn);
     }
 
+    const std::wstring devices = tv::i18n::format(T(tv::i18n::Key::DirectDevicesBtnFmt), L"{count}", std::to_wstring(model.directDevices));
+    if (controls[DirDevicesBtn].text != devices) {
+        set(DirDevicesBtn, devices);
+        needLayout = true;
+    }
+
     const std::wstring code = currentDirectCode();
     set(DirCode, code);
     showIfChanged(DirCodeLabel, showExpanded && !code.empty());
@@ -491,6 +520,7 @@ void render(bool forceLayout) {
     showIfChanged(NoInterface, showExpanded && model.directAddresses.empty());
     showIfChanged(DirCopyBtn, showExpanded);
     showIfChanged(DirResetBtn, showExpanded);
+    showIfChanged(DirDevicesBtn, showExpanded && model.directDevices > 0);
     showIfChanged(DirQrBtn, showExpanded && directQr.has_value());
 
     enableIfChanged(DirToggle, model.reachable);
@@ -498,6 +528,7 @@ void render(bool forceLayout) {
     enableIfChanged(DirPortPill, model.reachable);
     enableIfChanged(DirCopyBtn, showExpanded && !share.empty());
     enableIfChanged(DirResetBtn, showExpanded && model.reachable);
+    enableIfChanged(DirDevicesBtn, showExpanded && model.reachable);
     enableIfChanged(DirQrBtn, showExpanded && directQr.has_value());
 
     if (model.directEnabled != c.directEnabled) {
@@ -605,6 +636,34 @@ void render(bool forceLayout) {
         SetTimer(window, 1, c.fastPoll ? 300 : 2000, nullptr);
     }
 
+    const bool lock = model.shareActive;
+    if (lock) {
+        set(ShareLockName, model.shareGuest.empty()
+                               ? T(tv::i18n::Key::ShareLockTitle)
+                               : T(tv::i18n::Key::ShareLockTitle) + L" · " + model.shareGuest);
+        for (int id = QR; id < int(controls.size()); ++id) {
+            if (id != WinMinBtn && id != WinCloseBtn && id != StatusLabel && id != SectionLabel) showIfChanged(id, false);
+        }
+        for (int id : {int(DirCode), int(DirAddrCombo)}) set(id, L"");
+        directQr.reset();
+        directQrText.clear();
+    } else {
+        for (int id : {int(TabTailscale), int(TabDirect), int(TabInternet), int(PeersTitle), int(FooterVersion), int(RemoteUnlock), int(Login)})
+            showIfChanged(id, true);
+        for (int id = FirstPeer; id < int(controls.size()); ++id) showIfChanged(id, true);
+    }
+    showIfChanged(ShareBtn, !lock);
+    enableIfChanged(ShareBtn, model.reachable);
+    showIfChanged(ShareLockName, lock);
+    showIfChanged(ShareLockNote, lock);
+    showIfChanged(ShareEndBtn, lock);
+    if (lock != c.shareActive) {
+        c.shareActive = lock;
+        needLayout = true;
+        needHeaderRedraw = true;
+        fitWindowHeight();
+    }
+
     c.initialized = true;
     startCardAnimation();
     if (needLayout)
@@ -616,6 +675,9 @@ void render(bool forceLayout) {
 }
 
 void apply(Snapshot next) {
+    if (!lockLetsThrough(next.shareActive))
+        return;
+    const bool shareEnded = model.shareActive && !next.shareActive;
     if (directToggleInFlight || desiredDirectEnabled.has_value()) {
         next.directEnabled = desiredDirectEnabled.value_or(model.directEnabled);
     }
@@ -644,7 +706,7 @@ void apply(Snapshot next) {
     hasFetched = true;
     model = std::move(next);
     render();
-    if (tsWentOffline || tsCameOnline)
+    if (tsWentOffline || tsCameOnline || shareEnded)
         beginDiscovery();
     if (model.writeFailed)
         MessageBoxW(window, T(tv::i18n::Key::ErrUpdateLogin).c_str(), T(tv::i18n::Key::AppTitle).c_str(),

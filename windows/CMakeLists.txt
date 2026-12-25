@@ -1,10 +1,10 @@
 cmake_minimum_required(VERSION 3.24)
-set(TAILREMOTE_VERSION "0.5.1" CACHE STRING "Release version (e.g. 1.0.2 or v1.0.2)")
+set(TAILREMOTE_VERSION "0.6.0" CACHE STRING "Release version (e.g. 1.0.2 or v1.0.2)")
 string(REGEX REPLACE "^[vV]" "" _tv_ver "${TAILREMOTE_VERSION}")
 if(_tv_ver MATCHES "^([0-9]+\\.[0-9]+\\.[0-9]+)")
   set(TV_NUMERIC_VERSION "${CMAKE_MATCH_1}")
 else()
-  set(TV_NUMERIC_VERSION "0.5.1")
+  set(TV_NUMERIC_VERSION "0.6.0")
 endif()
 project(TailRemoteWindows VERSION ${TV_NUMERIC_VERSION} LANGUAGES C CXX RC)
 function(tv_add_version_rc target desc internal orig)
@@ -89,6 +89,7 @@ add_library(rtc STATIC
   host/rtc/RtcMedia.cpp
   host/rtc/Session.cpp
   host/rtc/Loopback.cpp
+  host/share/DesktopGuard.cpp
   ../shared/TailOpus.c
 )
 target_include_directories(rtc PRIVATE ../shared)
@@ -132,8 +133,11 @@ add_library(host STATIC
   host/transfer/DropTargetProbe.cpp
   host/Host.cpp
   host/HostAuth.cpp
+  host/Pairing.cpp
   host/HostRoutes.cpp
   host/HostSessionRoutes.cpp
+  host/share/Share.cpp
+  host/share/ShareRoutes.cpp
   host/TailHTTP.cpp
   host/Tailnet.cpp
   host/SettingsStore.cpp
@@ -187,6 +191,9 @@ add_executable(TailRemote WIN32
   panel/InternetView.cpp
   panel/PanelPopupMenu.cpp
   panel/PanelUia.cpp
+  panel/PanelShare.cpp
+  panel/DeviceWindow.cpp
+  panel/ShareWindow.cpp
   ../shared/MiniQr.c
   panel/app.manifest
   installer/Installer.cpp
@@ -198,7 +205,7 @@ add_executable(TailRemote WIN32
 )
 tv_add_version_rc(TailRemote "OptiRemote" "TailRemote" "TailRemote.exe")
 target_include_directories(TailRemote PRIVATE host panel installer ../shared)
-target_link_libraries(TailRemote PRIVATE host comctl32 d2d1 dwrite uiautomationcore userenv)
+target_link_libraries(TailRemote PRIVATE host comctl32 uxtheme d2d1 dwrite uiautomationcore userenv)
 
 add_executable(tailremote-cli host/cli/CliMain.c)
 tv_add_version_rc(tailremote-cli "OptiRemote CLI" "tailremote" "tailremote.com")
@@ -336,12 +343,24 @@ if(TAILREMOTE_BUILD_TESTS)
   add_executable(test_acme_pebble tests/test_acme_pebble.cpp)
   target_link_libraries(test_acme_pebble PRIVATE host)
 
+  add_executable(test_share tests/test_share.cpp)
+  target_link_libraries(test_share PRIVATE host)
+  add_test(NAME test_share COMMAND test_share)
+
+  add_executable(test_pairing tests/test_pairing.cpp)
+  target_link_libraries(test_pairing PRIVATE host)
+  add_test(NAME test_pairing COMMAND test_pairing)
+
+  add_executable(test_share_http tests/test_share_http.cpp)
+  target_link_libraries(test_share_http PRIVATE host)
+  add_test(NAME test_share_http COMMAND test_share_http)
+
   add_executable(test_wgc_seh tests/test_wgc_seh.cpp)
   target_link_libraries(test_wgc_seh PRIVATE media)
   add_test(NAME test_wgc_seh COMMAND test_wgc_seh)
 
   if(MSVC)
-    foreach(_tv_test test_json test_capture_fit test_software_pipeline test_encoder_async test_transfer_path test_miniqr test_tailopus test_lzma_bcj test_wake_on_lan test_direct_network test_input test_tailnet_serve test_session_bitrate test_transfer_download test_privileged_boundaries test_password_auth test_peers_auth test_internet_gate test_internet_access test_wgc_seh)
+    foreach(_tv_test test_json test_capture_fit test_software_pipeline test_encoder_async test_transfer_path test_miniqr test_tailopus test_lzma_bcj test_wake_on_lan test_direct_network test_input test_tailnet_serve test_session_bitrate test_transfer_download test_privileged_boundaries test_password_auth test_peers_auth test_internet_gate test_internet_access test_share test_share_http test_pairing test_wgc_seh)
       target_compile_options(${_tv_test} PRIVATE /utf-8)
     endforeach()
   endif()

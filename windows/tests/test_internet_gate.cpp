@@ -626,8 +626,8 @@ int main() {
     CHECK(id.starts_with("internet:") && gate.keepsSignIn(id) && !gate.keepsSignIn("internet:" + std::string(32, '0')) && !gate.keepsSignIn({}));
     {
         std::lock_guard lock(state.mutex);
-        state.sessions.emplace("mine", Active{id, {}, {}, false, nullptr, true});
-        state.sessions.emplace("gone", Active{"internet:" + std::string(32, '0'), {}, {}, false, nullptr, true});
+        state.sessions.emplace("mine", Active{id, {}, {}, false, nullptr, {}, {}, true});
+        state.sessions.emplace("gone", Active{"internet:" + std::string(32, '0'), {}, {}, false, nullptr, {}, {}, true});
         state.sessions.emplace("tailnet", Active{"100.64.0.9", {}, {}, false, nullptr});
         state.sessions.emplace("lan", Active{"192.0.2.4", {}, {}, true, nullptr});
         auto keeps = [&](const std::string& caller) { return gate.keepsSignIn(caller); };

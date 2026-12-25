@@ -51,8 +51,11 @@ struct UdpPortRange {
 
 class Session {
 public:
+    // A guard makes this a temporary-share guest's session: only what share/GuestPolicy.h lists
+    // passes the data channel, and the lock screen and administrator prompts are left out.
     Session(Rtc&, Display, int fps, int maxBitrate, bool showCursor = false,
-            Input::InputSink inputSink = nullptr, void* inputSinkCtx = nullptr, UdpPortRange ports = {});
+            Input::InputSink inputSink = nullptr, void* inputSinkCtx = nullptr,
+            std::shared_ptr<DesktopGuard> guard = nullptr, UdpPortRange ports = {});
     ~Session();
     bool valid() const { return transport_ != nullptr; }
     bool portsTaken() const { return portsTaken_; }
@@ -75,9 +78,13 @@ public:
     void sendMessage(const std::string& text);
     void sendBinary(const uint8_t* data, size_t len);
     void sendBinary(const std::vector<uint8_t>& data);
+    // Stops taking input at once and says why; the object can be released afterwards.
+    void endWith(const std::string& message);
 
 private:
     friend struct SessionBitrateTestAccess;
+    friend struct GuestSessionTestAccess;
+    void onGuestPaused(bool paused);
     static void onConnectedCb(void* ud);
     static void onDisconnectedCb(void* ud);
     static void onRequestKeyframeCb(void* ud);
@@ -92,6 +99,8 @@ private:
 
     Rtc& rtc_;
     Display display_;
+    std::shared_ptr<DesktopGuard> guard_;
+    std::atomic_bool guestPaused_{false};
     Input input_;
     tailrtc_t* transport_ = nullptr;
     bool portsTaken_ = false;

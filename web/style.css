@@ -315,6 +315,76 @@ body.view-mode {
   font-size: 12px;
   color: #fca5a5;
 }
+#connection.guest .connectionBadge { background: rgba(59, 130, 246, 0.14); border-color: rgba(96, 165, 250, 0.25); color: #93c5fd; }
+#connection.guest:not(.failed) .connectionCard { border-color: rgba(255, 255, 255, 0.16); }
+#connection.guest:has(#guestForm:not([hidden])) .connectionBadge { display: none; }
+#connection:not(.guest) :is(#guestForm, #guestCancel, #guestAgain),
+#connection:not(.auth) #guestEnter,
+:is(#guestCancel, #guestAgain, #guestEnter)[hidden] {
+  display: none;
+}
+#guestForm input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.08);
+  color: #f4f4f5;
+  font: inherit;
+  font-size: 16px;
+  text-align: center;
+}
+#guestForm input:focus {
+  outline: none;
+  border-color: #60a5fa;
+  background: rgba(255, 255, 255, 0.12);
+}
+#guestCode { font-variant-numeric: tabular-nums; }
+#guestSend, #guestAgain {
+  background: #2563eb;
+  border-color: #3b82f6;
+  color: #ffffff;
+  padding: 9px 20px;
+  font-size: 13.5px;
+  font-weight: 600;
+  border-radius: 999px;
+}
+#guestCancel, #guestEnter {
+  background: transparent;
+  border: 0;
+  padding: 6px 12px;
+  color: #93c5fd;
+  font-size: 13px;
+}
+#guestBar {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding-left: 9px;
+  font-size: 12.5px;
+  color: rgba(244, 244, 245, 0.72);
+}
+#toolbar #guestLeave { color: #fca5a5; }
+#guestPaused {
+  position: absolute;
+  z-index: 1;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(9, 9, 11, 0.82);
+}
+#guestPaused[hidden] { display: none; }
+#guestPaused > div {
+  display: grid;
+  gap: 8px;
+  max-width: 380px;
+  text-align: center;
+  color: #f4f4f5;
+}
+#guestPaused strong { font-size: 16px; font-weight: 600; }
+#guestPaused span { font-size: 13.5px; color: #a1a1aa; }
 .connectionActions {
   display: flex;
   align-items: center;

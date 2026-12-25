@@ -52,7 +52,7 @@ constexpr UINT fetched = WM_APP + 1, discovered = WM_APP + 2, serviceDone = WM_A
                directToggleStepDone = WM_APP + 8, vddStageMsg = WM_APP + 9, vddInstallDone = WM_APP + 10,
                triggerManualUpdateCheck = WM_APP + 20,
                triggerSilentUpdateCheck = WM_APP + 21, uiaActivateMsg = WM_APP + 22,
-               wakeDone = WM_APP + 23, internetDone = WM_APP + 24;
+               wakeDone = WM_APP + 23, internetDone = WM_APP + 26; // 24 and 25: PanelShare.h
 
 enum ID {
     QR = 10,
@@ -73,17 +73,20 @@ enum ID {
     TsOpenConsole = 31,
     TsCopyAiBtn = 32,
     DirCopyAiBtn = 33,
-    TabInternet = 34,
-    NetToggle = 35,
-    NetCopyBtn = 36,
-    NetSettings = 37,
-    NetRetry = 38,
-    NetQrBtn = 39,
-    NetSignOut = 40,
+    ShareBtn = 34,
+    ShareEndBtn = 35,
+    DirDevicesBtn = 36,
+    TabInternet = 37,
+    NetToggle = 38,
+    NetCopyBtn = 39,
+    NetSettings = 40,
+    NetRetry = 41,
+    NetQrBtn = 42,
+    NetSignOut = 43,
     StatusLabel, SectionLabel, HostLabel, HintLabel, DirectTitle, DirectSubtitle, NoInterface, DirCodeLabel, DirCode,
     NetTitle, NetSubtitle, NetTrouble, NetUrl, NetCertificate, NetHomeAddress, NetPortsTitle, NetPortsHead, NetPortTcp,
     NetPortUdp, NetPortsHint, NetLoginsTitle, NetLogins,
-    PeersTitle, EmptyLabel, FirstPeer
+    PeersTitle, EmptyLabel, ShareLockName, ShareLockNote, FirstPeer
 };
 enum PortPopID { PortEdit = 151, PortApply = 152 };
 enum VddID { VddInstall = 301, VddCancel = 302 };
@@ -201,6 +204,7 @@ UINT showPopupMenu(HWND owner, int screenX, int screenY, const std::vector<Popup
 LRESULT CALLBACK portProc(HWND w, UINT msg, WPARAM a, LPARAM b);
 void openPortPopover();
 void applyPortFromPopover();
+void drawDialogButton(const DRAWITEMSTRUCT &d, bool primary);
 LRESULT CALLBACK vddProc(HWND w, UINT msg, WPARAM a, LPARAM b);
 void openVddDialog();
 void startUpdateCheck(bool manual);

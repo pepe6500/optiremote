@@ -6,8 +6,8 @@ namespace panel_ui {
 namespace {
 
 std::vector<int> visibleInteractiveIds() {
-    std::vector<int> ids{TabTailscale, TabDirect, TabInternet, WinMinBtn, WinCloseBtn, Copy, TsOpenConsole,
-                         TsCopyAiBtn, DirPortPill, DirToggle, DirCopyAiBtn, DirCode, DirAddrCombo, DirCopyBtn, DirResetBtn,
+    std::vector<int> ids{TabTailscale, TabDirect, TabInternet, WinMinBtn, WinCloseBtn, ShareBtn, ShareLockName, ShareEndBtn, Copy, TsOpenConsole,
+                         TsCopyAiBtn, DirPortPill, DirToggle, DirCopyAiBtn, DirCode, DirAddrCombo, DirCopyBtn, DirResetBtn, DirDevicesBtn,
                          NetToggle, NetSubtitle, NetTrouble, NetUrl, NetCertificate, NetHomeAddress, NetCopyBtn, NetSettings,
                          NetRetry, NetPortsTitle, NetPortTcp, NetPortUdp, NetPortsHint, NetLoginsTitle, NetSignOut, NetLogins};
     for (int id = FirstPeer; id < int(controls.size()); ++id) ids.push_back(id);
@@ -16,11 +16,13 @@ std::vector<int> visibleInteractiveIds() {
     return ids;
 }
 
+bool isTextId(int id) {
+    return id == DirCode || id == ShareLockName || isInternetText(id);
+}
+
 bool isToggleId(int id) {
     return id == Login || id == RemoteUnlock || id == DirToggle || id == NetToggle;
 }
-
-bool isTextId(int id) { return id == DirCode || isInternetText(id); }
 
 int stablePeerRuntimeId(const std::wstring &dns) {
     uint32_t h = 2166136261u;
@@ -35,6 +37,9 @@ std::wstring automationIdFor(int id) {
     switch (id) {
     case TabTailscale:  return L"TabTailscale";
     case TabDirect:     return L"TabDirect";
+    case ShareBtn:      return L"ShareBtn";
+    case ShareLockName: return L"ShareLockName";
+    case ShareEndBtn:   return L"ShareEndBtn";
     case TabInternet:   return L"TabInternet";
     case NetToggle:     return L"NetToggle";
     case NetCopyBtn:    return L"NetCopyBtn";
@@ -48,6 +53,7 @@ std::wstring automationIdFor(int id) {
     case DirToggle:     return L"DirToggle";
     case DirCopyBtn:    return L"DirCopyBtn";
     case DirResetBtn:   return L"DirResetBtn";
+    case DirDevicesBtn: return L"DirDevicesBtn";
     case DirPortPill:   return L"DirPortPill";
     case DirAddrCombo:  return L"DirAddrCombo";
     case DirCode:       return L"DirCode";
@@ -108,7 +114,7 @@ bool clippedControlClientRect(HWND hwnd, int id, RECT &out) {
     RECT client{};
     GetClientRect(hwnd, &client);
     RECT clip{0, px(kHeaderH), client.right, px(height - kFooterH)};
-    if (id < FirstPeer) {
+    if (id < FirstPeer && id != ShareBtn) {
         RECT cardClip{0, px(82) - scrollY, client.right, int(std::lround(pxf(82.0f + currentCardH))) - scrollY};
         if (!IntersectRect(&clip, &clip, &cardClip)) {
             SetRectEmpty(&out);

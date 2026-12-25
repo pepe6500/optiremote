@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstring>
 #include <string>
+#include <utility>
 
 namespace tv {
 namespace {
@@ -132,9 +133,18 @@ LONG stepAxis(double& acc, double delta) {
     return whole;
 }
 }
+bool Input::joinUsersDesktop() {
+    return syncThreadInputDesktopDetailed(nullptr, true).attachedToInput;
+}
 void Input::sendInputs(UINT count, INPUT* events) {
     if (sink_) {
         sink_(sinkCtx_, count, events);
+        return;
+    }
+    if (usersDesktopOnly_ && !releasing_) {
+        if (SendInput(count, events, sizeof(INPUT)) == 0 && joinUsersDesktop()) {
+            SendInput(count, events, sizeof(INPUT));
+        }
         return;
     }
     if (SendInput(count, events, sizeof(INPUT)) == 0) {
@@ -238,7 +248,10 @@ void Input::receiveBinary(const uint8_t* data, size_t len) {
     const uint8_t tag = data[0];
     std::lock_guard lock(mutex_);
     if (closed_) return;
-    if (!sink_) syncDesktop();
+    if (!sink_) {
+        if (!usersDesktopOnly_) syncDesktop();
+        else if (!joinUsersDesktop()) return;
+    }
     switch (tag) {
     case 0x01: { // mousemove: type(u8=1), mods(u8), x(u16), y(u16), seq(u32)
         if (len != 10) return;
@@ -340,6 +353,8 @@ void Input::receiveBinary(const uint8_t* data, size_t len) {
     }
 }
 void Input::releaseLocked() {
+    // Letting go may follow the input to any screen: a Ctrl left down would spoil what the owner types there.
+    releasing_ = true;
     for (unsigned w = 0; w < 4; ++w) {
         uint64_t bits = keys_[w];
         keys_[w] = 0;
@@ -356,14 +371,29 @@ void Input::releaseLocked() {
     wheelY_ = 0.0;
     magnifyActive_ = false;
     magnifyAccum_ = 0.0;
+    releasing_ = false;
 }
 void Input::release() {
     std::lock_guard lock(mutex_);
     releaseLocked();
 }
+void Input::pause() {
+    std::lock_guard lock(mutex_);
+    for (unsigned w = 0; w < 4; ++w) pausedKeys_[w] |= keys_[w];
+    pausedButtons_ |= buttons_;
+    releaseLocked();
+}
+void Input::resume() {
+    std::lock_guard lock(mutex_);
+    for (unsigned w = 0; w < 4; ++w) keys_[w] |= std::exchange(pausedKeys_[w], 0);
+    buttons_ |= std::exchange(pausedButtons_, uint8_t{0});
+    releaseLocked();
+}
 void Input::close() {
     std::lock_guard lock(mutex_);
     closed_ = true;
+    for (unsigned w = 0; w < 4; ++w) keys_[w] |= std::exchange(pausedKeys_[w], 0);
+    buttons_ |= std::exchange(pausedButtons_, uint8_t{0});
     releaseLocked();
 }
 }

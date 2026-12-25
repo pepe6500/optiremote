@@ -1,4 +1,5 @@
 #include "BrowserSelect.h"
+#include "DeviceWindow.h"
 #include "PanelState.h"
 #include "WinFs.h"
 
@@ -342,7 +343,7 @@ void sendDirectAction(std::string payload) {
 
 
 void beginDiscovery(bool background) {
-    if (discovering || IsIconic(window))
+    if (discovering || IsIconic(window) || model.shareActive)
         return;
     if (background && model.url.empty() && model.directEnabled)
         return;
@@ -374,6 +375,8 @@ void beginDiscovery(bool background) {
 }
 
 void showPeers(std::optional<std::vector<Peer>> &result, bool complete) {
+    if (model.shareActive)
+        return;
     if (!complete) {
         if (!result || result->size() <= peers.size())
             return;
@@ -488,6 +491,7 @@ void wakePeerAt(size_t i) {
 
 void activate(int id) {
     if (!id || !controls[id].visible || !controls[id].enabled) return;
+    if (model.shareActive && id != ShareEndBtn && id != WinMinBtn && id != WinCloseBtn) return;
     if (id >= FirstPeer) {
         size_t idx = size_t(id - FirstPeer);
         if (idx < peers.size() && !peers[idx].available) {
@@ -526,6 +530,14 @@ void activate(int id) {
             }
             PostMessageW(owner, serviceDone, enable ? 1 : 0, LPARAM(err));
         }).detach();
+        return;
+    }
+    case ShareBtn: {
+        openShareWindow();
+        return;
+    }
+    case ShareEndBtn: {
+        endShareFromPanel();
         return;
     }
     case WinMinBtn: {
@@ -626,6 +638,7 @@ void activate(int id) {
         sendDirectAction(doc.dump());
         return;
     }
+    case DirDevicesBtn: openDevicesWindow(); return;
     case Login: {
         pending = !model.login;
         settingsBusy = true;

@@ -106,6 +106,9 @@ export function initSession({
   getInput,
   getTransfer,
   getOverlay,
+  onAuthNeeded = (code) => (overlay || getOverlay?.())?.showAuth('', code),
+  onGuestPaused = () => {},
+  onShareEnded = () => {},
   overlay,
 }) {
   const ov = () => overlay || getOverlay?.();
@@ -345,6 +348,12 @@ export function initSession({
             ov()?.receiveHostUpdate(msg.update);
             return;
           }
+          if (msg.type === 'guest-paused') {
+            session.paused = msg.paused;
+            onGuestPaused(msg.paused);
+            if (!msg.paused) session.armFirstFrameWatchdog?.();
+            return;
+          }
           if (msg.type === 'sas-result') {
             if (msg.ok === false) getTransfer?.()?.showToast(t('sas.requiresUnlock'), 5000);
             return;
@@ -367,6 +376,10 @@ export function initSession({
           await onDisplayConfigChanged();
           return;
         }
+        if (data === 'share-ended') {
+          onShareEnded();
+          return;
+        }
         if (data === 'direction-switched' || data === 'session-replaced') directionSwitched(data === 'session-replaced' ? t('conn.lost') : t('conn.directionSwitched'));
       };
       const stream = new MediaStream();
@@ -384,18 +397,18 @@ export function initSession({
         if (video.srcObject === stream && video.videoWidth > 0) markFirstFrameReady();
       };
       const scheduleFirstFrameWatchdog = () => {
-        if (firstFrameReady || session.firstFrameTimer || current !== session ||
+        if (firstFrameReady || session.paused || session.firstFrameTimer || current !== session ||
             document.visibilityState !== 'visible' || ov()?.hostUpdating || suppressAutoReconnect) return;
         session.firstFrameTimer = setTimeout(async () => {
           session.firstFrameTimer = null;
-          if (current !== session || firstFrameReady || document.visibilityState !== 'visible' || ov()?.hostUpdating || suppressAutoReconnect) return;
+          if (current !== session || session.paused || firstFrameReady || document.visibilityState !== 'visible' || ov()?.hostUpdating || suppressAutoReconnect) return;
           if (isStreamReady()) {
             markFirstFrameReady();
             ensureVideoPlaying();
             return;
           }
           const diagBefore = await readSessionVideoDiag(pc);
-          if (current !== session || firstFrameReady || document.visibilityState !== 'visible' || ov()?.hostUpdating || suppressAutoReconnect) return;
+          if (current !== session || session.paused || firstFrameReady || document.visibilityState !== 'visible' || ov()?.hostUpdating || suppressAutoReconnect) return;
           const keyframeRequested = (!diagBefore || !diagBefore.framesDecoded) &&
             Boolean(session.sendRaw('request-keyframe'));
           if (!keyframeRequested && (!diagBefore || !diagBefore.framesDecoded) && channel.readyState !== 'open') {
@@ -407,14 +420,14 @@ export function initSession({
           const retryWaitMs = 2500 + startupRecoveryAttempts * 2000;
           session.firstFrameTimer = setTimeout(async () => {
             session.firstFrameTimer = null;
-            if (current !== session || firstFrameReady || document.visibilityState !== 'visible' || ov()?.hostUpdating || suppressAutoReconnect) return;
+            if (current !== session || session.paused || firstFrameReady || document.visibilityState !== 'visible' || ov()?.hostUpdating || suppressAutoReconnect) return;
             if (isStreamReady()) {
               markFirstFrameReady();
               ensureVideoPlaying();
               return;
             }
             const diagAfter = await readSessionVideoDiag(pc);
-            if (current !== session || firstFrameReady || document.visibilityState !== 'visible' || ov()?.hostUpdating || suppressAutoReconnect) return;
+            if (current !== session || session.paused || firstFrameReady || document.visibilityState !== 'visible' || ov()?.hostUpdating || suppressAutoReconnect) return;
             const hostCodecs = Array.isArray(getHost()?.codecs) ? getHost().codecs : [];
             const hostSupportsH264 = hostCodecs.length === 0 || hostCodecs.includes('H264');
             if (hevcTracker.record({
@@ -643,7 +656,7 @@ export function initSession({
       if (error.status === 401 || error.authRequired) {
         suppressAutoReconnect = true;
         clearAutoReconnect(true);
-        ov()?.showAuth('', error.code || '');
+        onAuthNeeded(error.code || '');
       } else if (error.code === 'reverse-control') {
         suppressAutoReconnect = true;
         clearAutoReconnect(true);
@@ -746,7 +759,7 @@ export function initSession({
         readSessionVideoDiag(session.pc).then((before) => {
           if (before?.framesDecoded == null || current !== session) return;
           foregroundWatchdog = setTimeout(async () => {
-            if (current !== session || document.visibilityState !== 'visible' || ov()?.hostUpdating || suppressAutoReconnect) return;
+            if (current !== session || session.paused || document.visibilityState !== 'visible' || ov()?.hostUpdating || suppressAutoReconnect) return;
             const after = await readSessionVideoDiag(session.pc);
             if (current !== session || document.visibilityState !== 'visible') return;
             if (after?.framesDecoded != null && after.framesDecoded <= before.framesDecoded) {

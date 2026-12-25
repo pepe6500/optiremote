@@ -20,14 +20,18 @@ VideoPipeline::VideoPipeline(Display display,
                              std::function<void()> onFatalStop,
                              std::function<void(bool)> onCursorEmbedded,
                              std::function<void(const char*)> onCursorShape,
-                             bool hdr)
+                             bool hdr,
+                             std::shared_ptr<DesktopGuard> guard,
+                             std::function<void(bool)> onPaused)
     : targetBitrate_(std::max(300000, initialBitrate)) {
     worker_ = std::jthread([this, display, stats = std::move(stats), codec, h264Profile, fitPolicy, hdr,
                             onPacket = std::move(onPacket),
                             onBoundsChanged = std::move(onBoundsChanged),
                             onFatalStop = std::move(onFatalStop),
                             onCursorEmbedded = std::move(onCursorEmbedded),
-                            onCursorShape = std::move(onCursorShape)](std::stop_token stop) {
+                            onCursorShape = std::move(onCursorShape),
+                            guard = std::move(guard),
+                            onPaused = std::move(onPaused)](std::stop_token stop) {
         Display currentDisplay = display;
         bool hdrFallback = false;
         int consecutiveErrors = 0;
@@ -70,7 +74,7 @@ VideoPipeline::VideoPipeline(Display display,
             }
         } exitNotifier{this};
 
-        enum class ThreadExit { Stop, DesktopSwitch, AttachBusy, Fatal };
+        enum class ThreadExit { Stop, DesktopSwitch, AttachBusy, Fatal, Paused };
 
         auto waitForStop = [&](int ms) {
             std::unique_lock lk(switchMutex_);
@@ -80,16 +84,18 @@ VideoPipeline::VideoPipeline(Display display,
         };
 
         auto runCaptureSession = [&](HDESK& assignedDesk, bool refreshOnStart) -> ThreadExit {
-            DesktopSyncState sync = syncThreadInputDesktopDetailed(&assignedDesk);
+            const bool usersOnly = guard != nullptr;
+            DesktopSyncState sync = syncThreadInputDesktopDetailed(&assignedDesk, usersOnly);
             for (int attempt = 0;
                  attempt < 3 && !sync.attachedToInput &&
                  shouldRetryFreshThreadDesktopAttach(sync.lastError) && !stop.stop_requested();
                  ++attempt) {
                 waitForStop(25);
                 if (stop.stop_requested()) break;
-                sync = syncThreadInputDesktopDetailed(&assignedDesk);
+                sync = syncThreadInputDesktopDetailed(&assignedDesk, usersOnly);
             }
             if (stop.stop_requested()) return ThreadExit::Stop;
+            if (usersOnly && (sync.isSecure || !sync.attachedToInput)) return ThreadExit::Paused;
             if (!sync.attachedToInput && sync.lastError == ERROR_BUSY) {
                 std::lock_guard lock(stats->mutex);
                 stats->error = formatHr(HRESULT_FROM_WIN32(ERROR_BUSY), "Switch to secure desktop");
@@ -314,6 +320,8 @@ VideoPipeline::VideoPipeline(Display display,
                             }
                         }
                         auto res = desktop->captureFrame(waitMs, stats->showCursor.load(std::memory_order_relaxed), &iterErr);
+                        // Asked after the capture, so a picture taken as the screen changed is dropped too.
+                        if (guard && !guard->open()) return ThreadExit::Paused;
                         const auto now = std::chrono::steady_clock::now();
                         if (bridgeRecovery.probedPid != 0 && desktop->isSoftwareCapture()) {
                             applyBridgeRecoveryPolicy(*desktop);
@@ -544,7 +552,39 @@ VideoPipeline::VideoPipeline(Display display,
             return ThreadExit::Stop;
         };
 
+        bool paused = false;
         while (!stop.stop_requested()) {
+            if (guard && !guard->open()) {
+                if (!paused) {
+                    paused = true;
+                    if (onPaused) onPaused(true);
+                }
+                bool switched = false;
+                {
+                    std::lock_guard lk(switchMutex_);
+                    if (pendingDisplay_) {
+                        currentDisplay = std::move(*pendingDisplay_);
+                        pendingDisplay_.reset();
+                        completedSeq_ = switchSeq_;
+                        switchOk_ = true;
+                        switched = true;
+                    }
+                }
+                if (switched) {
+                    switchCv_.notify_all();
+                    if (onBoundsChanged) onBoundsChanged(currentDisplay.bounds);
+                }
+                waitForStop(100);
+                continue;
+            }
+            if (paused) {
+                paused = false;
+                respawnedForDesktop = true;
+                consecutiveErrors = 0;
+                consecutiveDesktopSwitches = 0;
+                stats->forceKeyFrame.store(true, std::memory_order_release);
+                if (onPaused) onPaused(false);
+            }
             HDESK assignedDesk = nullptr;
             ThreadExit exitReason = ThreadExit::Stop;
             std::thread captureThread([&] {
@@ -561,6 +601,8 @@ VideoPipeline::VideoPipeline(Display display,
                 stats->forceKeyFrame.store(true, std::memory_order_release);
                 backoffMs = desktopRespawnBackoffMs(++consecutiveDesktopSwitches);
                 if (consecutiveDesktopSwitches > 5) ++consecutiveErrors;
+            } else if (exitReason == ThreadExit::Paused) {
+                backoffMs = 50;
             } else if (exitReason == ThreadExit::AttachBusy) {
                 ++consecutiveErrors;
                 backoffMs = 150;

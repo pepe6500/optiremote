@@ -11,6 +11,9 @@ import { installTransfer } from './transfer.js';
 import { installMobileUI } from './mobile-ui.js';
 import { installPanels } from './panels.js';
 import { availableFps, measureViewerTier } from './stream-fps.js';
+import { codeFromLink, whenSeen } from './code-link.js';
+import { codeFromText, createGuest } from './guest.js';
+import { createGuestView } from './guest-view.js';
 import { $, initOverlay } from './overlay.js';
 import { codecName, initSession } from './session.js';
 
@@ -40,7 +43,7 @@ function startViewer() {
   const stage = $('stage');
   const toolbar = $('toolbar');
   const panel = $('panel');
-  let host, display, prefs, input, panels, transfer, displaySwitcher, session, overlay;
+  let host, display, prefs, input, panels, transfer, displaySwitcher, session, overlay, guest;
   let hideTimer;
   let viewerHz = 60;
   let selectionGeneration = 0;
@@ -297,6 +300,7 @@ function startViewer() {
       const status = await api('/api/status');
       if (!isSelectionCurrent(generation)) return;
       host = status;
+      guest.onStatus(status);
       if (overlay.completedUpdateVersion && status.update?.current !== overlay.completedUpdateVersion) {
         overlay.clearCompletedUpdateVersion();
       }
@@ -329,7 +333,7 @@ function startViewer() {
     } catch (error) {
       if (!isSelectionCurrent(generation)) return;
       if (error.status === 401 || error.authRequired) {
-        overlay.showAuth('', error.code || '');
+        await guest.authNeeded(error.code || '');
         return;
       }
       const isPrereq = error.message === t('conn.needScreenPerm') || error.message === t('conn.displayGone');
@@ -493,6 +497,9 @@ function startViewer() {
     getInput: () => input,
     getTransfer: () => transfer,
     getOverlay: () => overlay,
+    onAuthNeeded: (code) => guest.authNeeded(code),
+    onGuestPaused: (on) => guestView.paused(on),
+    onShareEnded: () => guest.sessionEnded(),
   });
   overlay = initOverlay({
     getHost,
@@ -502,6 +509,32 @@ function startViewer() {
     session,
     reveal,
     load,
+    onShareCode: (text) => {
+      const code = codeFromText(text);
+      if (code) guest.open(code);
+      return Boolean(code);
+    },
+  });
+  const guestView = createGuestView({
+    showConnection: overlay.showConnection,
+    handlers: {
+      open: () => guest.open(),
+      submit: (entry) => guest.submit(entry),
+      cancel: () => guest.cancel(),
+      leave: () => guest.leave(),
+    },
+  });
+  guest = createGuest({
+    api,
+    view: guestView,
+    load,
+    showAuth: (code) => overlay.showAuth('', code),
+    stop: () => {
+      beginSelection();
+      panels?.closePanel();
+      session.setSuppressAutoReconnect(true);
+      session.stopSession();
+    },
   });
 
   $('revealBar').onclick = (e) => {
@@ -564,7 +597,8 @@ function startViewer() {
   transfer = installTransfer({
     stage,
     zoom,
-    getCurrent,
+    // Files and the clipboard stay with the owner while a guest is here.
+    getCurrent: () => (guest.active ? null : getCurrent()),
     getDisplay,
     getHostName: () => host?.name || 'host',
     restoreStageFocus,
@@ -580,8 +614,13 @@ function startViewer() {
     getSwapCtrlCmd,
     send: (data) => getCurrent()?.sendInput(data) ?? false,
     cancelPending: () => getCurrent()?.sendInput.cancelPending?.(),
-    onBeforePaste: transfer.syncClipboardBeforePaste,
-    onRemoteClipboardAction: transfer.noteRemoteClipboardAction,
+    onBeforePaste: async (payload, options) => {
+      if (!guest.active) return transfer.syncClipboardBeforePaste(payload, options);
+      return !(await payload)?.cancelled;
+    },
+    onRemoteClipboardAction: () => {
+      if (!guest.active) transfer.noteRemoteClipboardAction();
+    },
   });
   panels = installPanels({
     panel,
@@ -645,7 +684,30 @@ function startViewer() {
     restoreStageFocus,
   });
 
-  window.addEventListener('popstate', load);
+  // A file dropped here would otherwise replace this page.
+  for (const type of ['dragover', 'drop']) {
+    window.addEventListener(type, (event) => {
+      if (guest.active) event.preventDefault();
+    });
+  }
+
+  const clearLink = () => {
+    // The status asked for before this page knew who is visiting belongs to nobody now.
+    window.__trStatusFetch = window.__trInitialStatus = null;
+    history.replaceState(null, '', location.pathname);
+  };
+  const openLink = async () => {
+    const code = codeFromLink(location.hash);
+    if (!code) return guest.start(location.hash, clearLink);
+    clearLink();
+    await whenSeen();
+    await overlay.signInWith(code);
+    return true;
+  };
+  window.addEventListener('hashchange', openLink);
+  window.addEventListener('popstate', () => {
+    if (!/^#(share|code)=/.test(location.hash)) load();
+  });
   window.addEventListener('pagehide', () => {
     beginSelection();
     session.retireOnPageHide();
@@ -665,5 +727,7 @@ function startViewer() {
     syncFullscreenButton();
     if (panel.open) panels.closePanel();
   });
-  load();
+  openLink().then((isLink) => {
+    if (!isLink) load();
+  });
 }

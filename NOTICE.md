@@ -30,6 +30,9 @@ OptiRemote was first named KeyTail.
   compose the desktop.
 - An app for Android was added (`android/`). It keeps a list of the computers it has connected to, signs in with the
   QR code or the access code of LAN mode, and shows the host's own page in a full screen WebView.
+- The owner of a Windows PC can hand it to someone else for a short time (temporary sharing): a one-time code, a
+  question on the PC before control starts, a bar that stays on top, and a fixed list of what the guest may do
+  (`windows/host/share/`, `windows/panel/ShareWindow.cpp`, `windows/panel/PanelShare.*`, `web/guest*.js`).
 - What is typed on an Android phone keyboard reaches the other computer letter by letter, and Korean syllable by
   syllable, instead of after a space. Later corrections by the keyboard follow, and Enter no longer arrives before the
   syllable that was being typed (`web/input-soft-keyboard.js`).
@@ -46,6 +49,9 @@ OptiRemote was first named KeyTail.
   certificate from Let's Encrypt and keeps the DNS record at DuckDNS or Cloudflare up to date. Only the remote password
   opens it, and it is off until someone turns it on (`windows/host/internet/`, `windows/panel/*Internet*`).
 - LAN mode (Direct Network), which does not ask for that password, is never turned on by itself.
+- On Windows, a LAN mode code lets in one device, once, and is then replaced. Each device gets a key of its own, and
+  the PC has a list of devices to remove them from (`windows/host/Pairing.*`, `windows/panel/DeviceWindow.*`,
+  `web/code-link.js`). The viewer keeps that key instead of the code.
 - The hosts no longer ask upstream's server for updates. The Windows host and the viewer look for new versions in the
   releases of this repository instead, and only install what is signed with this fork's own key
   (`windows/host/updater/SignedUpdate.*`, `viewer/windows/Update.*`, `scripts/sign-update.ps1`). The macOS and Linux

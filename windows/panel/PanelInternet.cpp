@@ -231,7 +231,7 @@ bool sendInternetChange(const std::string &payload, bool fromDialog) {
 void finishInternetChange(LPARAM raw) {
     std::unique_ptr<ChangeResult> result(reinterpret_cast<ChangeResult *>(raw));
     changing = false;
-    if (!window || !result) return;
+    if (!window || !result || model.shareActive) return; // The address and the sign-ins stay out of a guest's sight
     const bool taken = result->code.empty();
     if (taken) model.internet = std::move(result->now);
     render();

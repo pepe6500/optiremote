@@ -51,7 +51,7 @@ async function run() {
   // --- The host, with internet access turned on ---
   mkdirSync(path.join(temp, 'files'));
   const keyFile = path.join(temp, 'local.key');
-  const host = spawn(opt.host, [path.resolve(opt.web), path.join(temp, 'files'), keyFile, PASSWORD], { stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true });
+  const host = spawn(opt.host, [path.resolve(opt.web), path.join(temp, 'files'), keyFile, '', PASSWORD], { stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true });
   children.push(host);
   const localPort = await new Promise((resolve, reject) => {
     createInterface({ input: host.stdout }).once('line', (line) => resolve(Number(line)));

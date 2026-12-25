@@ -3,6 +3,7 @@
 #include "DirectNetwork.h"
 #include "HttpClient.h"
 #include "I18n.h"
+#include "Pairing.h"
 #include "PasswordAuth.h"
 #include "SettingsStore.h"
 #include "Tailnet.h"
@@ -327,13 +328,14 @@ int runDirect(const std::vector<std::string>& args) {
                 return fail("Direct port must be between 1024 and 65535 (excluding 7443 and 17581).");
             cfg.port = static_cast<uint16_t>(*setPort);
         }
+        std::string newCode;
         if (rotateToken || (cfg.enabled && cfg.token.empty())) {
             std::string tokErr;
-            cfg.token = generateDirectToken(&tokErr);
+            newCode = cfg.token = generateDirectToken(&tokErr);
             if (cfg.token.empty()) return fail(tokErr.empty() ? "Failed to generate random token" : tokErr);
         }
         std::string saveErr;
-        if (!saveDirectConfig(cfg, &saveErr)) {
+        if (!saveDirectConfig(cfg, &saveErr) || (!newCode.empty() && !pairing::storeNewCode(newCode, &saveErr))) {
             return fail(saveErr.empty() ? "Could not save Direct Network settings." : saveErr);
         }
         std::fprintf(stdout, "Direct:   %s (port %d; starts on next `tailremote start`)\n",

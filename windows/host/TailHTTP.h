@@ -39,6 +39,10 @@ struct Request {
     int remote_port{};
     uint64_t contentLength{};
     Fields headers, params;
+    // Set by the pre-routing handler when the caller is a temporary-share guest; empty for everyone else.
+    mutable std::string guest;
+    // Likewise the paired device that sent this over Direct Network.
+    mutable std::string device;
     bool has_header(std::string_view key) const;
     std::string get_header_value(std::string_view key) const;
     bool has_param(const std::string& key) const { return params.contains(key); }
@@ -120,6 +124,7 @@ public:
     void Post(std::string path, Handler h) { routes.push_back({"POST", std::move(path), std::move(h), {}}); }
     void Post(std::string path, StreamHandler h) { routes.push_back({"POST", std::move(path), {}, std::move(h)}); }
     void set_pre_routing_handler(PreRoute h) { pre = std::move(h); }
+    template <class Fn> void eachRoute(Fn fn) const { for (const auto& r : routes) fn(r.method, r.path); }
     void mount(const std::wstring& path);
     // Both have to be set before the first connection.
     void encrypt(TunnelFactory factory) { tunnels = std::move(factory); }

@@ -23,6 +23,8 @@
    gh release create v0.5.1 -R pepe6500/optiremote --target <커밋> --title 'OptiRemote 0.5.1' --notes '바뀐 점' (Get-ChildItem .\dist\0.5.1 -File).FullName
    ```
 
+올린 직후 몇 분 동안은 깃허브 캐시 때문에 `releases/latest`가 전 버전을 가리킬 수 있습니다. 프로그램이 "최신"이라고 하면 조금 뒤 다시 확인합니다.
+
 서명한 뒤에는 파일을 바꾸지 않습니다. 바꿨다면 다시 서명합니다. 잘못 낸 버전은 더 높은 번호로 고쳐 냅니다. 프로그램은 낮은 버전으로 돌아가지 않습니다.
 
 ## 키

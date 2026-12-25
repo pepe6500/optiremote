@@ -541,7 +541,7 @@ void running() {
         std::lock_guard lock(pc.state.mutex);
         pc.state.sessions.emplace("tailnet", Active{"100.64.0.9", {}, {}, false, nullptr});
         pc.state.sessions.emplace("lan", Active{"192.0.2.4", {}, {}, true, nullptr});
-        pc.state.sessions.emplace("internet", Active{"internet:1", {}, {}, false, nullptr, true});
+        pc.state.sessions.emplace("internet", Active{"internet:1", {}, {}, false, nullptr, {}, {}, true});
     }
     CHECK(pc.panel(R"({"signOutEveryone":true})", "/api/internet", std::string(64, '1')).status == 403);
     CHECK(pc.panel(R"({"signOutEveryone":true})").status == 200 && pc.state_() == "on");
@@ -549,7 +549,7 @@ void running() {
     {
         std::lock_guard lock(pc.state.mutex);
         CHECK(pc.state.sessions.size() == 2 && !pc.state.sessions.contains("internet"));
-        pc.state.sessions.emplace("internet", Active{"internet:1", {}, {}, false, nullptr, true});
+        pc.state.sessions.emplace("internet", Active{"internet:1", {}, {}, false, nullptr, {}, {}, true});
     }
     CHECK(!devices().empty() && TlsClient(pc.port).ask(signIn(kPassword, mark)).status == 200);   // Still a known device
 
@@ -559,7 +559,7 @@ void running() {
         std::lock_guard lock(pc.state.mutex);
         CHECK(pc.state.sessions.size() == 1 && pc.state.sessions.contains("lan"));
         pc.state.sessions.emplace("tailnet", Active{"100.64.0.9", {}, {}, false, nullptr});
-        pc.state.sessions.emplace("internet", Active{"internet:1", {}, {}, false, nullptr, true});
+        pc.state.sessions.emplace("internet", Active{"internet:1", {}, {}, false, nullptr, {}, {}, true});
     }
     CHECK(TlsClient(pc.port).ask(get("/api/auth/password", cookie)).status != 200);
     CHECK(TlsClient(pc.port).ask(signIn(kPassword)).status == 401);

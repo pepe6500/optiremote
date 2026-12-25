@@ -702,6 +702,7 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     cancelGesture();
   }
   function sendSas() {
+    if (getHost?.()?.guest) return false;
     releaseAll();
     return transmit({ type: 'sas' });
   }

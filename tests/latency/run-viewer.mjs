@@ -95,8 +95,12 @@ async function main() {
   const directPort = await freePort();
   const direct = await fetch(origin + '/api/direct', { method: 'POST', headers: { ...localHeader, Origin: origin, 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: true, port: directPort }) });
   if (!direct.ok) throw new Error('LAN 모드를 켜지 못했다: ' + direct.status);
-  const code = (await direct.json()).token;
-  if (!code) throw new Error('코드를 받지 못했다');
+  // 코드는 한 번 쓰면 바뀐다. 접속기를 새로 띄울 때마다 지금 코드를 묻는다.
+  const freshCode = async () => {
+    const code = (await (await fetch(origin + '/api/status', { headers: localHeader })).json()).direct?.token;
+    if (!code) throw new Error('코드를 받지 못했다');
+    return code;
+  };
 
   const result = { label: opt.label ?? path.basename(outFile, '.json'), host: path.basename(path.dirname(path.dirname(path.dirname(hostExe)))), codec, mode, at: [vx, vy, vw, vh], relayOneWayMs: relayMs, jitterMs, lossPct, sweepMs, rounds: [], keys, dda: { viewer: [] } };
   const relay = relayMs > 0 ? start(path.join(here, 'out', 'target', 'target.exe'), ['relay', relayMs, jitterMs, lossPct, sweepMs].map(String)) : null;
@@ -121,7 +125,7 @@ async function main() {
       target.say('guard'); await target.expect('GUARD');
       bench = start(benchExe, [`http://127.0.0.1:${directPort}`, vx, vy, vw, vh, codec, String(X), String(Y + 16), String(blockW), String(blocks), ...(relay || opt.fps ? [relayPort ?? '0'] : []), ...(opt.fps ? [opt.fps] : [])]);
       bench.onLine = (l) => { if (l.startsWith('PRESS ')) round.presses.push(Number(l.split(' ')[1])); };
-      bench.say(code);
+      bench.say(await freshCode());
       if (relay) {
         relay.say('host ' + (await bench.expect('HOST ', 6000)).split(' ')[1]);
         await relay.expect('HOST ok');

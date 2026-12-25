@@ -123,20 +123,35 @@ void password() {
     CHECK(plain.login(R::NeedPassword, secret, detail) == R::Refused && secret.empty());
 }
 
-void savedCodes() {
+void savedSecrets() {
     const viewer::Address desk{false, "192.0.2.1", 7444};
-    const std::string saved = viewer::protectCode(desk, L"A3K9M7");
+    const std::string saved = viewer::protectSecret(desk, L"A3K9M7");
     CHECK(!saved.empty() && saved.find("A3K9M7") == std::string::npos);
-    CHECK(viewer::protectCode(desk, L"A3K9M7") != saved); // encrypted, not just encoded
+    CHECK(viewer::protectSecret(desk, L"A3K9M7") != saved); // encrypted, not just encoded
     std::wstring code;
-    CHECK(viewer::openCode(desk, saved, code) && code == L"A3K9M7");
+    CHECK(viewer::openSecret(desk, saved, code) && code == L"A3K9M7");
     for (const viewer::Address& other : {viewer::Address{true, "192.0.2.1", 7444}, viewer::Address{false, "192.0.2.2", 7444}, viewer::Address{false, "192.0.2.1", 7445}}) {
         code.clear();
-        CHECK(!viewer::openCode(other, saved, code) && code.empty());
+        CHECK(!viewer::openSecret(other, saved, code) && code.empty());
     }
     for (const std::string& broken : {std::string(), std::string("?"), std::string("c2VhbGVk"), saved.substr(0, saved.size() / 2)})
-        CHECK(!viewer::openCode(desk, broken, code) && code.empty());
-    CHECK(viewer::protectCode(desk, L"").empty());
+        CHECK(!viewer::openSecret(desk, broken, code) && code.empty());
+    CHECK(viewer::protectSecret(desk, L"").empty());
+}
+
+std::string opened(const viewer::Address& address, const std::string& sealed) {
+    std::wstring text;
+    return viewer::openSecret(address, sealed, text) ? viewer::narrow(text) : std::string();
+}
+
+std::string codeOf(HostState& state) {
+    std::lock_guard lock(state.mutex);
+    return state.directCfg.token;
+}
+
+size_t devicesOf(HostState& state) {
+    std::lock_guard lock(state.mutex);
+    return state.pairing.book.devices.size();
 }
 
 void signingIn() {
@@ -147,50 +162,129 @@ void signingIn() {
     registerDirectAuth(host.server, state);
     host.server.Get("/api/status", [](const Req&, Res& res) { res.set_content(kStatus, "application/json"); });
     host.start();
-    std::string saved;
+    viewer::Saved saved;
     std::wstring typed;
     {
         viewer::HostClient client(host.address());
         viewer::SignIn first;
-        CHECK(viewer::signIn(client, typed, "", first) == R::NeedCode && first.protectedCode.empty() && first.rejectedCode.empty());
+        CHECK(viewer::signIn(client, typed, {}, first) == R::NeedCode && first.protectedKey.empty() && first.rejectedCode.empty() && !first.keyRejected);
         typed = L"WRONG1";
         viewer::SignIn wrong;
-        CHECK(viewer::signIn(client, typed, "", wrong) == R::Wrong && typed.empty() && wrong.protectedCode.empty() && wrong.rejectedCode.empty());
+        CHECK(viewer::signIn(client, typed, {}, wrong) == R::Wrong && typed.empty() && wrong.protectedKey.empty() && wrong.rejectedCode.empty());
         typed = L"A3K9M7";
         viewer::SignIn right;
-        CHECK(viewer::signIn(client, typed, "", right) == R::Ok && typed.empty() && right.status.displays.size() == 2);
-        saved = right.protectedCode;
-        std::wstring code;
-        CHECK(viewer::openCode(host.address(), saved, code) && code == L"A3K9M7");
+        CHECK(viewer::signIn(client, typed, {}, right) == R::Ok && typed.empty() && right.status.displays.size() == 2);
+        saved.protectedKey = right.protectedKey;
+        CHECK(opened(host.address(), saved.protectedKey).size() == 64 && opened(host.address(), saved.protectedKey) == client.key());
+        CHECK(codeOf(state) != "A3K9M7" && devicesOf(state) == 1); // the code is used up
+        wchar_t name[MAX_COMPUTERNAME_LENGTH + 1];
+        DWORD n = ARRAYSIZE(name);
+        CHECK(GetComputerNameW(name, &n) && state.pairing.book.devices[0].name == viewer::narrow({name, n}));
         viewer::SignIn again; // still logged in
-        CHECK(viewer::signIn(client, typed, "", again) == R::Ok && again.protectedCode.empty());
+        CHECK(viewer::signIn(client, typed, {}, again) == R::Ok && again.protectedKey.empty());
     }
     {
         viewer::HostClient client(host.address()); // the viewer was started again
+        const std::string code = codeOf(state);
+        typed = viewer::widen(code); // not needed, so it stays good for another device
         viewer::SignIn in;
-        CHECK(viewer::signIn(client, typed, saved, in) == R::Ok && in.status.displays.size() == 2 && in.protectedCode.empty() && in.rejectedCode.empty());
+        CHECK(viewer::signIn(client, typed, saved, in) == R::Ok && typed.empty() && in.status.displays.size() == 2);
+        CHECK(in.protectedKey.empty() && !in.keyRejected && codeOf(state) == code && devicesOf(state) == 1);
+    }
+    bool found = false;
+    CHECK(removeDevices(state, "", found, nullptr) && found); // in the list on the host
+    {
+        viewer::HostClient client(host.address());
+        viewer::SignIn gone, fresh;
+        CHECK(viewer::signIn(client, typed, saved, gone) == R::NeedCode && gone.keyRejected && gone.protectedKey.empty() && client.key().empty());
+        typed = viewer::widen(codeOf(state));
+        CHECK(viewer::signIn(client, typed, saved, fresh) == R::Ok && fresh.keyRejected && !fresh.protectedKey.empty() && fresh.protectedKey != saved.protectedKey);
     }
     {
         std::lock_guard lock(state.mutex);
-        state.directCfg.token = "B4L8N6"; // reset on the host
+        state.authFailures.clear();
+        state.directCfg.token.clear(); // a guest is in control: no code at all
     }
     {
         viewer::HostClient client(host.address());
-        viewer::SignIn old, fresh;
-        CHECK(viewer::signIn(client, typed, saved, old) == R::Wrong && old.rejectedCode == saved && old.protectedCode.empty());
-        typed = L"B4L8N6"; // what is typed goes before what is saved
-        CHECK(viewer::signIn(client, typed, saved, fresh) == R::Ok && fresh.rejectedCode.empty() && !fresh.protectedCode.empty());
+        viewer::SignIn paused;
+        typed = L"A3K9M7";
+        CHECK(viewer::signIn(client, typed, {}, paused) == R::Paused && paused.protectedKey.empty());
     }
 }
 
+// The host was updated: the code this computer had is the old code there now.
+void fromBeforeKeys() {
+    HostState state;
+    state.directCfg.enabled = true;
+    state.directCfg.token = "B4L8N6";
+    state.pairing.book.oldCode = "A3K9M7";
+    state.pairing.book.oldCodeUntil = INT64_MAX;
+    Running host;
+    registerDirectAuth(host.server, state);
+    host.server.Get("/api/status", [](const Req&, Res& res) { res.set_content(kStatus, "application/json"); });
+    host.start();
+    const std::string sealed = viewer::protectSecret(host.address(), L"A3K9M7");
+    std::wstring typed;
+    // A viewer up to 0.5.1 kept the code to type it; a newer one that signed in to a host up to 0.5.1 has it as its key.
+    for (const viewer::Saved& saved : {viewer::Saved{{}, sealed}, viewer::Saved{sealed, {}}}) {
+        viewer::HostClient client(host.address());
+        viewer::SignIn in;
+        CHECK(viewer::signIn(client, typed, saved, in) == R::Ok && in.rejectedCode.empty() && !in.keyRejected);
+        const std::string key = opened(host.address(), in.protectedKey);
+        CHECK(key.size() == 64 && key == client.key() && codeOf(state) == "B4L8N6");
+        viewer::HostClient later(host.address());
+        viewer::SignIn next;
+        CHECK(viewer::signIn(later, typed, {in.protectedKey, {}}, next) == R::Ok && next.protectedKey.empty());
+    }
+    CHECK(devicesOf(state) == 2);
+    {
+        std::lock_guard lock(state.mutex);
+        state.pairing.book.oldCode.clear(); // 30 days later
+    }
+    viewer::HostClient client(host.address());
+    viewer::SignIn late;
+    CHECK(viewer::signIn(client, typed, {{}, sealed}, late) == R::Wrong && late.rejectedCode == sealed && late.protectedKey.empty());
+}
+
+// A host up to 0.5.1: its cookie is the code, and it stays good until the code is reset.
+void olderHost() {
+    Running host;
+    std::string code = "A3K9M7", sent;
+    int logins = 0;
+    host.server.Get("/api/status", [&](const Req& r, Res& res) {
+        if (r.get_header_value("Cookie") == "tr_direct=" + code) return res.set_content(kStatus, "application/json");
+        res.status = 401;
+        res.set_content(R"({"error":"Log in.","authRequired":true})", "application/json");
+    });
+    host.server.Post("/api/auth", [&](const Req& r, Res& res) {
+        ++logins;
+        const auto doc = JsonDoc::parse(r.body);
+        if (doc.root().str("token") != code) { res.status = 401; return res.set_content(R"({"error":"Wrong.","authRequired":true})", "application/json"); }
+        res.set_header("Set-Cookie", "tr_direct=" + code + "; Path=/; HttpOnly; SameSite=Lax; Max-Age=31536000");
+        res.set_content(R"({"ok":true})", "application/json");
+    });
+    host.start();
+    std::wstring typed = L"A3K9M7";
+    viewer::SignIn first, next, reset;
+    { viewer::HostClient client(host.address()); CHECK(viewer::signIn(client, typed, {}, first) == R::Ok); }
+    CHECK(opened(host.address(), first.protectedKey) == "A3K9M7");
+    { viewer::HostClient client(host.address()); CHECK(viewer::signIn(client, typed, {first.protectedKey, {}}, next) == R::Ok); }
+    CHECK(logins == 1 && next.protectedKey.empty());
+    code = "B4L8N6";
+    { viewer::HostClient client(host.address()); CHECK(viewer::signIn(client, typed, {first.protectedKey, {}}, reset) == R::NeedCode); }
+    CHECK(logins == 1 && reset.keyRejected);
+}
+
 // What reaches the host, seen from its side.
-void savedCodesStayWhereTheyBelong() {
+void savedSecretsStayWhereTheyBelong() {
     Running host;
     std::string wants = "auth-required";
     int codes = 0, passwords = 0;
-    std::string body;
+    std::string body, cookie;
     int answer = 401;
-    host.server.Get("/api/status", [&](const Req&, Res& res) {
+    host.server.Get("/api/status", [&](const Req& r, Res& res) {
+        cookie = r.get_header_value("Cookie");
         res.status = 401;
         res.set_content("{\"error\":\"Log in.\",\"code\":\"" + wants + "\"}", "application/json");
     });
@@ -198,26 +292,32 @@ void savedCodesStayWhereTheyBelong() {
     host.server.Post("/api/auth/password", [&](const Req& r, Res& res) { ++passwords; body = r.body; res.set_content("{}", "application/json"); });
     host.start();
     viewer::HostClient client(host.address());
-    const std::string saved = viewer::protectCode(host.address(), L"A3K9M7");
+    const std::string code = viewer::protectSecret(host.address(), L"A3K9M7");
     std::wstring typed;
 
     viewer::SignIn elsewhere; // saved for another port of the same computer
-    const std::string others = viewer::protectCode({false, "127.0.0.1", host.port == 65535 ? 1 : host.port + 1}, L"A3K9M7");
-    CHECK(viewer::signIn(client, typed, others, elsewhere) == R::NeedCode && codes == 0 && elsewhere.rejectedCode.empty());
+    const std::string others = viewer::protectSecret({false, "127.0.0.1", host.port == 65535 ? 1 : host.port + 1}, L"A3K9M7");
+    CHECK(viewer::signIn(client, typed, {others, others}, elsewhere) == R::NeedCode && codes == 0 && elsewhere.rejectedCode.empty());
+    CHECK(cookie.empty() && !elsewhere.keyRejected);
 
     viewer::SignIn wrong; // tried once
-    CHECK(viewer::signIn(client, typed, saved, wrong) == R::Wrong && codes == 1 && body == "{\"token\":\"A3K9M7\"}" && wrong.rejectedCode == saved);
-    CHECK(wrong.detail.find("A3K9M7") == std::string::npos);
+    CHECK(viewer::signIn(client, typed, {{}, code}, wrong) == R::Wrong && codes == 1 && wrong.rejectedCode == code);
+    CHECK(body.starts_with("{\"token\":\"A3K9M7\",\"device\":\"") && wrong.detail.find("A3K9M7") == std::string::npos);
     answer = 429;
     viewer::SignIn limited; // the host did not look at it, so it may still be right
-    CHECK(viewer::signIn(client, typed, saved, limited) == R::Limited && codes == 2 && limited.rejectedCode.empty());
+    CHECK(viewer::signIn(client, typed, {{}, code}, limited) == R::Limited && codes == 2 && limited.rejectedCode.empty());
+
+    viewer::SignIn key; // shown once, then forgotten
+    CHECK(viewer::signIn(client, typed, {viewer::protectSecret(host.address(), L"0123abcd"), {}}, key) == R::NeedCode && key.keyRejected);
+    CHECK(cookie == "tr_direct=0123abcd" && codes == 2 && key.detail.find("0123abcd") == std::string::npos);
+    CHECK(viewer::signIn(client, typed, {}, key) == R::NeedCode && cookie.empty());
 
     wants = "password-required";
     viewer::SignIn asked, given;
-    CHECK(viewer::signIn(client, typed, saved, asked) == R::NeedPassword && codes == 2 && passwords == 0); // a code is not a password
+    CHECK(viewer::signIn(client, typed, {{}, code}, asked) == R::NeedPassword && codes == 2 && passwords == 0); // a code is not a password
     typed = L"a password";
-    viewer::signIn(client, typed, saved, given);
-    CHECK(passwords == 1 && codes == 2 && body == "{\"password\":\"a password\"}" && typed.empty() && given.protectedCode.empty()); // and is not kept
+    viewer::signIn(client, typed, {{}, code}, given);
+    CHECK(passwords == 1 && codes == 2 && body == "{\"password\":\"a password\"}" && typed.empty() && given.protectedKey.empty()); // and is not kept
 }
 
 // An internet host counts the guesses of a device it knows separately. The viewer has to bring back what it was given.
@@ -253,7 +353,7 @@ void deviceMark() {
         viewer::HostClient client(host.address()); // the viewer was started again
         client.showDeviceMark(mark);
         viewer::RemoteStatus status;
-        CHECK(client.status(status, detail) == R::NeedPassword && statusCookie.empty()); // a mark signs nobody in
+        CHECK(client.status(status, detail) == R::NeedPassword && statusCookie == "tr_device=" + mark); // a mark signs nobody in
         typed = L"wrong";
         CHECK(client.login(R::NeedPassword, typed, detail) == R::Wrong && sent == "tr_device=" + mark && client.deviceMark() == mark);
         typed = L"right";
@@ -273,8 +373,9 @@ void unreachable() {
     std::string detail;
     CHECK(client.status(status, detail) == R::Unreachable && !detail.empty());
     std::wstring typed;
-    viewer::SignIn in; // the saved code is not to blame
-    CHECK(viewer::signIn(client, typed, viewer::protectCode(client.address(), L"A3K9M7"), in) == R::Unreachable && in.rejectedCode.empty());
+    viewer::SignIn in; // what was saved is not to blame
+    CHECK(viewer::signIn(client, typed, {viewer::protectSecret(client.address(), L"0123abcd"), viewer::protectSecret(client.address(), L"A3K9M7")}, in) == R::Unreachable);
+    CHECK(in.rejectedCode.empty() && !in.keyRejected && client.key() == "0123abcd");
 }
 
 } // namespace
@@ -282,9 +383,11 @@ void unreachable() {
 int main() {
     directNetwork();
     password();
-    savedCodes();
+    savedSecrets();
     signingIn();
-    savedCodesStayWhereTheyBelong();
+    fromBeforeKeys();
+    olderHost();
+    savedSecretsStayWhereTheyBelong();
     deviceMark();
     unreachable();
     std::puts("test_host_client passed");

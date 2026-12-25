@@ -1,3 +1,4 @@
+#include "DeviceWindow.h"
 #include "PanelState.h"
 
 namespace panel_ui {
@@ -45,8 +46,8 @@ int width = 520, height = 434;
 std::optional<QrCode> qr;
 
 static std::vector<int> focusOrder() {
-    std::vector<int> order{TabTailscale, TabDirect, TabInternet, WinMinBtn, WinCloseBtn, Copy, TsOpenConsole,
-                           TsCopyAiBtn, DirPortPill, DirToggle, DirCopyAiBtn, DirAddrCombo, DirCopyBtn, DirResetBtn,
+    std::vector<int> order{TabTailscale, TabDirect, TabInternet, WinMinBtn, WinCloseBtn, ShareBtn, ShareEndBtn, Copy, TsOpenConsole,
+                           TsCopyAiBtn, DirPortPill, DirToggle, DirCopyAiBtn, DirAddrCombo, DirCopyBtn, DirResetBtn, DirDevicesBtn,
                            NetToggle, NetCopyBtn, NetSettings, NetRetry, NetSignOut};
     for (int id = FirstPeer; id < int(controls.size()); ++id) order.push_back(id);
     order.insert(order.end(), {FooterVersion, RemoteUnlock, Login});
@@ -118,6 +119,7 @@ static int hitControl(POINT pt) {
 
 static LRESULT onCreate(HWND w) {
     window = w;
+    markPanelPort(w);
     dpi = GetDpiForWindow(w);
     ensureD2D();
     colors();
@@ -442,6 +444,7 @@ using namespace panel_ui;
 
 namespace tv {
 int runPanel(HINSTANCE instance, std::wstring_view argStr, int show) {
+    panel::useTestFolder();
     if (argStr.find(L"--check-updates-silent") != std::wstring_view::npos)
         startupSilentCheck = true;
     else if (argStr.find(L"--check-updates") != std::wstring_view::npos)
@@ -547,7 +550,7 @@ int runPanel(HINSTANCE instance, std::wstring_view argStr, int show) {
             beginDiscovery();
             continue;
         }
-        if (!(portWindow && IsDialogMessageW(portWindow, &msg)) &&
+        if (!devicesWindowTakes(&msg) && !(portWindow && IsDialogMessageW(portWindow, &msg)) &&
             !(vddWindow && IsDialogMessageW(vddWindow, &msg)) &&
             !(internetWindow && IsDialogMessageW(internetWindow, &msg))) {
             TranslateMessage(&msg);

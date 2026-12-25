@@ -86,7 +86,7 @@ std::vector<std::shared_ptr<Session>> takeEndedSessionsLocked(HostState& state, 
     std::vector<std::shared_ptr<Session>> ended;
     for (auto it = state.sessions.begin(); it != state.sessions.end();) {
         const Active& active = it->second;
-        const bool signedOut = active.internet && keepsSignIn && !keepsSignIn(active.owner);
+        const bool signedOut = active.internet && active.guest.empty() && keepsSignIn && !keepsSignIn(active.owner);
         if (signedOut || (active.session && active.session->expired())) {
             ended.push_back(std::move(it->second.session));
             it = state.sessions.erase(it);
@@ -108,9 +108,12 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state, c
     auto& lastSessionError = state.lastSessionError;
     auto& lastSessionErrorAtMs = state.lastSessionErrorAtMs;
     auto& idleSince = state.idleSince;
-    auto ownerOf = [isDirect, gate](const Req& r) { return gate ? gate->callerOf(r).id : isDirect ? directPeerIP(r) : peerIP(r); };
-    auto directAllowed = [&directCfg, gate](const Req& r) {
-        return gate ? gate->isOwner(r) : directCfg.enabled && isDirectCookieValid(r, directCfg.token);
+    auto ownerOf = [isDirect, gate](const Req& r) { return gate ? gate->callerOf(r).id : sessionOwner(r, isDirect); };
+    // Asked again at every step of an offer: the device may be removed, the sign-in or the share may end meanwhile.
+    auto directRefused = [&directCfg, &state, gate](const Req& r) {
+        if (!r.guest.empty()) return !state.share.alive(r.guest) || (!gate && !directCfg.enabled);
+        if (gate) return !gate->isOwner(r);
+        return !directCfg.enabled || !deviceAliveLocked(state, r.device);
     };
     auto control = [&, ownerOf](const Req& r, Res& res){
         std::vector<std::shared_ptr<Session>> kicked;
@@ -141,7 +144,7 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state, c
     };
     srv.Get("/api/control-state", control);
     srv.Post("/api/control-state", control);
-    srv.Post("/api/offer", [&, isDirect, gate, ownerOf, directAllowed](const Req& r, Res& res){
+    srv.Post("/api/offer", [&, isDirect, gate, ownerOf, directRefused](const Req& r, Res& res){
         if (!isDirect && !test && local(r)) return replyError(res, "Open OptiRemote from another tailnet device", 403);
         if (!test) wakeDisplay();
         auto offerDoc = parseBody(r.body);
@@ -171,11 +174,13 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state, c
                 if (clientId.size() > 64) clientId.resize(64);
             }
         }
+        // The owner and a guest neither use up nor replace each other's sessions.
+        const size_t sessionLimit = r.guest.empty() ? 8 : 2;
         auto survivingSessions = [&]() -> size_t {
-            if (clientId.empty()) return sessions.size();
             size_t count = 0;
             for (const auto& [sid, active] : sessions) {
-                if (active.clientId == clientId) ++count;
+                if (active.guest != r.guest) continue;
+                if (!r.guest.empty() || clientId.empty() || active.clientId == clientId) ++count;
             }
             return count;
         };
@@ -183,12 +188,12 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state, c
         const internet::Gate::Media media = gate ? gate->mediaFor(r) : internet::Gate::Media{};
         {
             std::lock_guard lock(mutex);
-            if (survivingSessions() >= 8) return replyError(res, "Host session limit reached", 429);
+            if (survivingSessions() >= sessionLimit) return replyError(res, "Host session limit reached", 429);
             if (isDirect) {
-                if (!directAllowed(r)) {
+                if (directRefused(r)) {
                     return replyError(res, "Authentication required.", 401);
                 }
-                if (!gate) ip = resolveDirectHostIP(r.get_header_value("Host"), owner);
+                if (!gate) ip = test ? net.ip : resolveDirectHostIP(r.get_header_value("Host"), directPeerIP(r));
                 else if (!media.addresses.empty()) ip = media.addresses.front();
                 else return replyError(res, "This PC does not know its internet address yet. Try again in a minute.", 503);
                 if (ip.empty()) return replyError(res, "No active IPv4 interface available for Direct Network.", 500);
@@ -206,8 +211,9 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state, c
             targetDisplay = *d;
         }
         // Construct Session outside `mutex`.
-        std::shared_ptr<Session> session = std::make_shared<Session>(rtc, targetDisplay, fps, cap, showCursor, nullptr, nullptr,
-                                                                      UdpPortRange{media.firstPort, media.lastPort});
+        std::shared_ptr<Session> session = std::make_shared<Session>(
+            rtc, targetDisplay, fps, cap, showCursor, nullptr, nullptr, r.guest.empty() ? nullptr : state.guestGuard,
+            UdpPortRange{media.firstPort, media.lastPort});
         if (session->portsTaken()) {
             return replyError(res, "Every video port for internet access is in use. Close another window and try again.", 503);
         }
@@ -218,10 +224,10 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state, c
         const char* rejectMsg = nullptr;
         {
             std::lock_guard lock(mutex);
-            if (survivingSessions() >= 8) {
+            if (survivingSessions() >= sessionLimit) {
                 rejectStatus = 429;
                 rejectMsg = "Host session limit reached";
-            } else if (isDirect && !directAllowed(r)) {
+            } else if (isDirect && directRefused(r)) {
                 rejectStatus = 401;
                 rejectMsg = "Authentication required.";
             } else if (!isDirect && !passwordSatisfiedLocked(state, r)) {
@@ -229,7 +235,7 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state, c
                 rejectStatus = 401;
                 rejectMsg = "Password required.";
             } else {
-                sessions.emplace(key, Active{owner, ip, clientId, isDirect && !gate, session, gate != nullptr});
+                sessions.emplace(key, Active{owner, ip, clientId, isDirect && !gate, session, r.guest, r.device, gate != nullptr});
                 idleSince.reset();
             }
         }
@@ -286,16 +292,18 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state, c
         std::vector<std::shared_ptr<Session>> displaced;
         {
             std::lock_guard lock(mutex);
-            if (isDirect && !directAllowed(r)) {
+            if (isDirect && directRefused(r)) {
                 sessions.erase(key);
                 return replyError(res, "Authentication required.", 401);
             }
             if (sessions.find(key) == sessions.end()) {
                 return replyError(res, isDirect ? "Authentication required." : "Session closed", isDirect ? 401 : 404);
             }
-            if (!clientId.empty()) {
+            if (!clientId.empty() || !r.guest.empty()) {
                 for (auto it = sessions.begin(); it != sessions.end(); ) {
-                    if (it->first != key && it->second.clientId != clientId) {
+                    // A guest has one screen at a time; the owner's other windows share a clientId.
+                    if (it->first != key && it->second.guest == r.guest &&
+                        (!r.guest.empty() || it->second.clientId != clientId)) {
                         displaced.push_back(std::move(it->second.session));
                         it = sessions.erase(it);
                     } else {

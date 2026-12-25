@@ -1,4 +1,4 @@
-export const I18N_VERSION = '5f485638a4bd';
+export const I18N_VERSION = 'b1c398d978ad';
 
 export const SUPPORTED_LOCALES = [
   'en',
@@ -42,6 +42,8 @@ const EN_DICT = {
   "conn.authPlaceholder": "Access token",
   "conn.connect": "Connect",
   "conn.badToken": "Incorrect passcode.",
+  "conn.codeWrong": "This code is wrong or has been used. Enter the one the PC shows now.",
+  "conn.codePaused": "This PC is being shared right now. Add this device after that ends.",
   "conn.source": "Source code",
   "conn.basedOn": "Based on TailRemote by Lewis Orton. Not the official TailRemote.",
   "conn.passwordPrompt": "Enter this computer’s password",
@@ -184,6 +186,29 @@ const EN_DICT = {
   "update.reconnectingSub": "Reconnecting automatically once the host restarts.",
   "update.completedToast": "Host updated to v{version}",
   "update.failed": "Host update failed.",
+  "guest.title": "Join a temporary share",
+  "guest.intro": "Enter your name and send a request. The screen appears once the owner allows it.",
+  "guest.name": "Your name",
+  "guest.code": "Share code (12 digits)",
+  "guest.request": "Request access",
+  "guest.waiting": "Waiting for the owner to allow you…",
+  "guest.waitingSub": "The request is denied if nobody answers within a minute.",
+  "guest.badCode": "This code is wrong, already used, or expired.",
+  "guest.limited": "Too many attempts. Try again in a minute.",
+  "guest.needName": "Enter your name.",
+  "guest.denied": "The owner denied the request.",
+  "guest.noAnswer": "Nobody answered, so the request was denied.",
+  "guest.timeUp": "The shared time is up.",
+  "guest.ownerEnded": "The owner ended the share.",
+  "guest.left": "You left the share.",
+  "guest.ended": "The share has ended.",
+  "guest.endedSub": "You need a new code to come back.",
+  "guest.enterNew": "Enter a new code",
+  "guest.haveCode": "I have a temporary share code",
+  "guest.leave": "Leave",
+  "guest.minutesLeft": "{n} min left",
+  "guest.paused": "The owner is handling the lock screen or a permission prompt.",
+  "guest.pausedSub": "The screen comes back when they are done.",
 };
 
 const packs = Object.create(null);
@@ -447,6 +472,8 @@ export function localizeError(raw, code, status) {
   }
   if (code === 'password-required') return t('conn.passwordPrompt');
   if (code === 'password-not-set') return t('conn.passwordNotSet');
+  if (code === 'code-wrong') return t('conn.codeWrong');
+  if (code === 'code-paused') return t('conn.codePaused');
   if (code === 'session-locked') {
     return t('conn.sessionLocked');
   }

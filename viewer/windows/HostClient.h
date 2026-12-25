@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <winhttp.h>
 #include <atomic>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -23,13 +24,15 @@ struct RemoteStatus {
 };
 
 // Talks to a host's HTTP API exactly as its web page does, so every check the host makes on a browser applies here.
-// What the host returns after a login stays in this object's memory and is gone with it. Calls block.
+// What the host returns after a login stays in this object's memory; only key() is meant to be kept. Calls block, one
+// at a time.
 class HostClient {
 public:
     explicit HostClient(Address address);
     const Address& address() const { return address_; }
 
-    enum class Result { Ok, NeedCode, NeedPassword, PasswordNotSet, Wrong, Limited, Refused, Unreachable };
+    // Paused: the host adds no new devices right now, because someone else is using it for a while.
+    enum class Result { Ok, NeedCode, NeedPassword, PasswordNotSet, Wrong, Limited, Paused, Refused, Unreachable };
     // detail: what the host or Windows said, for the person to read. Never contains what was typed.
     Result status(RemoteStatus& out, std::string& detail);
     // secret is wiped before this returns.
@@ -37,10 +40,14 @@ public:
     Result offer(const std::string& json, std::string& sessionId, std::string& sdp, std::string& detail);
     void end(const std::string& sessionId);
 
+    // What this computer shows a LAN mode host instead of a code: the host's cookie. Empty if there is none. A host up
+    // to 0.5.1 hands out the code itself, and a newer one exchanges that for a key.
+    const std::string& key() const;
+    void setKey(std::string key);
     // The mark an internet host gives a device that has signed in with the password, 64 hex digits. It is no sign-in:
     // shown with the next password, it keeps other people's wrong guesses from holding this device up.
-    const std::string& deviceMark() const { return deviceMark_; }
-    void showDeviceMark(std::string mark) { if (deviceMark_.empty()) deviceMark_ = std::move(mark); }
+    const std::string& deviceMark() const;
+    void showDeviceMark(std::string mark);
 
 private:
     struct Close {
@@ -52,15 +59,16 @@ private:
         int retryAfter = 0;
         std::string body;
         std::string error;
-        std::string deviceMark;
     };
-    Reply request(const wchar_t* method, const std::string& path, const std::string* body, const std::string& cookie = {});
+    Reply request(const wchar_t* method, const std::string& path, const std::string* body);
     Result failure(const Reply& reply, std::string& detail) const;
+
+    void keepCookies(HINTERNET request);
+    const std::string& cookie(const char* name) const;
 
     Address address_;
     Handle session_, connection_;
-    std::string deviceMark_;
-    bool markReceived_ = false; // WinHTTP has it among its own cookies then
+    std::map<std::string, std::string> cookies_;
 };
 
 std::string narrow(std::wstring_view s);

@@ -6,6 +6,7 @@
 #include "Firewall.h"
 #include "Service.h"
 #include "SettingsStore.h"
+#include "share/ShareRoutes.h"
 #include "VirtualDisplay.h"
 #include "WinFs.h"
 #include "internet/InternetAccess.h"
@@ -154,10 +155,10 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
         }
     } localKeyCleanup{persistLocalKey, state.localKey, localKeyOverride};
     state.web = std::move(web);
-    state.directCfg = test ? DirectConfig{} : loadDirectConfig();
-    if (!test && state.directCfg.enabled && state.directCfg.token.empty()) {
-        state.directCfg.token = generateDirectToken();
-        if (!state.directCfg.token.empty()) saveDirectConfig(state.directCfg);
+    const bool keepSettings = !test || (options && options->keepSettings);
+    if (keepSettings) {
+        state.directCfg = loadDirectConfig();
+        loadPairing(state);
     }
     state.restorePending = state.physicalModes;
     if (!test) state.passwordVerifier = loadPasswordVerifier();
@@ -371,7 +372,8 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
             directFirewallSynced = syncDirectFirewall(0);
             {
                 std::lock_guard lock(mutex);
-                directCfg = next;
+                directCfg.enabled = next.enabled;
+                directCfg.port = next.port;
                 if (appliedOut) *appliedOut = true;
                 authFailures.clear();
                 if (!directFirewallSynced && persist) {
@@ -392,7 +394,8 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
             }
             {
                 std::lock_guard lock(mutex);
-                directCfg = next;
+                directCfg.enabled = next.enabled;
+                directCfg.port = next.port;
                 if (appliedOut) *appliedOut = true;
                 authFailures.clear();
                 if (!directFirewallSynced && persist) {
@@ -437,7 +440,8 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
         std::thread nextThread([raw] { raw->listen_after_bind(); });
         {
             std::lock_guard lock(mutex);
-            directCfg = next;
+            directCfg.enabled = next.enabled;
+            directCfg.port = next.port;
             if (appliedOut) *appliedOut = true;
             directError.clear();
             authFailures.clear();
@@ -471,6 +475,8 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
 
     registerCommonRoutes(server, false, state);
     registerPasswordRoutes(server, state, !test);
+    registerShareRoutes(server, state);
+    registerPairingRoutes(server, state);
     registerPeersRoute(server, state, progDisc, quitting, [&] {
         if (!test) updaterMgr.checkIfStale(resolvedLanguage(), skippedUpdateVersion());
     });
@@ -512,15 +518,13 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
                     return replyError(res, "Direct port must be between 1024 and 65535 (excluding 7443 and 17581).", 400);
                 next.port = static_cast<uint16_t>(p);
             }
-            if (body.boolean("rotateToken", false) || (next.enabled && next.token.empty())) {
-                std::string tokErr;
-                next.token = generateDirectToken(&tokErr);
-                if (next.token.empty()) return replyError(res, tokErr.empty() ? "Failed to generate random token" : tokErr, 500);
-            }
-            const bool revokeDirect = (!next.enabled && prev.enabled) || (next.token != prev.token);
+            const bool renew = body.boolean("rotateToken", false);
+            const bool revokeDirect = !next.enabled && prev.enabled;
             std::string applyErr;
             bool applied = false;
-            const bool ok = applyDirectConfigLocked(next, !test, &applyErr, &applied);
+            // A new code alone needs neither the listener nor the firewall.
+            const bool onlyRenew = renew && body["enabled"].isNull() && body["port"].isNull();
+            const bool ok = onlyRenew || applyDirectConfigLocked(next, keepSettings, &applyErr, &applied);
             if (applied && revokeDirect) {
                 std::lock_guard lock(mutex);
                 for (auto it = sessions.begin(); it != sessions.end(); ) {
@@ -534,6 +538,9 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
             }
             if (!ok) {
                 return replyError(res, applyErr.empty() ? "Could not apply Direct Network settings" : applyErr, 500);
+            }
+            if (!(renew ? resetCode(state, &applyErr) : ensureCode(state, &applyErr))) {
+                return replyError(res, applyErr.empty() ? "Could not save a new code" : applyErr, 500);
             }
             std::lock_guard lock(mutex);
             reply(res, directStatusDoc(directCfg, directError, true));
@@ -551,7 +558,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
         return false;
     }
     state.localHost = "127.0.0.1:" + std::to_string(state.port);
-    if (!test && directCfg.enabled) {
+    if (keepSettings && directCfg.enabled) {
         std::lock_guard dlock(directServerMutex);
         if (!applyDirectConfigLocked(directCfg, false)) {
             directBindPending.store(true, std::memory_order_release);
@@ -567,6 +574,8 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
         while (!stop.stop_requested() && !quitting) {
             Sleep(200);
             bool hasSessions = false;
+            tickShare(state);
+            if (ticks % 25 == 0) tickPairing(state);
             if (++ticks % 5 == 0) {
                 std::vector<std::shared_ptr<Session>> expired;
                 bool shouldRestore = false;
@@ -668,6 +677,8 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
     directMdns.stop();
     joinProgDisc();
     updaterMgr.setOnStateChanged(nullptr);
+    if (state.share.end(share::End::OwnerEnded)) tickShare(state);  // tells the guest it is over
+    tickPairing(state, true);
     sessions.clear();
     if (state.physicalModes) restoreModes();
     return true;
