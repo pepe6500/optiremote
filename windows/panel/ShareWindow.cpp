@@ -37,11 +37,12 @@ struct Reply {
 
 struct Link {
     std::wstring label, url;
+    bool internet = false; // opens from anywhere, the others only at home
 };
 
 struct ShareUi {
     HWND main = nullptr, ask = nullptr, bar = nullptr;
-    HWND body, code, qrBox, address, pickLabel, minutes[3], left, note, primary, secondary;
+    HWND body, code, qrBox, address, addressHint, pickLabel, minutes[3], left, note, primary, secondary;
     HWND askTitle, askName, askInfo, askNote, askLeft, allow, deny;
     HWND barText, barEnd;
     View view = View::Pick;
@@ -293,6 +294,10 @@ void tickMain() {
     setText(ui.left, tv::i18n::format(T(Key::ShareCodeLeftFmt), L"{time}", clock));
 }
 
+std::wstring linkName(const Link &link) {
+    return tv::i18n::format(T(link.internet ? Key::ShareLinkAwayFmt : Key::ShareLinkHomeFmt), L"{address}", link.label);
+}
+
 void layoutMain() {
     useDpiOf(ui.main);
     const View v = ui.view;
@@ -308,8 +313,10 @@ void layoutMain() {
                                  : Key::ShareNewBtn));
     setText(ui.secondary, T(code || v == View::DirectOff ? Key::VddCancelBtn : Key::InstCloseBtn));
     EnableWindow(ui.primary, !ui.creating && (!code || !ui.links.empty()));
-    if (code && ui.link < ui.links.size())
-        setText(ui.address, ui.links[ui.link].label + (ui.links.size() > 1 ? L"  ▾" : L""));
+    if (code && ui.link < ui.links.size()) {
+        setText(ui.address, linkName(ui.links[ui.link]) + (ui.links.size() > 1 ? L"  ▾" : L""));
+        setText(ui.addressHint, T(ui.links[ui.link].internet ? Key::ShareHintAway : Key::ShareHintHome));
+    }
     EnableWindow(ui.address, ui.links.size() > 1);
     tickMain();
 
@@ -319,7 +326,8 @@ void layoutMain() {
     column.place(ui.code, px(52), 12, code);
     column.place(ui.qrBox, px(196), 10, code && ui.qr.has_value());
     if (code && ui.qr) MoveWindow(ui.qrBox, px(kPad) + (width - px(196)) / 2, column.y - px(206), px(196), px(196), TRUE);
-    column.place(ui.address, px(30), 10, code && !ui.links.empty());
+    column.place(ui.address, px(30), 6, code && !ui.links.empty());
+    column.text(ui.addressHint, 12, code && !ui.links.empty());
     column.text(ui.left, 14, code);
     column.text(ui.pickLabel, 8, pick);
     for (int i = 0; i < 3; ++i) {
@@ -643,7 +651,7 @@ void onCreated(const Reply &reply) {
     ui.endsAt = ui.heardAt + ULONGLONG(std::max(0.0, root.num("remainingMs", 0)));
     ui.links.clear();
     root["links"].forEachArray([](tv::JsonVal link) {
-        ui.links.push_back({wide(link.str("label")), wide(link.str("url"))});
+        ui.links.push_back({wide(link.str("label")), wide(link.str("url")), link.boolean("internet")});
     });
     ui.link = 0;
     ui.qr.reset();
@@ -720,7 +728,7 @@ void copyLink() {
 
 void chooseAddress() {
     std::vector<PopupMenuItem> items;
-    for (size_t i = 0; i < ui.links.size(); ++i) items.push_back({UINT(i + 1), ui.links[i].label, i == ui.link, false});
+    for (size_t i = 0; i < ui.links.size(); ++i) items.push_back({UINT(i + 1), linkName(ui.links[i]), i == ui.link, false});
     RECT r{};
     GetWindowRect(ui.address, &r);
     const UINT chosen = showPopupMenu(ui.main, r.left, r.bottom + px(4), items);
@@ -761,6 +769,7 @@ LRESULT CALLBACK shareProc(HWND w, UINT msg, WPARAM a, LPARAM b) {
         ui.code = addPart(w, Role::Code);
         ui.qrBox = addPart(w, Role::Qr);
         ui.address = addPart(w, Role::Button, Address);
+        ui.addressHint = addPart(w, Role::Small);
         ui.left = addPart(w, Role::Small);
         ui.pickLabel = addPart(w, Role::Body);
         setText(ui.pickLabel, T(Key::SharePickTime));

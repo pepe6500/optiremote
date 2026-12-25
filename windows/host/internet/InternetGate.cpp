@@ -2,6 +2,8 @@
 #include "InternetGate.h"
 #include "DnsProvider.h"
 #include "KeyVault.h"
+#include "../share/GuestPolicy.h"
+#include "../share/ShareRoutes.h"
 #include <algorithm>
 #include <ctime>
 
@@ -10,7 +12,7 @@ using host_detail::Req;
 using host_detail::Res;
 namespace {
 constexpr const char* kAnyAddress = "internet";   // A phone changes its address often, so sign-ins hang on the token alone.
-constexpr size_t kSignInBody = 4096;
+constexpr size_t kStrangerBody = host_detail::kShareBodyLimit;
 constexpr DWORD kStrangerAnswerMs = 30000;
 constexpr const char* kDeviceCookie = "tr_device";
 constexpr int64_t kDeviceSeconds = 180 * 24 * 60 * 60;
@@ -39,23 +41,66 @@ std::string cookie(const Req& r, std::string_view name) {
     return {};
 }
 
-// What the sign-in screen is made of. The page itself carries nothing about this PC until someone has signed in.
-bool isSignInPage(const std::string& path) {
-    if (path == "/" || path == "/index.html" || path == "/viewer.webmanifest") return true;
-    const std::string_view p(path);
-    if (p.starts_with("/display/")) return true;
-    const bool translation = p.starts_with("/i18n/") && p.ends_with(".json");
-    const std::string_view name = p.substr(translation ? 6 : 1);
+// The page itself and what it is made of. It carries nothing about this PC until someone has signed in.
+bool isAppPage(std::string_view path) {
+    if (path == "/" || path == "/index.html" || path == "/viewer.webmanifest" || path.starts_with("/display/")) return true;
+    if (!path.starts_with("/")) return false;
+    const bool translation = path.starts_with("/i18n/") && path.ends_with(".json");
+    const std::string_view name = path.substr(translation ? 6 : 1);
     if (name.empty() || name.find('/') != name.npos) return false;
     return translation || name.ends_with(".js") || name.ends_with(".css") || name.ends_with(".svg") || name.ends_with(".png");
 }
 
-// Settings of this PC. They answer only to the PC itself, never to anyone out there, signed in or not.
-bool isForThisPcOnly(const std::string& path) {
-    for (std::string_view own : {"/api/password", "/api/direct", "/api/settings", "/api/peers", "/api/internet",
-                                 "/api/auth", "/api/wake", "/api/update/check"})
-        if (path == own) return true;
-    return path.starts_with("/t/") || path.starts_with("/T/");
+// Everything that answers here besides the page, and to whom. What is not in this list is refused, so a route added
+// to the program later stays closed to the internet until it is written here. For guests share::guestMayCall() has
+// the last word. "{}" stands for one part of the path. HEAD counts as GET.
+enum Who : uint8_t { kThisPcOnly, kSignedIn, kAnyone };
+struct Rule { std::string_view method, path; Who who; };
+constexpr Rule kRules[] = {
+    {"POST", "/api/auth/password", kAnyone},
+    {"POST", "/api/share/request", kAnyone},
+    {"GET", "/api/share/guest", kAnyone},
+    {"POST", "/api/share/leave", kAnyone},
+
+    {"GET", "/api/status", kSignedIn},
+    {"GET", "/api/device", kSignedIn},
+    {"GET", "/api/control-state", kSignedIn},
+    {"POST", "/api/control-state", kSignedIn},
+    {"POST", "/api/offer", kSignedIn},
+    {"GET", "/api/sessions/{}/stats", kSignedIn},
+    {"POST", "/api/sessions/{}/audio", kSignedIn},
+    {"POST", "/api/sessions/{}/stream", kSignedIn},
+    {"POST", "/api/sessions/{}/display", kSignedIn},
+    {"DELETE", "/api/sessions/{}", kSignedIn},
+    {"POST", "/api/displays", kSignedIn},
+    {"DELETE", "/api/displays/{}", kSignedIn},
+    {"GET", "/api/displays/{}/modes", kSignedIn},
+    {"POST", "/api/displays/{}/mode", kSignedIn},
+    {"GET", "/api/clipboard", kSignedIn},
+    {"POST", "/api/clipboard", kSignedIn},
+    {"GET", "/api/drop-target", kSignedIn},
+    {"POST", "/api/drop-target", kSignedIn},
+    {"POST", "/api/files/upload", kSignedIn},
+    {"GET", "/api/files/download", kSignedIn},
+    {"POST", "/api/update/install", kSignedIn},
+
+    // Named only so that the refusal says why: signing in would not help.
+    {"", "/api/password", kThisPcOnly},
+    {"", "/api/direct", kThisPcOnly},
+    {"", "/api/settings", kThisPcOnly},
+    {"", "/api/peers", kThisPcOnly},
+    {"", "/api/internet", kThisPcOnly},
+    {"", "/api/auth", kThisPcOnly},
+    {"", "/api/wake", kThisPcOnly},
+    {"", "/api/update/check", kThisPcOnly},
+    {"", "/t/{}", kThisPcOnly},
+    {"", "/T/{}", kThisPcOnly},
+};
+const Rule* ruleFor(std::string_view method, std::string_view path) {
+    if (method == "HEAD") method = "GET";
+    for (const Rule& rule : kRules)
+        if ((rule.method.empty() || rule.method == method) && share::guestPathMatches(rule.path, path)) return &rule;
+    return nullptr;
 }
 } // namespace
 
@@ -113,7 +158,7 @@ http::Limits Gate::limits() const {
     limits.strangerRequests = 100;
     limits.arrivals = 200;
     limits.arrivalsPerAddress = 40;
-    limits.known = [this](const std::string& address) { return heardLately(address); };
+    limits.known = [this](const std::string& address) { return isKnownAddress(address); };
     return limits;
 }
 
@@ -142,23 +187,31 @@ Gate::Verdict Gate::judge(const Req& r) const {
         host = host_;
         const std::string token = cookie(r, PWA_COOKIE_NAME);
         if (!token.empty() && pwa_session_check(&signIns_, kAnyAddress, token.c_str(), GetTickCount64()))
-            v.caller = {Caller::Kind::Owner, callerId(token)};
+            v.caller = {Caller::Kind::Owner, callerId(token), {}};
     }
+    // The lesser right wins: a browser that holds both is a guest as long as the share lasts.
+    if (const auto guest = state_.share.guestFor(host_detail::guestTicket(r)); !guest.empty())
+        v.caller = {Caller::Kind::Guest, "guest:" + guest, guest};
     if (host.empty() || lower(r.get_header_value("Host")) != host)
         return refuse(403, "wrong-address", "Use the address set on the PC.");
     const bool reading = r.method == "GET" || r.method == "HEAD";
     if (!reading && lower(r.get_header_value("Origin")) != "https://" + host)
         return refuse(403, "wrong-origin", "Private same-origin connection required");
-    if (isForThisPcOnly(r.path)) return refuse(403, "local-only", "Local access required.");
+    const Rule* rule = ruleFor(r.method, r.path);
+    if (v.caller.kind == Caller::Kind::Guest) {
+        if (!share::guestMayCall(r.method, r.path))
+            return refuse(403, "guest-not-allowed", "Not available during a temporary share.");
+    } else if (rule ? rule->who == kThisPcOnly : v.caller.kind == Caller::Kind::Owner && !(reading && isAppPage(r.path))) {
+        return refuse(403, "local-only", "Local access required.");
+    }
     if (!reading && r.path != "/api/files/upload") {
         if (r.has_header("Transfer-Encoding"))
             return refuse(411, "length-required", "Chunked transfer encoding is not supported on this endpoint");
-        const uint64_t limit = v.caller.kind == Caller::Kind::Stranger ? kSignInBody
+        const uint64_t limit = v.caller.kind == Caller::Kind::Stranger || host_detail::isShareRoute(r.path) ? kStrangerBody
                              : r.path == "/api/clipboard" ? 4 * 1024 * 1024 : 512 * 1024;
         if (r.contentLength > limit) return refuse(413, "too-large", "Request body too large");
     }
-    const bool signingIn = r.method == "POST" && r.path == "/api/auth/password";
-    if (v.caller.kind == Caller::Kind::Stranger && !signingIn && !(reading && isSignInPage(r.path)))
+    if (v.caller.kind == Caller::Kind::Stranger && !(rule ? rule->who == kAnyone : reading && isAppPage(r.path)))
         return refuse(401, "password-required", "Password required.");
     v.allowed = true;
     return v;
@@ -168,9 +221,16 @@ void Gate::guard(http::Server& server) {
     server.set_pre_routing_handler([this](const Req& r, Res& res) {
         const Verdict v = judge(r);
         if (v.caller.kind == Caller::Kind::Stranger) res.sendBudgetMs = kStrangerAnswerMs;
+        r.guest = v.caller.guest;
         // A marked device may keep its connection. What it may ask for is up to the verdict alone.
-        res.vouched = v.caller.kind == Caller::Kind::Owner || !deviceOf(r).empty();
-        if (res.vouched) heardFrom(r.remote_addr);
+        const bool ours = v.caller.kind == Caller::Kind::Owner || !deviceOf(r).empty();
+        res.vouched = ours || v.caller.kind == Caller::Kind::Guest;
+        if (ours) heardFrom(r.remote_addr);
+        else if (res.vouched) {
+            std::lock_guard lock(mutex_);
+            guestThere_ = v.caller.guest;
+            guestAddress_ = r.remote_addr;
+        }
         if (v.allowed) return http::Server::HandlerResponse::Unhandled;
         auto doc = MutJsonDoc::object();
         doc.root().set("error", v.message).set("code", v.code).set("authRequired", v.status == 401);
@@ -178,6 +238,7 @@ void Gate::guard(http::Server& server) {
         return http::Server::HandlerResponse::Handled;
     });
     server.Post("/api/auth/password", [this](const Req& r, Res& res) { signIn(r, res); });
+    host_detail::registerGuestRoutes(server, state_, {true, true, [](const Req& r) { return r.remote_addr; }});
 }
 
 void Gate::signIn(const Req& r, Res& res) {
@@ -325,10 +386,18 @@ void Gate::heardFrom(const std::string& address) {
     else if (heard_.size() >= kHeard) heard_.erase(heard_.begin());
     heard_.emplace_back(address, now);
 }
-bool Gate::heardLately(const std::string& address) const {
+// Room is kept for these addresses when strangers crowd the listener.
+bool Gate::isKnownAddress(const std::string& address) const {
     const uint64_t now = GetTickCount64();
-    std::lock_guard lock(mutex_);
-    return std::any_of(heard_.begin(), heard_.end(), [&](const auto& h) { return h.first == address && now - h.second < kHeardMs; });
+    std::string guest;
+    {
+        std::lock_guard lock(mutex_);
+        if (std::any_of(heard_.begin(), heard_.end(), [&](const auto& h) { return h.first == address && now - h.second < kHeardMs; }))
+            return true;
+        if (guestAddress_ != address) return false;
+        guest = guestThere_;
+    }
+    return state_.share.alive(guest);   // Only as long as the share lasts
 }
 
 bool Gate::keepsSignIn(const std::string& id) {

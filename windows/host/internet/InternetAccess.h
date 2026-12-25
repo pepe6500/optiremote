@@ -78,6 +78,8 @@ private:
     bool openListener(const AccessSettings& s, uint64_t generation);
     void closeListener();
     void endSessions();
+    // Closes the listener and sees out everyone who came in through it, a temporary-share guest too.
+    void closeDoor();
     void forgetDevices();
     bool pause(int seconds, uint64_t generation);
     bool current(uint64_t generation) const;

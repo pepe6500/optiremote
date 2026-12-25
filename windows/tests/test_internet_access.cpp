@@ -5,6 +5,7 @@
 #include "Firewall.h"
 #include "I18n.h"
 #include "SettingsStore.h"
+#include "share/ShareRoutes.h"
 #include <random>
 
 using namespace fixture;
@@ -268,7 +269,9 @@ struct Pc {
         deps.firewall = [this] { ++firewallCalls; return true; };
         access = std::make_unique<Access>(state, deps);
         server = std::make_unique<http::Server>();
+        registerTailnetAuth(*server, state);
         registerPasswordRoutes(*server, state, false);
+        registerShareRoutes(*server, state);
         access->registerRoutes(*server);
         panelPort = server->bind_to_any_port("127.0.0.1");
         state.localHost = "127.0.0.1:" + std::to_string(panelPort);
@@ -591,6 +594,112 @@ void running() {
     CHECK(pc.within(5, [&] { return pc.problem("password") == "password-recheck"; }) && !pc.reachable());
 }
 
+// A temporary share while the internet door is open.
+void sharing() {
+    Pc pc;
+    setPassword(pc.state, kPassword);
+    auto make = [&] { return pc.panel(R"({"minutes":15})", "/api/share"); };
+    CHECK(make().code() == "direct-off" && pc.state.internetUrl().empty());
+    CHECK(pc.panel(pc.turnOn()).status == 200);
+    CHECK(pc.within(20, [&] { return pc.state_() == "on"; }));
+    CHECK(pc.state.internetUrl() == std::string("https://") + kName);
+
+    std::string window, code;
+    std::vector<std::string> outside, home;
+    auto open = [&](bool direct) {
+        {
+            std::lock_guard lock(pc.state.mutex);
+            pc.state.directCfg.enabled = direct;
+        }
+        const auto r = make();
+        CHECK(r.status == 200);
+        const auto doc = JsonDoc::parse(r.body);
+        window = doc.root().str("window");
+        code.clear();
+        for (char c : doc.root().str("code")) if (c != '-') code += c;
+        outside.clear();
+        home.clear();
+        bool first = true;
+        doc["links"].forEachArray([&](JsonVal link) {
+            CHECK(link.boolean("internet") == first);   // The one that works everywhere comes first
+            (first ? outside : home).push_back(link.str("url"));
+            first = false;
+        });
+        CHECK(outside == std::vector<std::string>{std::string("https://") + kName + "/#share=" + code});
+        for (const auto& url : home) CHECK(url.starts_with("http://") && url.ends_with("/#share=" + code));
+        CHECK(home.empty() || direct);
+    };
+    auto phase = [&] { return pc.state.share.view(window).phase; };
+    auto enter = [&] {
+        const Ask request{"POST", "/api/share/request", R"({"code":")" + code + R"(","name":"Ann"})", {{"Host", kName}, {"Origin", std::string("https://") + kName}}};
+        const auto r = TlsClient(pc.port).ask(request);
+        CHECK(r.status == 200);
+        const auto asked = pc.panel({}, ("/api/share?window=" + window).c_str());
+        const auto doc = JsonDoc::parse(asked.body);
+        CHECK(doc.root().str("via") == "internet" && doc.root().str("guestName") == "Ann");
+        CHECK(pc.panel(R"({"window":")" + window + R"(","request":")" + doc.root().str("request") + R"(","allow":true})", "/api/share/decision").status == 200);
+        return r.cookie();
+    };
+    auto off = [&] { CHECK(pc.panel(R"({"enabled":false})").status == 200); };
+    auto on = [&] {
+        CHECK(pc.panel(R"({"enabled":true})").status == 200);
+        CHECK(pc.within(5, [&] { return pc.state_() == "on"; }));
+    };
+
+    // --- What the guest at the mouse finds locked -------------------------------------------------------------------
+    open(false);
+    const std::string ticket = enter();
+    TlsClient guest(pc.port);
+    CHECK(guest.ask(get("/api/status", ticket)).status == 200);
+    const std::string before = pc.store.snapshot();
+    for (const char* body : {"", R"({"enabled":false})", R"({"signOutEveryone":true})", R"({"retry":true})", R"({"domain":"other","token":"a"})", R"({"newPassword":"yet another password"})"}) {
+        const auto r = pc.panel(body);
+        CHECK(r.status == 423 && r.code() == "share-active");
+        for (const char* secret : {kName, "duckdns", "logins"}) CHECK(r.body.find(secret) == std::string::npos);
+    }
+    CHECK(pc.panel(R"({"password":"yet another password"})", "/api/password").status == 423 && pc.panel(R"({"clear":true})", "/api/password").status == 423);
+    CHECK(pc.store.snapshot() == before && pc.reachable());
+    CHECK(guest.ask(get("/api/status", ticket)).status == 200);
+    CHECK(pc.panel("{}", "/api/share/end").status < 300);
+    CHECK(guest.ask(get("/api/status", ticket)).status == 401);
+
+    // --- The door closes ------------------------------------------------------------------------------------------------
+    open(false);
+    off();
+    CHECK(phase() == share::Phase::Idle && pc.state.internetUrl().empty());   // Nobody could use this code any more
+    on();
+    open(true);
+    off();
+    CHECK(phase() == share::Phase::Waiting);                                    // The home network still can
+    CHECK(pc.state.share.end(share::End::Cancelled));
+    on();
+    open(true);
+    {
+        // Asking, not yet let in. After that nothing here is locked, so this is when an owner can switch it off.
+        const Ask request{"POST", "/api/share/request", R"({"code":")" + code + R"(","name":"Ann"})", {{"Host", kName}, {"Origin", std::string("https://") + kName}}};
+        CHECK(TlsClient(pc.port).ask(request).status == 200 && phase() == share::Phase::Requested);
+        off();
+        CHECK(phase() == share::Phase::Idle);
+    }
+    // Someone at home who asks meanwhile stays.
+    on();
+    open(true);
+    std::string homeTicket;
+    CHECK(pc.state.share.request(code, "Bob", "192.0.2.50", share::Via::Lan, homeTicket) == share::RequestResult::Ok);
+    off();
+    CHECK(phase() == share::Phase::Requested && pc.state.share.end(share::End::Denied));
+    // With a guest in control, a door that closes by itself takes him along.
+    on();
+    open(true);
+    const std::string last = enter();
+    CHECK(TlsClient(pc.port).ask(get("/api/status", last)).status == 200 && phase() == share::Phase::Active);
+    pc.end();
+    setPassword(pc.state, "short one");
+    pc.begin();
+    CHECK(pc.within(5, [&] { return phase() == share::Phase::Idle; }) && !pc.reachable());
+    CHECK(pc.state.share.view().lastEnd == share::End::OwnerEnded && pc.problem("password") == "password-recheck");
+}
+
 void trouble() {
     Pc pc;
     setPassword(pc.state, kPassword);
@@ -748,6 +857,7 @@ int main() {
     removeKeys();
     turningOn();
     running();
+    sharing();
     removeKeys();
     trouble();
     removeKeys();

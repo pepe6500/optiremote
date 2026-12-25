@@ -2,6 +2,7 @@
 #include "InternetAccess.h"
 #include "Firewall.h"
 #include "SettingsStore.h"
+#include "../share/ShareRoutes.h"
 #include <algorithm>
 #include <ctime>
 #include <tuple>
@@ -100,6 +101,10 @@ Access::Access(host_detail::HostState& state, AccessDeps deps) : state_(state), 
             return "Internet access is on. This password is easy to guess: common words, rows such as 1234 and repeats count little.";
         return {};
     };
+    state_.internetUrl = [this] {
+        std::lock_guard lock(mutex_);
+        return settings_.enabled && listening_ ? "https://" + settings_.hostHeader() : std::string{};
+    };
     state_.passwordReplaced = [this](const std::string& verifier, std::string_view password) {
         gate_.signOutEveryone();
         gate_.forgetFailures();
@@ -112,6 +117,7 @@ Access::Access(host_detail::HostState& state, AccessDeps deps) : state_(state), 
 }
 Access::~Access() {
     stop();
+    state_.internetUrl = {};
     state_.passwordObjection = {};
     state_.passwordReplaced = {};
 }
@@ -188,8 +194,7 @@ int64_t Access::work() {
     }
     if (!passwordOk) {
         // It was changed while this program was not looking. Nobody gets in until its length is known again.
-        closeListener();
-        endSessions();
+        closeDoor();
         forgetDevices();
         return now + 60;
     }
@@ -240,10 +245,7 @@ int64_t Access::work() {
     if (!current(generation)) return now;
     bool open = false;
     if (usable) open = openListener(s, generation);
-    else {
-        closeListener();
-        endSessions();
-    }
+    else closeDoor();
 
     std::lock_guard lock(mutex_);
     int64_t due = addressDue_;
@@ -422,6 +424,20 @@ void Access::endSessions() {
         closed.push_back(std::move(it->second.session));
         it = state_.sessions.erase(it);
     }
+}
+
+void Access::closeDoor() {
+    closeListener();
+    bool homeOpen;
+    {
+        std::lock_guard lock(state_.mutex);
+        homeOpen = state_.directCfg.enabled;
+    }
+    state_.share.endFrom(share::Via::Internet, share::End::OwnerEnded);
+    // A code that only this address could take is worth nothing now.
+    if (!homeOpen && state_.share.view().phase == share::Phase::Waiting) state_.share.end(share::End::Cancelled);
+    host_detail::dropEndedGuests(state_);   // Tells the guest why, which endSessions() does not
+    endSessions();
 }
 
 // The marks belong to the password they were given out for.
@@ -613,9 +629,8 @@ void Access::change(const Req& r, Res& res) {
         if (next.enabled) step_ = "address";
     }
     if (before.enabled && (!next.enabled || otherName)) {
-        closeListener();
+        closeDoor();
         gate_.signOutEveryone();
-        endSessions();
     }
     if (next.domain != before.domain) forgetDevices();   // Their cookie belongs to the old name
     if (next.enabled != before.enabled || (next.enabled && next.insidePort != before.insidePort)) {

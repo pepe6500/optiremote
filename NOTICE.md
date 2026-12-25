@@ -46,8 +46,9 @@ OptiRemote was first named KeyTail.
 - While the viewer is sending input, and for ten seconds after, the Windows host asks an NVIDIA GPU that it encodes on
   for full clocks. This uses more power during that time and is not done on battery (`windows/host/media/GpuBoost.*`).
 - The Windows host can be reached at an ordinary https address through the home router, without Tailscale. It gets its
-  certificate from Let's Encrypt and keeps the DNS record at DuckDNS or Cloudflare up to date. Only the remote password
-  opens it, and it is off until someone turns it on (`windows/host/internet/`, `windows/panel/*Internet*`).
+  certificate from Let's Encrypt and keeps the DNS record at DuckDNS or Cloudflare up to date. The remote password opens
+  it, or a code of temporary sharing together with the owner's approval on the PC. It is off until someone turns it on
+  (`windows/host/internet/`, `windows/panel/*Internet*`).
 - LAN mode (Direct Network), which does not ask for that password, is never turned on by itself.
 - On Windows, a LAN mode code lets in one device, once, and is then replaced. Each device gets a key of its own, and
   the PC has a list of devices to remove them from (`windows/host/Pairing.*`, `windows/panel/DeviceWindow.*`,

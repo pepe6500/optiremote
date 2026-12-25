@@ -1,8 +1,11 @@
-// Signs in over internet access in a real browser and waits for the first picture.
+// Signs in over internet access in a real browser and waits for the first picture. Then a guest of a temporary
+// share comes in at the same address with another browser profile, is let in, watches and is sent away.
 // The host is tailremote-http-test.exe with its pretend Let's Encrypt and DuckDNS. Only this browser is told where
-// the made-up name leads and to accept the made-up certificate. No picture is saved and no input is sent.
-//   node internet_first_frame.mjs --host=<tailremote-http-test.exe> --web=<web> [--chrome=<chrome.exe>]
-import { spawn } from 'node:child_process';
+// the made-up name leads and to accept the made-up certificate. No picture is saved.
+// With --control the guest also moves the real mouse of this PC, after waiting longer for his approval than a
+// stranger's connection may last. That is meant for CI. Without it no input is sent.
+//   node internet_first_frame.mjs --host=<tailremote-http-test.exe> --web=<web> [--chrome=<chrome.exe>] [--control]
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { createInterface } from 'node:readline';
@@ -47,6 +50,107 @@ class Cdp {
   }
 }
 
+// A page with a browser profile of its own, watched through DevTools.
+async function openPage(cdp) {
+  const { browserContextId } = await cdp.send('Target.createBrowserContext');
+  const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank', browserContextId, newWindow: true });
+  const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
+  const send = (method, params) => cdp.send(method, params, sessionId);
+  await send('Page.enable');
+  await send('Emulation.setFocusEmulationEnabled', { enabled: true });
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: `
+    window.__peers = [];
+    const Peer = RTCPeerConnection;
+    window.RTCPeerConnection = class extends Peer { constructor(...a) { super(...a); window.__peers.push(this); } };
+    const none = { readText: async () => '', writeText: async () => {}, read: async () => [], write: async () => {} };
+    Object.defineProperty(navigator, 'clipboard', { value: none });` });
+  return {
+    send,
+    go: (url) => send('Page.navigate', { url }),
+    async ask(expression) {
+      const r = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
+      if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
+      return r.result.value;
+    },
+    connected() { return this.ask(`window.__peers.at(-1)?.connectionState === 'connected'`); },
+    async firstPicture() {
+      try { await until('first picture', 15000, () => this.ask(`${byId('screen')}.videoWidth > 0`)); } catch (e) {
+        throw new Error(`${e.message}. The page says: ${await this.ask(`JSON.stringify([${byId('connection')}.innerText,
+          window.__peers.map((p) => [p.connectionState, p.iceConnectionState, p.signalingState])])`)}`);
+      }
+    },
+    // Once pictures arrive: how many, and from which port of the PC.
+    async picture() {
+      await this.firstPicture();
+      return until('decoded frames', 5000, () => this.ask(`(async () => {
+        const all = [...(await window.__peers.at(-1).getStats()).values()];
+        const video = all.find((s) => s.type === 'inbound-rtp' && s.kind === 'video');
+        const pair = all.find((s) => s.type === 'candidate-pair' && s.nominated && s.state === 'succeeded');
+        const remote = pair && all.find((s) => s.id === pair.remoteCandidateId);
+        return video?.framesDecoded > 0 && remote && { frames: video.framesDecoded, address: remote.address, port: remote.port,
+          size: ${byId('screen')}.videoWidth + 'x' + ${byId('screen')}.videoHeight };
+      })()`));
+    },
+  };
+}
+const byId = (id) => `document.getElementById('${id}')`;
+
+// Where the mouse of this PC is, as parts of the main screen.
+function cursor() {
+  const r = spawnSync('powershell', ['-NoProfile', '-Command', `Add-Type -AssemblyName System.Windows.Forms
+    $p = [System.Windows.Forms.Cursor]::Position; $s = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    "$($p.X / $s.Width) $($p.Y / $s.Height)"`], { encoding: 'utf8' });
+  const [x, y] = r.stdout.trim().split(' ').map(Number);
+  return { x, y };
+}
+
+// Someone else is let in for a while, at the same address, while the owner stays connected.
+async function guestVisit({ cdp, call, owner, ownerPort, firstUdpPort }) {
+  const made = await (await call('/api/share', { minutes: 15 })).json();
+  const [link] = made.links;
+  check(link.internet === true && link.url === `https://${NAME}/#share=${made.code.replaceAll('-', '')}`, 'the share has a link to the internet address');
+  const share = () => call(`/api/share?window=${made.window}`).then((r) => r.json());
+  const watching = setInterval(() => share().catch(() => {}), 1000);   // What the owner's window does
+  try {
+    const page = await openPage(cdp);
+    await page.go(link.url);
+    await until('guest form', 10000, () => page.ask(`!!${byId('guestForm')} && !${byId('guestForm')}.hidden`));
+    check(await page.ask(`${byId('guestCode')}.value`) === made.code && await page.ask('location.hash') === '', 'the code moves from the address into the form');
+    check((await share()).phase === 'waiting', 'opening the link asks for nothing');
+    await page.ask(`${byId('guestName')}.value = 'Visitor'; ${byId('guestForm')}.requestSubmit()`);
+    const asked = await until('request', 5000, async () => { const s = await share(); return s.phase === 'requested' && s; });
+    check(asked.via === 'internet' && asked.guestName === 'Visitor', 'the owner is asked, and told that it comes from the internet');
+    check(await page.ask(`fetch('/api/status').then((r) => r.status)`) === 401, 'nothing is told before the owner answers');
+    if (opt.control !== undefined) {
+      await sleep(35000);   // A stranger's connection ends after 30 seconds
+      check((await share()).phase === 'requested' && await page.ask(`!${byId('guestCancel')}.hidden`), 'the guest still waits after 35 seconds');
+    }
+    check((await call('/api/share/decision', { window: made.window, request: asked.request, allow: true })).ok, 'the owner allows it');
+
+    const seen = await page.picture();
+    check(seen.address === '127.0.0.1' && seen.port !== ownerPort && seen.port >= firstUdpPort && seen.port < firstUdpPort + 4, `the guest sees the screen (${seen.size}, port ${seen.port})`);
+    check(await page.ask(`Promise.all(['/api/clipboard', '/api/device', '/api/share', '/api/internet'].map((p) => fetch(p).then((r) => r.json()))).then((all) => all.every((r) => r.code === 'guest-not-allowed'))`), 'but gets nothing else');
+    check((await call('/api/internet')).status === 423 && (await call('/api/internet', { signOutEveryone: true })).status === 423, 'the settings of this PC are locked meanwhile');
+    if (opt.control !== undefined) {
+      const box = await page.ask(`(({ left, top, width, height }) => ({ left, top, width, height }))(${byId('screen')}.getBoundingClientRect())`);
+      for (const at of [0.3, 0.7]) {
+        await until(`mouse at ${at}`, 10000, async () => {
+          for (const nudge of [0.02, 0]) await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: box.left + box.width * (at + nudge), y: box.top + box.height * (at + nudge) });
+          await sleep(200);
+          const now = cursor();
+          return Math.abs(now.x - at) < 0.05 && Math.abs(now.y - at) < 0.05;
+        });
+      }
+      check(true, 'the guest moves the mouse');
+    }
+
+    check((await call('/api/share/end', {})).ok, 'the owner ends it');
+    await until('end', 10000, async () => !(await page.connected()) && await page.ask(`!${byId('guestAgain')}.hidden`));
+    check(await page.ask(`fetch('/api/status').then((r) => r.status)`) === 401, 'the guest is out');
+    check(await owner.connected() && (await call('/api/internet')).status === 200, 'the owner is still connected');
+  } finally { clearInterval(watching); }
+}
+
 async function run() {
   // --- The host, with internet access turned on ---
   mkdirSync(path.join(temp, 'files'));
@@ -60,10 +164,12 @@ async function run() {
   const local = `http://127.0.0.1:${localPort}`;
   const headers = { 'X-TailRemote-Local': readFileSync(keyFile, 'utf8').trim(), Origin: local, 'Content-Type': 'application/json' };
   const insidePort = await freePort(), firstUdpPort = 28150;
-  const answer = await fetch(`${local}/api/internet`, { method: 'POST', headers, body: JSON.stringify({
-    enabled: true, provider: 'duckdns', domain: NAME, token: 'good-token', insidePort, firstUdpPort, acceptTerms: true, password: PASSWORD }) });
+  // What the PC's own windows ask the host.
+  const call = (where, body) => fetch(local + where, body ? { method: 'POST', headers, body: JSON.stringify(body) } : { headers });
+  const answer = await call('/api/internet', {
+    enabled: true, provider: 'duckdns', domain: NAME, token: 'good-token', insidePort, firstUdpPort, acceptTerms: true, password: PASSWORD });
   check(answer.status === 200, 'internet access is accepted');
-  const status = () => fetch(`${local}/api/internet`, { headers }).then((r) => r.json());
+  const status = () => call('/api/internet').then((r) => r.json());
   await until('certificate and listener', 20000, async () => (await status()).state === 'on');
   check(true, 'certificate issued and listener open');
 
@@ -77,50 +183,31 @@ async function run() {
   await until('browser', 15000, () => existsSync(portFile) && readFileSync(portFile, 'utf8').includes('\n'));
   const [port, where] = readFileSync(portFile, 'utf8').trim().split('\n');
   const cdp = await Cdp.open(`ws://127.0.0.1:${port}${where}`);
-  const page = (await cdp.send('Target.getTargets')).targetInfos.find((t) => t.type === 'page');
-  const { sessionId } = await cdp.send('Target.attachToTarget', { targetId: page.targetId, flatten: true });
-  const send = (method, params) => cdp.send(method, params, sessionId);
-  const ask = async (expression) => {
-    const r = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
-    if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
-    return r.result.value;
-  };
-  await send('Page.enable');
-  await send('Page.addScriptToEvaluateOnNewDocument', { source: `
-    window.__peers = [];
-    const Peer = RTCPeerConnection;
-    window.RTCPeerConnection = class extends Peer { constructor(...a) { super(...a); window.__peers.push(this); } };
-    const none = { readText: async () => '', writeText: async () => {}, read: async () => [], write: async () => {} };
-    Object.defineProperty(navigator, 'clipboard', { value: none });` });
-  await send('Page.navigate', { url: `https://${NAME}/` });
-  const form = (id) => `document.getElementById('${id}')`;
-  const signIn = (password) => ask(`${form('authToken')}.value = ${JSON.stringify(password)}; ${form('authForm')}.requestSubmit()`);
-  await until('sign-in page', 10000, () => ask(`!!${form('authForm')} && !${form('authForm')}.hidden`));
+  const owner = await openPage(cdp);
+  const { ask } = owner;
+  await owner.go(`https://${NAME}/`);
+  const signIn = (password) => ask(`${byId('authToken')}.value = ${JSON.stringify(password)}; ${byId('authForm')}.requestSubmit()`);
+  await until('sign-in page', 10000, () => ask(`!!${byId('authForm')} && !${byId('authForm')}.hidden`));
   check(await ask(`location.protocol + isSecureContext`) === 'https:true', 'sign-in page over https');
   check(await ask(`fetch('/api/status').then((r) => r.status)`) === 401, 'nothing is told before signing in');
   await signIn('not the password');
-  await until('refusal', 5000, () => ask(`!${form('authError')}.hidden && ${form('authError')}.textContent.trim()`));
+  await until('refusal', 5000, () => ask(`!${byId('authError')}.hidden && ${byId('authError')}.textContent.trim()`));
   check(await ask(`window.__peers.length`) === 0, 'a wrong password gets no further');
 
   const begun = Date.now();
   await signIn(PASSWORD);
-  await until('first picture', 15000, () => ask(`${form('screen')}.videoWidth > 0`));
+  await owner.firstPicture();
   const took = Date.now() - begun;
-  const seen = await until('decoded frames', 5000, () => ask(`(async () => {
-    const all = [...(await window.__peers.at(-1).getStats()).values()];
-    const video = all.find((s) => s.type === 'inbound-rtp' && s.kind === 'video');
-    const pair = all.find((s) => s.type === 'candidate-pair' && s.nominated && s.state === 'succeeded');
-    const remote = pair && all.find((s) => s.id === pair.remoteCandidateId);
-    return video?.framesDecoded > 0 && remote && { frames: video.framesDecoded, address: remote.address, port: remote.port,
-      size: ${form('screen')}.videoWidth + 'x' + ${form('screen')}.videoHeight };
-  })()`));
+  const seen = await owner.picture();
   check(seen.frames > 0, `first picture ${took} ms after the password (${seen.size})`);
   check(seen.address === '127.0.0.1' && seen.port >= firstUdpPort && seen.port < firstUdpPort + 4, `video comes from port ${seen.port}, one of the four`);
   const now = await status();
   check(now.sessions === 1 && now.logins.some((l) => l.ok) && now.logins.some((l) => !l.ok), 'the window sees one connection and both sign-ins');
 
+  await guestVisit({ cdp, call, owner, ownerPort: seen.port, firstUdpPort });
+
   // --- Turning it off ends the picture ---
-  const off = await fetch(`${local}/api/internet`, { method: 'POST', headers, body: '{"enabled":false}' });
+  const off = await call('/api/internet', { enabled: false });
   check(off.status === 200 && (await off.json()).sessions === 0, 'turned off, no connection left');
   await until('disconnect', 15000, () => ask(`window.__peers.at(-1).connectionState !== 'connected'`));
   check(await ask(`fetch('/').then(() => true, () => false)`) === false, 'the address no longer answers');

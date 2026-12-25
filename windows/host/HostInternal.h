@@ -65,6 +65,8 @@ struct HostState {
     // Set while internet access is looked after. The first returns why this password (empty: none) will not do.
     std::function<std::string(std::string_view password)> passwordObjection;
     std::function<void(const std::string& verifier, std::string_view password)> passwordReplaced;
+    // Where people outside the home network reach this PC, for example "https://home.example.com". Empty while they cannot.
+    std::function<std::string()> internetUrl;
     Rtc rtc;
     Transfer transfer;
     updater::RemoteManager updaterMgr;

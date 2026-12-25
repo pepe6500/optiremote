@@ -52,10 +52,12 @@ that directory. Normal construction preserves the existing behavior.
 ## Internet access
 
 `internet_first_frame.mjs` signs in through the internet listener in headless Chrome and waits for the first picture.
-The host is the same launcher with a fourth argument (the remote password); Let's Encrypt, DuckDNS and DNS are the
+A guest of a temporary share then comes in at the same address, is let in, watches and is sent away.
+The host is the same launcher with a fifth argument (the remote password); Let's Encrypt, DuckDNS and DNS are the
 stand-ins of `windows/tests/InternetFixture.h`, and only that browser is told to accept the made-up certificate. It
 captures the real screen for a few seconds, saves no picture and sends no input. The video socket listens on every
-address unless the launcher is built with `TAILRTC_HOST_LOOPBACK_ONLY`.
+address unless the launcher is built with `TAILRTC_HOST_LOOPBACK_ONLY`. In CI `--control` is added: the guest waits 35
+seconds for his approval and then moves the real mouse. Do not use it on a computer someone is working at.
 
 ```powershell
 node tests/windows/internet_first_frame.mjs --host=C:\absolute\path\tailremote-http-test.exe --web=web

@@ -8,9 +8,11 @@
 namespace tv::internet {
 
 struct Caller {
-    enum class Kind { Stranger, Owner };
+    // A guest is someone the owner let in for a while (share/Share.h). Until then he is a stranger.
+    enum class Kind { Stranger, Guest, Owner };
     Kind kind = Kind::Stranger;
-    std::string id;   // Names the sign-in. A session belongs to the id that opened it.
+    std::string id;      // Names the sign-in or the share. A session belongs to the id that opened it.
+    std::string guest;   // Which guest of share::Share
 };
 
 // Wrong passwords. Each device that has signed in before (`device`, see Gate::deviceOf) has a count of its own, so
@@ -77,7 +79,7 @@ public:
     // The one place that says whose request this is and whether it may go on.
     Verdict judge(const host_detail::Req& r) const;
 
-    // Puts judge() in front of every route and adds the sign-in route.
+    // Puts judge() in front of every route and adds the routes for signing in and for asking to be let in.
     void guard(http::Server& server);
 
     Caller callerOf(const host_detail::Req& r) const { return judge(r).caller; }
@@ -107,7 +109,7 @@ private:
     // The hash of the mark this request carries, or nothing when we did not give it out.
     std::string deviceOf(const host_detail::Req& r) const;
     void heardFrom(const std::string& address);
-    bool heardLately(const std::string& address) const;
+    bool isKnownAddress(const std::string& address) const;
 
     host_detail::HostState& state_;
     // Never held while taking state_.mutex. The other way round is fine.
@@ -120,6 +122,7 @@ private:
     std::vector<KnownDevice> devices_;
     std::vector<std::string> checking_;                      // Addresses whose password is being checked right now
     std::vector<std::pair<std::string, uint64_t>> heard_;    // Addresses that signed-in devices use
+    std::string guestAddress_, guestThere_;                  // Where the present guest was last heard from
     std::deque<LoginRecord> logins_;
 };
 
