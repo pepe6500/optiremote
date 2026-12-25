@@ -15,6 +15,30 @@ constexpr const char* kPassword = "correct horse battery";
 constexpr const char* kName = "myhome.duckdns.org";
 constexpr DWORD kTls12 = SP_PROT_TLS1_2_CLIENT, kTls13 = SP_PROT_TLS1_3_CLIENT;
 
+// Greets the way a client whose newest version is TLS 1.`minor - 1` does. Written out by hand, because Windows
+// itself may refuse to speak the old versions. True when the server agrees to talk.
+bool agreesToTalk(int port, char minor) {
+    std::string hello("\x03", 1);
+    hello += minor;
+    hello += std::string(32, 'r') + std::string("\0", 1);                                 // random, no session
+    hello += std::string("\0\x0a\xc0\x2f\xc0\x30\xc0\x13\xc0\x14\0\x2f", 12);           // ciphers of old and new versions
+    hello += std::string("\x01\0", 2);                                                  // no compression
+    hello += std::string("\0\x1a"
+                         "\0\x0a\0\x06\0\x04\0\x1d\0\x17"                               // x25519, P-256
+                         "\0\x0b\0\x02\x01\0"
+                         "\0\x0d\0\x06\0\x04\x08\x04\x04\x01", 28);                       // RSA with SHA-256
+    auto sized = [](std::string_view head, const std::string& body) {
+        return std::string(head) + char(body.size() >> 8) + char(body.size() & 0xFF) + body;
+    };
+    const std::string record = sized("\x16\x03\x01", sized(std::string_view("\x01\0", 2), hello));
+    const SOCKET s = connectLocal(port);
+    CHECK(s != INVALID_SOCKET && send(s, record.data(), int(record.size()), 0) == int(record.size()));
+    char answer[6]{};
+    const int got = recv(s, answer, sizeof(answer), MSG_WAITALL);
+    closesocket(s);
+    return got == sizeof(answer) && answer[0] == 0x16 && answer[5] == 0x02;
+}
+
 void names() {
     using enum ProviderKind;
     CHECK(cleanDomain("MyHome", DuckDns) == kName && cleanDomain(" https://MyHome.DuckDNS.org/ ", DuckDns) == kName);
@@ -393,7 +417,7 @@ void running() {
         CHECK(inside.status == 200 && inside.header("content-type") == "application/json");
         CHECK(c.ask(get("/app.js")).body.size() > 1000);
     }
-    CHECK(!TlsClient(pc.port, SP_PROT_TLS1_1_CLIENT).connected && !TlsClient(pc.port, SP_PROT_TLS1_0_CLIENT).connected);
+    CHECK(agreesToTalk(pc.port, 3) && !agreesToTalk(pc.port, 2) && !agreesToTalk(pc.port, 1));
     CHECK(TlsClient(pc.port).ask({"GET", "/", {}, {{"Host", kName}, {"X", std::string(17000, 'a')}}}).status == 431);
     CHECK(TlsClient(pc.port).ask({"GET", "/", {}, {{"Host", "127.0.0.1"}}}).status == 403);
     status = pc.status();
