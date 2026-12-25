@@ -1,4 +1,5 @@
 #pragma once
+#include "../core/Stats.h"
 #include "HostClient.h"
 #include "Input.h"
 #include "Presenter.h"
@@ -39,6 +40,13 @@ public:
     void resized();
     // Drawn into the picture until an empty one is given. Shows at once, even if the picture stands still.
     void setLabel(Label label);
+    // The statistics, drawn likewise. One that replaces another waits for the next frame, so that it delays none,
+    // and shows by itself only if the picture stands still.
+    void setStats(Label stats);
+    // Whether to note how long each new frame takes, for sample().
+    void measure(bool on);
+    // The counts as of now, with the times of the frames since the call before.
+    StatsSample sample();
     bool showing() const { return firstShown_; }
     RECT videoRect() const;
     std::string statistics() const;
@@ -74,9 +82,10 @@ private:
     tailrtc_viewer_t* rtc_ = nullptr;
     std::thread video_;
     Event frameEvent_, changeEvent_, stopEvent_;
-    std::mutex mutex_; // guards frames_, spare_ and label_
-    Label label_;
-    std::atomic<bool> resized_ = false, relabelled_ = false;
+    std::mutex mutex_; // guards frames_, spare_, label_, stats_ and delaysUs_
+    Label label_, stats_;
+    std::vector<uint32_t> delaysUs_;
+    std::atomic<bool> resized_ = false, relabelled_ = false, restatted_ = false, measuring_ = false;
     std::deque<Frame> frames_;
     std::vector<std::vector<uint8_t>> spare_;
     Codec codec_ = Codec::Hevc;

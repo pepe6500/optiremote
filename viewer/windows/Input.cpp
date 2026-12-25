@@ -119,5 +119,8 @@ void Input::toggleFullscreen() {
     if (policy_.captured()) hook_.letGo();
     PostMessageW(window_, kToggleFullscreen, 0, 0);
 }
+void Input::toggleStats() {
+    PostMessageW(window_, kToggleStats, 0, 0);
+}
 
 } // namespace viewer

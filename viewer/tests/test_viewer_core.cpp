@@ -6,6 +6,7 @@
 #include "Label.h"
 #include "Pacer.h"
 #include "RecentHosts.h"
+#include "Stats.h"
 #include "StreamChoice.h"
 #include "Turn.h"
 #include "Wire.h"
@@ -31,7 +32,7 @@ namespace {
 struct Recorder : KeySink {
     std::string log;
     std::vector<std::string> down;
-    int toggles = 0, attention = 0;
+    int toggles = 0, statsToggles = 0, attention = 0;
     KeyPolicy* policy = nullptr;
     void remoteKey(const char* code, bool isDown, bool repeat, uint8_t mods) override {
         log += (isDown ? repeat ? "=" : "+" : "-") + std::string(code) + (isDown && mods ? "/" + std::to_string(mods) : "") + " ";
@@ -40,6 +41,7 @@ struct Recorder : KeySink {
     }
     void secureAttention() override { ++attention; log += "SAS "; CHECK(down.empty()); }
     void toggleFullscreen() override { ++toggles; log += "TOGGLE "; CHECK(down.empty()); }
+    void toggleStats() override { ++statsToggles; log += "STATS "; CHECK(down.empty()); }
     std::string take() { std::string s; s.swap(log); return s; }
 };
 
@@ -125,6 +127,49 @@ void leavingFullScreenAlwaysWorks() {
     Rig r(true);
     CHECK(r.chord({ControlLeft, AltLeft, F}) && r.out.toggles == 0); // Ctrl+Alt+F is the remote PC's
     CHECK(r.chord({ControlLeft, ShiftLeft, F}) && r.out.toggles == 0);
+}
+
+void statisticsShortcut() {
+    for (bool capture : {true, false}) for (bool connected : {true, false}) {
+        if (capture && !connected) continue;
+        for (Key c : {ControlLeft, ControlRight}) for (Key a : {AltLeft, AltRight}) for (Key s : {ShiftLeft, ShiftRight}) {
+            Rig r(capture, connected);
+            r.down(c); r.down(a); r.down(s);
+            r.out.take();
+            CHECK(r.down(S) && r.out.statsToggles == 1 && r.out.toggles == 0 && r.out.down.empty());
+            CHECK(r.out.take().find("KeyS") == std::string::npos);
+            for (int i = 0; i < 5; ++i) CHECK(r.down(S)); // held: it must not flicker
+            CHECK(r.out.statsToggles == 1 && r.out.take().empty());
+            r.up(S);
+            CHECK(r.down(S) && r.out.statsToggles == 2);
+            for (Key k : {S, s, a, c}) r.up(k);
+            CHECK(r.out.down.empty() && !r.policy.anyHeldRemotely());
+        }
+    }
+    Rig r(true);
+    CHECK(r.chord({ControlLeft, AltLeft, S}) && r.chord({ControlLeft, ShiftLeft, S}) && r.out.statsToggles == 0);
+}
+
+void statistics() {
+    const StatsSample before{1000000, 5000000, 10, 2, 0, true, {}};
+    const StatsSample now{3000000, 8000000, 14, 3, 2.125, true, {4000, 1000, 9000, 2000}};
+    const StatsRates r = statsRates(before, now);
+    CHECK(r.fps == 2.0 && r.mbps == 12.0 && r.rttMs == 2.125 && r.medianMs == 3.0 && r.maxMs == 9.0);
+    CHECK(r.recovered == 4u && r.skipped == 1u);
+    // Another connection counts from nothing again.
+    const StatsRates again = statsRates(now, StatsSample{4000000, 100, 0, 0, 0, false, {}});
+    CHECK(again.fps == 0.0 && again.mbps == 0.0 && again.recovered == 0u && again.skipped == 0u);
+    CHECK(!again.rttMs && !again.medianMs && !again.maxMs);
+    // No time has passed: nothing can be said of a second.
+    const StatsRates none = statsRates(now, now);
+    CHECK(!none.fps && !none.mbps && !none.recovered && !none.skipped && !none.medianMs && none.rttMs == 2.125);
+
+    auto en = [](const wchar_t*, const wchar_t* text) { return text; };
+    auto ko = [](const wchar_t* text, const wchar_t*) { return text; };
+    CHECK(statsText(r, en) == L"H.265 · 2 fps · 12.0 Mbps · network RTT 2.1 ms\n"
+                              L"Received→Present median 3.0 / max 9.0 ms · missed frames 1 · resent packets 4");
+    CHECK(statsText(StatsRates{}, ko) == L"H.264 · - fps · - Mbps · 네트워크 왕복 - ms\n"
+                                         L"받기 끝→Present 가운데 - / 최대 - ms · 놓친 화면 - · 다시 받은 패킷 -");
 }
 
 void secureAttention() {
@@ -283,6 +328,12 @@ void labels() {
     CHECK((placeLabel(420, 34, 800, 40) == Box{190, 6, 610, 40})); // it must not reach past the bottom edge
     CHECK((placeLabel(420, 34, 420, 34) == Box{0, 0, 420, 34}));
     CHECK(placeLabel(420, 34, 419, 200) == Box{} && placeLabel(420, 34, 800, 33) == Box{} && placeLabel(0, 0, 0, 0) == Box{});
+    // The statistics keep to the top left corner, and move down where the notice would cover them.
+    CHECK((placeStats(400, 40, Box{}, 2560, 1440) == Box{8, 8, 408, 48}));
+    CHECK((placeStats(400, 40, placeLabel(420, 34, 2560, 1440), 2560, 1440) == Box{8, 8, 408, 48}));
+    CHECK((placeStats(400, 40, placeLabel(420, 34, 800, 600), 800, 600) == Box{8, 76, 408, 116}));
+    CHECK(placeStats(400, 40, placeLabel(420, 34, 800, 100), 800, 100) == Box{});
+    CHECK(placeStats(400, 40, Box{}, 407, 600) == Box{} && placeStats(400, 40, Box{}, 800, 47) == Box{} && placeStats(0, 0, Box{}, 800, 600) == Box{});
     const Label none, tooFewPixels{{1, 2, 3}, 2, 2}, whole{{1, 2, 3, 4}, 2, 2};
     CHECK(!none && !tooFewPixels && whole);
 }
@@ -492,6 +543,8 @@ int main() {
     systemCombinationsGoRemoteWhileCaptured();
     systemCombinationsStayLocalInAWindow();
     leavingFullScreenAlwaysWorks();
+    statisticsShortcut();
+    statistics();
     secureAttention();
     releasesFollowTheirPress();
     everythingIsReleasedWhenKeysAreGivenBack();

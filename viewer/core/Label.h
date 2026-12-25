@@ -19,4 +19,14 @@ inline Box placeLabel(int labelWidth, int labelHeight, int width, int height) {
     return {x, y, x + labelWidth, y + labelHeight};
 }
 
+// Where the statistics go: the top left corner, or below the notice if that is in the way. Empty if they do not fit.
+inline Box placeStats(int statsWidth, int statsHeight, const Box& notice, int width, int height) {
+    constexpr int margin = 8;
+    if (statsWidth <= 0 || statsHeight <= 0 || statsWidth > width - margin || statsHeight > height - margin) return {};
+    Box at{margin, margin, margin + statsWidth, margin + statsHeight};
+    if (at.left < notice.right && notice.left < at.right && at.top < notice.bottom && notice.top < at.bottom)
+        at = {margin, notice.bottom + margin, margin + statsWidth, notice.bottom + margin + statsHeight};
+    return at.bottom <= height ? at : Box{};
+}
+
 } // namespace viewer

@@ -123,10 +123,11 @@ bool KeyPolicy::press(Key key) {
 
     const uint8_t held = mods();
     const bool controlAlt = (held & wire::kControl) && (held & wire::kAlt) && !(held & wire::kMeta);
-    if (key == F && controlAlt && (held & wire::kShift)) {
+    if ((key == F || key == S) && controlAlt && (held & wire::kShift)) {
         taken_[key] = captured_;
         ignoreHeld();
-        sink_.toggleFullscreen();
+        if (key == F) sink_.toggleFullscreen();
+        else sink_.toggleStats();
         return true;
     }
     if (!connected_) return false;
