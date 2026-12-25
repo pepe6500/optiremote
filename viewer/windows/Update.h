@@ -17,7 +17,9 @@ struct UpdateResult {
 
 // Looks for a newer viewer and puts it in the place of exe, which may be running. Blocks, so it needs a thread of its
 // own. Once cancel() is true it stops at the next step and leaves exe alone. Several may do this at the same time.
-UpdateResult updateViewer(const std::wstring& exe, const tv::update::Cancel& cancel);
+// found is called on that thread as soon as a newer version is known to exist, before it is fetched.
+UpdateResult updateViewer(const std::wstring& exe, const tv::update::Cancel& cancel,
+                          const std::function<void(const std::string& version)>& found = {});
 
 // Deletes the viewer that an update has replaced. True if it did, so once after each update.
 bool removeReplacedViewer(const std::wstring& exe);

@@ -9,6 +9,7 @@
 #include "Stats.h"
 #include "StreamChoice.h"
 #include "Turn.h"
+#include "UpdatePolicy.h"
 #include "Wire.h"
 #include <cstdio>
 #include <cstdlib>
@@ -535,6 +536,38 @@ void connectWindow() {
     CHECK(empty.width == 380 && empty.height == 280 && empty.boxes[1].id == kAddress && empty.boxes[1].y == 36);
 }
 
+void updateMoments() {
+    const uint64_t at = 1000000, fresh = at + kUpdateFreshMs - 1, stale = at + kUpdateFreshMs;
+    for (const auto checked : {std::optional<uint64_t>(), std::optional<uint64_t>(at)}) {
+        CHECK(updateCheckDue(UpdateMoment::Start, checked, fresh));
+        CHECK(updateCheckDue(UpdateMoment::Return, checked, fresh)); // after every session
+        CHECK(!updateCheckDue(UpdateMoment::Reconnect, checked, stale));
+    }
+    CHECK(updateCheckDue(UpdateMoment::Connect, std::nullopt, 0));
+    CHECK(!updateCheckDue(UpdateMoment::Connect, at, fresh) && updateCheckDue(UpdateMoment::Connect, at, stale));
+    CHECK(beforeConnect(true, at, fresh) == BeforeConnect::Ask && beforeConnect(true, std::nullopt, 0) == BeforeConnect::Ask);
+    CHECK(beforeConnect(false, at, fresh) == BeforeConnect::Connect && beforeConnect(false, at, stale) == BeforeConnect::Look);
+
+    CHECK(quoteArgument(L"a b") == L"\"a b\"" && quoteArgument(L"") == L"\"\"");
+    CHECK(quoteArgument(L"a\"b") == L"\"a\\\"b\"");
+    CHECK(quoteArgument(L"a\\b") == L"\"a\\b\"" && quoteArgument(L"a\\") == L"\"a\\\\\"");
+    CHECK(restartCommand(L"C:\\x y\\v.exe", L"", false) == L"\"C:\\x y\\v.exe\"");
+    CHECK(restartCommand(L"v.exe", L"http://desk:7444", false) == L"\"v.exe\" --resume \"http://desk:7444\"");
+    CHECK(restartCommand(L"v.exe", L"http://desk:7444", true) == L"\"v.exe\" --address \"http://desk:7444\"");
+
+    // A notice about a new version makes room for itself and its buttons, without covering anything.
+    const ConnectLayout plain = connectLayout(true, 96);
+    for (int buttons = 0; buttons <= 2; ++buttons) {
+        const ConnectLayout l = connectLayout(true, 96, true, buttons);
+        CHECK(l.height == plain.height + 72 + (buttons ? 36 : 0) && l.boxes.size() == plain.boxes.size() + size_t(buttons));
+        for (const PartBox& a : l.boxes) {
+            CHECK(a.y + a.h <= l.height && a.x + a.w <= l.width);
+            for (const PartBox& b : l.boxes)
+                CHECK(a.id == b.id || a.id == kRemove || b.id == kRemove || a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y);
+        }
+    }
+}
+
 } // namespace
 
 int main() {
@@ -559,5 +592,6 @@ int main() {
     sidewaysMonitors();
     pacing();
     bitstreams();
+    updateMoments();
     std::puts("test_viewer_core passed");
 }
