@@ -181,10 +181,16 @@ void arrivals() {
     CHECK(of("198.51.100.7", 150, true) == 150);   // Someone signed in from there: a count of its own
     int crowd = 0;
     for (int i = 0; i < 1000; ++i) crowd += of("203.0.113." + std::to_string(i), 8);
-    CHECK(crowd == 600 - 208);                     // Never more than three times the total
+    CHECK(crowd == 2000 - 208);                    // Never more than ten times the total
     CHECK(of("198.51.100.7", 100, true) == 50);
     t += 10'000;
     CHECK(of("192.0.2.1", 1) == 1);
+    // A hundred addresses that stay quiet themselves do not shut out one more. 250 do, except where someone signed in.
+    t += 10'000;
+    for (int i = 0; i < 100; ++i) CHECK(of("203.0.113." + std::to_string(i), 8) == 8);
+    CHECK(of("192.0.2.50", 8) == 8);
+    for (int i = 0; i < 150; ++i) of("198.51.100." + std::to_string(i), 8);
+    CHECK(of("192.0.2.51", 1) == 0 && of("192.0.2.52", 1, true) == 1);
 }
 } // namespace
 
