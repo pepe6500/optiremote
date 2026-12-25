@@ -42,7 +42,8 @@ AcmeClient::AcmeClient(WebFetch fetch, std::function<bool(int)> pause, std::stri
 
 AcmeClient::Answer AcmeClient::post(const std::string& url, const std::string& payload, const std::string& accountUrl) {
     Answer out;
-    for (int attempt = 0; attempt < 4; ++attempt) {
+    // A server may turn a nonce away at any time and hands out the next one with the refusal (RFC 8555, 6.5).
+    for (int attempt = 0; attempt < 10; ++attempt) {
         if (nonce_.empty()) {
             WebCall ask;
             ask.method = "HEAD";

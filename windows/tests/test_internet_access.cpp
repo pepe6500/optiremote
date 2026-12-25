@@ -205,7 +205,7 @@ void acme() {
         AcmeClient client([&](const WebCall& c) { return world.fetch(c); }, [](int) { return true; }, "https://acme.test/directory", account);
         return client.issue("pc.example.com", csr, proof, url, pem);
     };
-    world.badNonceOnce = true;
+    world.badNonces = 9;                                                 // Asked again each time, with a new one
     CHECK(!issue(request) && withdrawn == 1 && world.accounts == 1 && url == "https://acme.test/account/1");
     const auto chain = readPemChain(pem);
     CertificateFacts facts;
@@ -226,6 +226,9 @@ void acme() {
     world.caOffline = true;
     CHECK(issue(request).code == "server-unreachable");
     world.caOffline = false;
+    world.badNonces = 1000;                                              // But not for ever
+    CHECK(issue(request).code == "server-unreachable" && world.badNonces == 990);
+    world.badNonces = 0;
     std::string damaged = request;
     damaged[damaged.size() - 5] ^= 1;
     CHECK(issue(damaged).code == "acme-refused");

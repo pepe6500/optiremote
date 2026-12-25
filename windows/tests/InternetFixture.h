@@ -173,7 +173,8 @@ public:
     std::string homeAddress = "8.8.4.4";
     std::string token = "good-token";
     int64_t certificateLifetime = 86400 * 90;
-    bool offline = false, caOffline = false, dnsBlind = false, hideTxt = false, rejectProof = false, badNonceOnce = false;
+    bool offline = false, caOffline = false, dnsBlind = false, hideTxt = false, rejectProof = false;
+    int badNonces = 0;   // How many of the next requests are turned away for their nonce
     int rateLimitSeconds = 0;
 
     // What tests look at.
@@ -311,7 +312,7 @@ private:
         auto header = JsonDoc::parse(fromUrl64(head));
         if (header.root().str("alg") != "ES256" || header.root().str("url") != call.url) return refuse(400, "malformed", "header");
         auto used = std::find(nonces_.begin(), nonces_.end(), header.root().str("nonce"));
-        if (used == nonces_.end() || badNonceOnce) { badNonceOnce = false; return refuse(400, "badNonce", "nonce"); }
+        if (used == nonces_.end() || badNonces) { badNonces -= badNonces > 0; return refuse(400, "badNonce", "nonce"); }
         nonces_.erase(used);
         auto jwk = header["jwk"];
         if (jwk.isObject() != (path == "/account")) return refuse(400, "malformed", "jwk or kid");
