@@ -476,6 +476,7 @@ export function installTouchInput({
         renderCursor();
       }
       if (event.cancelable) event.preventDefault();
+      softKb.commitText();
       const caughtInertia = Boolean(inertiaRaf && Math.hypot(inertiaVx, inertiaVy) >= INERTIA_CATCH_SPEED);
       stopPanInertia();
       zoom.stopSettle?.();

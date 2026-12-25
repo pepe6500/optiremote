@@ -30,7 +30,8 @@ OptiRemote was first named KeyTail.
   compose the desktop.
 - An app for Android was added (`android/`). It keeps a list of the computers it has connected to, signs in with the
   QR code or the access code of LAN mode, and shows the host's own page in a full screen WebView.
-- On a phone keyboard that composes text, such as a Korean one, Enter no longer reaches the other computer before the
+- What is typed on an Android phone keyboard reaches the other computer letter by letter, and Korean syllable by
+  syllable, instead of after a space. Later corrections by the keyboard follow, and Enter no longer arrives before the
   syllable that was being typed (`web/input-soft-keyboard.js`).
 - tailrtc can also be the receiving side of a connection, in a separate library that the hosts do not
   link (`tailrtc/src/viewer*`, `tailrtc/include/tailrtc_viewer.h`).
