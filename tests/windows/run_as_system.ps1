@@ -10,8 +10,10 @@ Register-ScheduledTask -TaskName $name -Action (New-ScheduledTaskAction -Execute
 try {
     Start-ScheduledTask -TaskName $name
     $end = (Get-Date).AddMinutes(4)
-    do { Start-Sleep -Seconds 1 } while ((Get-ScheduledTask -TaskName $name).State -eq 'Running' -and (Get-Date) -lt $end)
-    $result = (Get-ScheduledTaskInfo -TaskName $name).LastTaskResult
+    do {
+        Start-Sleep -Seconds 1
+        $result = (Get-ScheduledTaskInfo -TaskName $name).LastTaskResult
+    } while ($result -in 267009, 267011 -and (Get-Date) -lt $end)   # Still running, not started yet
     if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 20 }
     if ($result -ne 0) { throw "The test ended with $result as SYSTEM" }
 } finally {

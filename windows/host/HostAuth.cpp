@@ -401,6 +401,10 @@ void registerPasswordRoutes(http::Server& server, HostState& state, bool persist
         if (!bodyDoc || !bodyDoc.root().isObject()) return replyError(res, "Expected a JSON object", 400);
         const bool clear = bodyDoc.root().boolean("clear", false);
         std::string next, password;
+        struct Wipe {
+            std::string& text;
+            ~Wipe() { pwa_wipe(text.data(), text.size()); }
+        } wipe{password};
         if (!clear && bodyDoc.root()["password"].isString()) password = bodyDoc.root().str("password");
         if (!clear) {
             if (!pwa_password_acceptable(password.data(), password.size())) {
@@ -415,9 +419,9 @@ void registerPasswordRoutes(http::Server& server, HostState& state, bool persist
             if (auto objection = state.passwordObjection(password); !objection.empty()) return replyError(res, objection, 400);
         }
         std::string saveErr;
-        const bool saved = replacePassword(state, next, password, persist, &saveErr);
-        pwa_wipe(password.data(), password.size());
-        if (!saved) return replyError(res, saveErr.empty() ? "Could not save the password." : saveErr, 500);
+        if (!replacePassword(state, next, password, persist, &saveErr)) {
+            return replyError(res, saveErr.empty() ? "Could not save the password." : saveErr, 500);
+        }
         auto doc = MutJsonDoc::object();
         doc.root().set("ok", true).set("passwordSet", !next.empty());
         reply(res, doc);
