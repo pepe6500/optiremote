@@ -724,10 +724,12 @@ void intermediates() {
     CHECK(CertAddEncodedCertificateToStore(machine, X509_ASN_ENCODING, raw(theirs), DWORD(theirs.size()), CERT_STORE_ADD_NEW, &kept));
     CHECK(shareIntermediates({}));
     int left = 0;
-    for (PCCERT_CONTEXT it = nullptr; (it = CertFindCertificateInStore(machine, X509_ASN_ENCODING, 0, CERT_FIND_SUBJECT_STR_W, L"OptiRemote Test Middle", it));) {
+    HCERTSTORE after = CertOpenStore(CERT_STORE_PROV_SYSTEM_W, 0, 0, CERT_SYSTEM_STORE_LOCAL_MACHINE | CERT_STORE_READONLY_FLAG, L"CA");
+    for (PCCERT_CONTEXT it = nullptr; (it = CertFindCertificateInStore(after, X509_ASN_ENCODING, 0, CERT_FIND_SUBJECT_STR_W, L"OptiRemote Test Middle", it));) {
         CHECK(it->cbCertEncoded == theirs.size() && !memcmp(it->pbCertEncoded, theirs.data(), theirs.size()));
         ++left;
     }
+    CertCloseStore(after, 0);
     CHECK(left == 1 && CertDeleteCertificateFromStore(kept));
     CertCloseStore(machine, 0);
     std::puts("intermediate certificates: sent by Windows, and gone again");
