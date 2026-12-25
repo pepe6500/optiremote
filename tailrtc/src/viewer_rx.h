@@ -25,6 +25,8 @@ void viewer_rx_destroy(viewer_rx_t *rx);
 void viewer_rx_configure(viewer_rx_t *rx, const viewer_rx_config_t *cfg);
 
 void viewer_rx_rtp(viewer_rx_t *rx, const uint8_t *pkt, size_t len, uint64_t now_us);
+/* Returns 1 and fills out if the packet is sound from ssrc. out->data points into pkt. */
+int viewer_rx_audio(const uint8_t *pkt, size_t len, uint32_t ssrc, uint8_t pt, tailrtc_viewer_audio_t *out);
 void viewer_rx_rtcp(viewer_rx_t *rx, const uint8_t *pkt, size_t len, uint64_t now_us);
 /* Writes whatever feedback is due, unencrypted. Returns its length, 0 when nothing is due. */
 int viewer_rx_build_rtcp(viewer_rx_t *rx, uint64_t now_us, double rtt_ms, uint8_t *out, size_t cap);

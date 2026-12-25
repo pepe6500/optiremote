@@ -319,6 +319,50 @@ static void test_bad_packets(void)
     viewer_rx_destroy(rx);
 }
 
+static void test_audio_packets(void)
+{
+    enum { SSRC = 0x99aabbcc, PT = 111 };
+    uint8_t p[1600] = {0x80, PT | 0x80, 0x12, 0x34, 0, 0, 3, 0xc0, 0x99, 0xaa, 0xbb, 0xcc, 0xfc, 1, 2, 3};
+    tailrtc_viewer_audio_t a;
+    CHECK(viewer_rx_audio(p, 16, SSRC, PT, &a) && a.data == p + 12 && a.len == 4);
+    CHECK(a.sequence == 0x1234 && a.rtp_timestamp_48khz == 960);
+    CHECK(!viewer_rx_audio(p, 16, SSRC + 1, PT, &a) && !viewer_rx_audio(p, 16, SSRC, PT - 1, &a));
+    CHECK(!viewer_rx_audio(p, 12, SSRC, PT, &a) && !viewer_rx_audio(p, 11, SSRC, PT, &a)); /* nothing in it */
+    CHECK(viewer_rx_audio(p, 12 + TAILRTC_VIEWER_MAX_AUDIO, SSRC, PT, &a) && !viewer_rx_audio(p, 1600, SSRC, PT, &a));
+    p[0] = 0xa0; /* padding: the last byte says how much, and can lie */
+    p[15] = 2;
+    CHECK(viewer_rx_audio(p, 16, SSRC, PT, &a) && a.len == 2);
+    p[15] = 4;
+    CHECK(!viewer_rx_audio(p, 16, SSRC, PT, &a));
+    p[15] = 0;
+    CHECK(!viewer_rx_audio(p, 16, SSRC, PT, &a));
+    p[0] = 0x90; /* an extension longer than the packet */
+    p[14] = 0xff, p[15] = 0xff;
+    CHECK(!viewer_rx_audio(p, 16, SSRC, PT, &a) && !viewer_rx_audio(p, 14, SSRC, PT, &a));
+    p[0] = 0x8f; /* more contributing sources than there is room for */
+    CHECK(!viewer_rx_audio(p, 16, SSRC, PT, &a));
+
+    uint32_t seed = 11;
+    for (int round = 0; round < 20000; round++) { /* whatever is said to be the payload lies inside the packet */
+        uint8_t *junk;
+        seed = seed * 1103515245u + 12345u;
+        const size_t len = (seed >> 16) % 64;
+        junk = (uint8_t *)malloc(len ? len : 1); /* of its exact size, so that a checker notices a read past it */
+        CHECK(junk != NULL);
+        for (size_t i = 0; i < len; i++) {
+            seed = seed * 1103515245u + 12345u;
+            junk[i] = (uint8_t)(seed >> 16);
+        }
+        if (len > 11) {
+            junk[0] = (uint8_t)(0x80 | (junk[0] & 0x3f));
+            junk[1] = PT;
+            memcpy(junk + 8, "\x99\xaa\xbb\xcc", 4);
+        }
+        if (viewer_rx_audio(junk, len, SSRC, PT, &a)) CHECK(a.len > 0 && a.data >= junk + 12 && a.data + a.len <= junk + len);
+        free(junk);
+    }
+}
+
 static void test_congestion_feedback(void)
 {
     static tailrtc_bwe_t bwe;
@@ -367,7 +411,7 @@ static void test_congestion_feedback(void)
 
 static struct {
     atomic_int host_connected, host_keyframes, host_messages, host_ordered_ok, host_moves;
-    atomic_int open, closed, frames, frames_ok, messages;
+    atomic_int open, closed, frames, frames_ok, messages, sounds, sounds_ok;
     blob_t want;
 } live;
 
@@ -398,13 +442,41 @@ static void viewer_frame(void *u, const tailrtc_viewer_frame_t *f)
     atomic_fetch_add(&live.frames, 1);
 }
 
+static void viewer_audio(void *u, const tailrtc_viewer_audio_t *a)
+{
+    (void)u;
+    if (a->len == 40 && a->data[0] == 0xfc && a->data[39] == 7 && a->rtp_timestamp_48khz % 960u == 0) atomic_fetch_add(&live.sounds_ok, 1);
+    atomic_fetch_add(&live.sounds, 1);
+}
+
 static int wait_for(atomic_int *value, int at_least)
 {
     for (int i = 0; i < 1000 && atomic_load(value) < at_least; i++) sleep_ms(10);
     return atomic_load(value) >= at_least;
 }
 
-static void test_session(int h265)
+/* The host's side of a changed offer, then the viewer's side of the answer. */
+static void switch_audio(tailrtc_t *host, tailrtc_viewer_t *viewer, int on)
+{
+    static char offer[8192], answer[8192];
+    const char *ips[] = {"127.0.0.1"};
+    tailrtc_stats_t hs;
+    CHECK(tailrtc_viewer_offer_audio(viewer, on, offer, sizeof(offer)) == 0);
+    CHECK(tailrtc_renegotiate_offer(host, offer, ips, 1, answer, sizeof(answer)) == 0);
+    CHECK(tailrtc_viewer_accept_audio(viewer, answer) == 0);
+    tailrtc_get_stats(host, &hs);
+    CHECK(hs.audio_enabled == on);
+}
+
+static void send_sounds(tailrtc_t *host, int count)
+{
+    uint8_t packet[40] = {0xfc};
+    packet[39] = 7;
+    for (int i = 0; i < count; i++) CHECK(tailrtc_send_audio_packet(host, packet, sizeof(packet), (uint32_t)i * 960u) == 0);
+}
+
+/* audio_off: the session starts without sound, and gets it later */
+static void test_session(int h265, int audio_off)
 {
     static char offer[8192], answer[8192];
     static blob_t slices;
@@ -423,6 +495,8 @@ static void test_session(int h265)
     vc.on_disconnected = viewer_closed;
     vc.on_message = viewer_message;
     vc.on_video_frame = viewer_frame;
+    vc.on_audio = viewer_audio;
+    vc.audio_off = audio_off;
     vc.offer_h264 = 1;
     vc.offer_h265 = 1;
     tailrtc_t *host = tailrtc_create(&hc);
@@ -431,6 +505,7 @@ static void test_session(int h265)
     tailrtc_set_preferred_codec(host, h265 ? "H265" : "H264");
     const char *ips[] = {"127.0.0.1"};
     CHECK(tailrtc_viewer_accept_answer(viewer, "") != 0);
+    CHECK(tailrtc_viewer_offer_audio(viewer, 1, offer, sizeof(offer)) != 0); /* there is no session yet */
     CHECK(tailrtc_viewer_create_offer(viewer, offer, sizeof(offer)) == 0);
     CHECK(tailrtc_viewer_send(viewer, "x", 1, 1) != 0); /* not connected yet */
     CHECK(tailrtc_handle_offer(host, offer, ips, 1, answer, sizeof(answer)) == 0);
@@ -446,6 +521,19 @@ static void test_session(int h265)
     CHECK(wait_for(&live.host_messages, 200) && atomic_load(&live.host_ordered_ok) == 200);
     CHECK(wait_for(&live.host_moves, 200));
     CHECK(tailrtc_send_datachannel(host, "hello", 5) == 0 && wait_for(&live.messages, 1));
+
+    int sounds = 0;
+    if (!audio_off) {
+        send_sounds(host, sounds = 5);
+        CHECK(wait_for(&live.sounds, 5));
+        switch_audio(host, viewer, 0);
+    }
+    send_sounds(host, 5); /* the host drops these itself, so nothing of them uses the network */
+    sleep_ms(50);
+    CHECK(atomic_load(&live.sounds) == sounds);
+    switch_audio(host, viewer, 1);
+    send_sounds(host, 5);
+    CHECK(wait_for(&live.sounds, sounds + 5) && atomic_load(&live.sounds_ok) == sounds + 5);
 
     for (int n = 0; n < 60; n++) {
         const int key = n == 0 || n == 30;
@@ -535,9 +623,10 @@ int main(void)
     test_lost_for_good();
     test_keyframe_without_its_beginning();
     test_bad_packets();
+    test_audio_packets();
     test_congestion_feedback();
-    test_session(1);
-    test_session(0);
+    test_session(1, 0);
+    test_session(0, 1);
     test_wrong_certificate();
     printf("test_viewer passed\n");
     return 0;

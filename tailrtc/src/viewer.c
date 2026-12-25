@@ -29,6 +29,7 @@
 #define PT_H265_RTX 97u
 #define PT_H264 98u
 #define PT_H264_RTX 99u
+#define PT_OPUS 111u
 #define EXT_TWCC 3u
 
 #define SEND_QUEUE 256u
@@ -61,6 +62,8 @@ struct tailrtc_viewer_s {
     double rtt_ms;
 
     _Atomic int stop, ready, want_keyframe;
+    _Atomic uint32_t audio_ssrc; /* 0 = the host sends no sound */
+    unsigned sdp_version;
 #if defined(_WIN32)
     HANDLE thread;
 #else
@@ -160,6 +163,8 @@ tailrtc_viewer_t *tailrtc_viewer_create(const tailrtc_viewer_config_t *config)
     atomic_init(&v->stop, 0);
     atomic_init(&v->ready, 0);
     atomic_init(&v->want_keyframe, 0);
+    atomic_init(&v->audio_ssrc, 0);
+    v->sdp_version = 2;
     v->queue = (send_slot_t *)calloc(SEND_QUEUE, sizeof(send_slot_t));
     v->dtls = tailrtc_dtls_create();
     v->rx = viewer_rx_create();
@@ -206,12 +211,9 @@ void tailrtc_viewer_destroy(tailrtc_viewer_t *v)
 #endif
 }
 
-int tailrtc_viewer_create_offer(tailrtc_viewer_t *v, char *buf, size_t cap)
+static int write_offer(tailrtc_viewer_t *v, int audio_on, char *buf, size_t cap)
 {
-    if (!v || !buf || v->thread_started) {
-        return -1;
-    }
-    char transport[512], codecs[1400], pts[32];
+    char transport[512], codecs[1400], pts[32], audio[768];
     snprintf(transport, sizeof(transport),
              "c=IN IP4 0.0.0.0\r\n"
              "a=ice-ufrag:%s\r\n"
@@ -252,12 +254,27 @@ int tailrtc_viewer_create_offer(tailrtc_viewer_t *v, char *buf, size_t cap)
     }
     snprintf(pts, sizeof(pts), "%s%s%s", v->cfg.offer_h265 ? "96 97" : "",
              v->cfg.offer_h265 && v->cfg.offer_h264 ? " " : "", v->cfg.offer_h264 ? "98 99" : "");
+    audio[0] = '\0';
+    if (v->cfg.on_audio) { /* there even without sound, so that a later offer can switch it on */
+        int len = snprintf(audio, sizeof(audio),
+                           "m=audio 9 UDP/TLS/RTP/SAVPF %u\r\n"
+                           "%s"
+                           "a=mid:2\r\n"
+                           "a=%s\r\n"
+                           "a=rtcp-mux\r\n"
+                           "a=rtpmap:%u opus/48000/2\r\n"
+                           "a=fmtp:%u minptime=10;useinbandfec=1;stereo=1\r\n",
+                           PT_OPUS, transport, audio_on ? "recvonly" : "inactive", PT_OPUS, PT_OPUS);
+        if (len < 0 || (size_t)len >= sizeof(audio)) {
+            return -1;
+        }
+    }
     int w = snprintf(buf, cap,
                      "v=0\r\n"
-                     "o=- 4611731400430051336 2 IN IP4 127.0.0.1\r\n"
+                     "o=- 4611731400430051336 %u IN IP4 127.0.0.1\r\n"
                      "s=-\r\n"
                      "t=0 0\r\n"
-                     "a=group:BUNDLE 0 1\r\n"
+                     "a=group:BUNDLE 0 1%s\r\n"
                      "m=video 9 UDP/TLS/RTP/SAVPF %s\r\n"
                      "%s"
                      "a=mid:0\r\n"
@@ -270,13 +287,28 @@ int tailrtc_viewer_create_offer(tailrtc_viewer_t *v, char *buf, size_t cap)
                      "%s"
                      "a=mid:1\r\n"
                      "a=sctp-port:5000\r\n"
-                     "a=max-message-size:262144\r\n",
-                     pts, transport, EXT_TWCC, codecs, transport);
-    if (w < 0 || (size_t)w >= cap) {
+                     "a=max-message-size:262144\r\n"
+                     "%s",
+                     v->sdp_version, audio[0] ? " 2" : "", pts, transport, EXT_TWCC, codecs, transport, audio);
+    return w < 0 || (size_t)w >= cap ? -1 : 0;
+}
+
+int tailrtc_viewer_create_offer(tailrtc_viewer_t *v, char *buf, size_t cap)
+{
+    if (!v || !buf || v->thread_started || write_offer(v, !v->cfg.audio_off, buf, cap) != 0) {
         return -1;
     }
     v->offered = 1;
     return 0;
+}
+
+int tailrtc_viewer_offer_audio(tailrtc_viewer_t *v, int on, char *buf, size_t cap)
+{
+    if (!v || !buf || !v->thread_started || !v->cfg.on_audio) {
+        return -1;
+    }
+    v->sdp_version++;
+    return write_offer(v, on, buf, cap);
 }
 
 /* Copies the rest of the first line that starts with prefix. */
@@ -296,6 +328,27 @@ static int answer_field(const char *sdp, const char *prefix, char *out, size_t c
         return 0;
     }
     return -1;
+}
+
+/* Which SSRC the host sends sound with, 0 if it sends none. The section is the last one, as in the offer. */
+static uint32_t answer_audio_ssrc(const char *sdp)
+{
+    char line[128];
+    unsigned ssrc = 0;
+    const char *section = strstr(sdp, "\nm=audio ");
+    if (!section || answer_field(section + 1, "a=ssrc:", line, sizeof(line)) != 0 || sscanf(line, "%u ", &ssrc) != 1) {
+        return 0;
+    }
+    return ssrc;
+}
+
+int tailrtc_viewer_accept_audio(tailrtc_viewer_t *v, const char *sdp)
+{
+    if (!v || !sdp || !v->thread_started || !v->cfg.on_audio) {
+        return -1;
+    }
+    atomic_store(&v->audio_ssrc, answer_audio_ssrc(sdp));
+    return 0;
 }
 
 static int parse_candidate(tailrtc_viewer_t *v, const char *sdp)
@@ -612,7 +665,13 @@ static void receive_all(tailrtc_viewer_t *v)
             break;
         case TAILRTC_PKT_RTP:
             if (v->srtp && tailrtc_srtp_unprotect_rtp(v->srtp, buf, &n) == 0) {
-                viewer_rx_rtp(v->rx, buf, (size_t)n, tailrtc_now_us());
+                const uint32_t audio_ssrc = atomic_load(&v->audio_ssrc);
+                tailrtc_viewer_audio_t audio;
+                if (audio_ssrc && viewer_rx_audio(buf, (size_t)n, audio_ssrc, PT_OPUS, &audio)) {
+                    v->cfg.on_audio(v->cfg.user_data, &audio);
+                } else {
+                    viewer_rx_rtp(v->rx, buf, (size_t)n, tailrtc_now_us());
+                }
             }
             break;
         case TAILRTC_PKT_RTCP:
@@ -750,6 +809,9 @@ int tailrtc_viewer_accept_answer(tailrtc_viewer_t *v, const char *sdp)
     rx.ctx = v;
     rx.on_frame = on_frame;
     viewer_rx_configure(v->rx, &rx);
+    if (v->cfg.on_audio) {
+        atomic_store(&v->audio_ssrc, answer_audio_ssrc(sdp));
+    }
 
     if (open_socket(v) != 0) {
         return -6;
