@@ -29,7 +29,9 @@ public:
     // Drawn over every frame from the next show() on, until an empty one is set.
     void setLabel(Label label);
     void setStats(Label stats); // likewise, in a place of its own
-    // Where the picture is in the window.
+    // Pixel for pixel instead of scaled to fit, from the next show() on. What does not fit is reached by scrolling.
+    void setActualSize(bool on, POINT scroll);
+    // Where the picture is in the window; larger than the window if part of it is out of sight.
     RECT videoRect() const { return target_; }
     int turn() const { return turn_; }
     IDXGISwapChain2* swapChain() const { return swap_.Get(); }
@@ -45,6 +47,7 @@ private:
     };
     int wantedTurn(const RECT& client) const;
     bool prepare(const DecodedFrame& frame, std::string* err);
+    void place(const DecodedFrame& frame);
     bool draw(const DecodedFrame& frame, std::string* err);
     void drawLabels();
     void copyLabel(const Label& label, ComPtr<ID3D11Texture2D>& texture, const Box& upright, int width, int height);
@@ -67,6 +70,8 @@ private:
     UINT width_ = 0, height_ = 0;          // of the buffer
     int turn_ = 0;                         // clockwise quarter turns of what is drawn into it
     RECT target_{};
+    POINT scroll_{};
+    bool actual_ = false, placed_ = false;
     bool tearing_ = false, turning_ = true, canTurn_ = false;
 };
 

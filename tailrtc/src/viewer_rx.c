@@ -409,6 +409,38 @@ void viewer_rx_rtp(viewer_rx_t *rx, const uint8_t *pkt, size_t len, uint64_t now
     }
 }
 
+int viewer_rx_audio(const uint8_t *pkt, size_t len, uint32_t ssrc, uint8_t pt, tailrtc_viewer_audio_t *out)
+{
+    if (len < 12u || (pkt[0] >> 6) != 2u || tailrtc_rd_be32(pkt + 8) != ssrc || (pkt[1] & 0x7Fu) != pt) {
+        return 0;
+    }
+    size_t hdr = 12u + 4u * (pkt[0] & 0x0Fu);
+    if (pkt[0] & 0x10u) {
+        if (hdr + 4u > len) {
+            return 0;
+        }
+        hdr += 4u + 4u * (size_t)tailrtc_rd_be16(pkt + hdr + 2u);
+    }
+    if (hdr >= len) {
+        return 0;
+    }
+    if (pkt[0] & 0x20u) {
+        const size_t pad = pkt[len - 1u];
+        if (pad == 0 || pad >= len - hdr) {
+            return 0;
+        }
+        len -= pad;
+    }
+    if (len - hdr > TAILRTC_VIEWER_MAX_AUDIO) {
+        return 0;
+    }
+    out->data = pkt + hdr;
+    out->len = len - hdr;
+    out->sequence = tailrtc_rd_be16(pkt + 2);
+    out->rtp_timestamp_48khz = tailrtc_rd_be32(pkt + 4);
+    return 1;
+}
+
 void viewer_rx_rtcp(viewer_rx_t *rx, const uint8_t *pkt, size_t len, uint64_t now_us)
 {
     for (size_t off = 0; off + 4u <= len;) {

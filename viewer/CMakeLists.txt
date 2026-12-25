@@ -2,10 +2,13 @@
 add_library(viewer_core STATIC
   core/Address.cpp
   core/Bits.cpp
+  core/ClipboardLink.cpp
   core/H264.cpp
   core/Hevc.cpp
   core/Keys.cpp
   core/RecentHosts.cpp
+  core/Settings.cpp
+  core/Sound.cpp
   ../windows/host/json/Json.cpp
 )
 target_include_directories(viewer_core PUBLIC core)
@@ -17,17 +20,21 @@ add_library(viewer_windows STATIC
   windows/HostClient.cpp
   windows/Input.cpp
   windows/KeyboardHook.cpp
+  windows/Menu.cpp
+  windows/OpusDecoder.cpp
   windows/Presenter.cpp
   windows/SignIn.cpp
+  windows/SoundPlayer.cpp
   windows/Stream.cpp
   windows/Update.cpp
+  windows/WindowsClipboard.cpp
   ../windows/host/HttpClient.cpp
   ../windows/host/updater/SignedUpdate.cpp
   ../windows/host/updater/UpdateTrust.cpp
 )
 target_include_directories(viewer_windows PUBLIC ../windows/host PRIVATE ../windows/host/json)
 target_compile_definitions(viewer_windows PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE _WIN32_WINNT=0x0A00)
-target_link_libraries(viewer_windows PUBLIC viewer_core tailrtc_viewer bcrypt d3d11 dxgi dxguid winhttp crypt32 user32 normaliz version)
+target_link_libraries(viewer_windows PUBLIC viewer_core tailrtc_viewer avrt bcrypt d3d11 dxgi dxguid mfuuid winhttp crypt32 ole32 user32 normaliz version)
 
 add_executable(OptiRemoteViewer WIN32 windows/Main.cpp ../windows/Packaging/Icon.rc)
 target_link_libraries(OptiRemoteViewer PRIVATE viewer_windows bcrypt gdi32 imm32 ole32 shell32 winmm)
@@ -48,6 +55,11 @@ if(TAILREMOTE_BUILD_TESTS)
   add_executable(test_viewer_core tests/test_viewer_core.cpp)
   target_link_libraries(test_viewer_core PRIVATE viewer_core)
   add_test(NAME test_viewer_core COMMAND test_viewer_core)
+  add_executable(test_viewer_sound tests/test_viewer_sound.cpp ../shared/TailOpus.c)
+  set_target_properties(test_viewer_sound PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
+  target_include_directories(test_viewer_sound PRIVATE windows ../shared)
+  target_link_libraries(test_viewer_sound PRIVATE viewer_windows)
+  add_test(NAME test_viewer_sound COMMAND test_viewer_sound)
   # Links the host itself, whose login code it talks to, so it takes the client's sources instead of viewer_windows.
   add_executable(test_host_client tests/test_host_client.cpp windows/HostClient.cpp windows/SignIn.cpp core/Address.cpp)
   target_link_libraries(test_host_client PRIVATE host winhttp crypt32 normaliz)

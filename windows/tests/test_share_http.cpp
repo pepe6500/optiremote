@@ -414,6 +414,12 @@ void sessionsAreSeparateAndEnd(Fixture& f) {
     CHECK(f.visitor("GET", "/api/sessions/bbbb/stats", cookie).status == 200);
     CHECK(f.visitor("GET", "/api/sessions/bbbb/stats", kOwnerCookie).status == 404);
     CHECK(f.visitor("POST", "/api/control-state", cookie, "{}").status == 403);
+    // The loudspeakers of this PC are not the guest's to silence, nor anyone's in a session without sound.
+    CHECK(f.visitor("POST", "/api/sessions/bbbb/speaker", cookie, "{\"on\":false}").code() == "guest-not-allowed");
+    CHECK(f.visitor("POST", "/api/sessions/aaaa/speaker", kOwnerCookie, "{\"on\":false}").status == 409);
+    CHECK(f.visitor("POST", "/api/sessions/aaaa/speaker", kOwnerCookie, "{\"on\":0}").status == 400);
+    CHECK(f.visitor("POST", "/api/sessions/bbbb/speaker", kOwnerCookie, "{\"on\":false}").status == 404);
+    CHECK(!guestSession.lock()->setSpeaker(false));
     // The owner's viewer asks who is in control and may drop its own sessions, not the guest's.
     CHECK(f.visitor("POST", "/api/control-state", kOwnerCookie, "{}").status == 200);
     CHECK(ownerSession.expired() && !guestSession.expired());

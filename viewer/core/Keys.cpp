@@ -2,6 +2,7 @@
 #include "Wire.h"
 #include <array>
 #include <string>
+#include <utility>
 
 namespace viewer {
 namespace {
@@ -82,10 +83,15 @@ void KeyPolicy::setConnected(bool connected) {
     else ignoreHeld();
 }
 
-void KeyPolicy::gainFocus(const std::vector<Key>& held) {
+void KeyPolicy::forgetPressed() {
     releaseAll();
     physical_.reset();
     taken_.reset();
+    menuNext_ = false;
+}
+
+void KeyPolicy::gainFocus(const std::vector<Key>& held) {
+    forgetPressed();
     for (Key k : held) if (k < kKeys && !reportsNoRelease(k)) physical_[k] = true;
     ignored_ = physical_;
 }
@@ -103,9 +109,7 @@ void KeyPolicy::endCapture() {
 
 void KeyPolicy::loseFocus() {
     captured_ = false;
-    releaseAll();
-    physical_.reset();
-    taken_.reset();
+    forgetPressed();
     ignored_.reset();
 }
 
@@ -123,11 +127,12 @@ bool KeyPolicy::press(Key key) {
 
     const uint8_t held = mods();
     const bool controlAlt = (held & wire::kControl) && (held & wire::kAlt) && !(held & wire::kMeta);
-    if ((key == F || key == S) && controlAlt && (held & wire::kShift)) {
+    if ((key == F || key == S || key == M) && controlAlt && (held & wire::kShift)) {
         taken_[key] = captured_;
         ignoreHeld();
         if (key == F) sink_.toggleFullscreen();
-        else sink_.toggleStats();
+        else if (key == S) sink_.toggleStats();
+        else menuNext_ = true;
         return true;
     }
     if (!connected_) return false;
@@ -164,6 +169,7 @@ bool KeyPolicy::release(Key key) {
     const bool taken = taken_[key], ignored = ignored_[key], remote = remote_[key];
     physical_[key] = taken_[key] = ignored_[key] = remote_[key] = false;
     if (remote) sink_.remoteKey(keyName(key), false, false, mods());
+    if (key == keys::M && std::exchange(menuNext_, false)) sink_.openMenu();
     return captured_ ? taken : (remote || ignored);
 }
 

@@ -289,6 +289,7 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state, c
                              media.addresses.size() > 1 ? media.addresses[1] : std::string{})) {
             return failOffer(ansErr.empty() ? "Session offer failed" : ansErr);
         }
+        if (r.guest.empty() && !offer.boolean("speaker", true)) session->setSpeaker(false);
         std::vector<std::shared_ptr<Session>> displaced;
         {
             std::lock_guard lock(mutex);
@@ -350,6 +351,12 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state, c
             std::string parseErr;
             if (!parseStreamOptions(bodyDoc.root(), opts, &parseErr)) return replyError(res, parseErr, 400);
             if (!session->updateStream(opts.fps, opts.cap, opts.showCursor, &parseErr)) return replyError(res, parseErr, 400);
+            return replyEmpty(res);
+        }
+        if (r.method == "POST" && r.path.ends_with("/speaker")) {
+            const auto bodyDoc = parseBody(r.body);
+            if (!bodyDoc || !bodyDoc["on"].isBool()) return replyError(res, "Expected {\"on\": true or false}", 400);
+            if (!session->setSpeaker(bodyDoc.root().boolean("on"))) return replyError(res, "This session cannot silence the speakers", 409);
             return replyEmpty(res);
         }
         if (r.method == "POST" && r.path.ends_with("/display")) {
@@ -589,6 +596,7 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state, c
     srv.Get("/api/sessions/{session}/stats", sessionRoute);
     srv.Post("/api/sessions/{session}/audio", sessionRoute);
     srv.Post("/api/sessions/{session}/stream", sessionRoute);
+    srv.Post("/api/sessions/{session}/speaker", sessionRoute);
     srv.Post("/api/sessions/{session}/display", sessionRoute);
     srv.Delete("/api/sessions/{session}", sessionRoute);
 }

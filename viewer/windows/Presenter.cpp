@@ -1,4 +1,5 @@
 #include "Presenter.h"
+#include "../core/View.h"
 #include <cstdio>
 
 namespace viewer {
@@ -105,8 +106,10 @@ bool Presenter::resize(std::string* err) {
 
 bool Presenter::prepare(const DecodedFrame& f, std::string* err) {
     if (processor_ && inputTexture_ == f.texture && prepared_.width == f.width && prepared_.height == f.height &&
-        prepared_.left == f.left && prepared_.top == f.top && prepared_.fullRange == f.fullRange)
+        prepared_.left == f.left && prepared_.top == f.top && prepared_.fullRange == f.fullRange) {
+        if (!placed_) place(f);
         return true;
+    }
     processor_.Reset();
     enumerator_.Reset();
     output_.Reset();
@@ -133,16 +136,9 @@ bool Presenter::prepare(const DecodedFrame& f, std::string* err) {
             return fail(err, "CreateVideoProcessorInputView", hr);
         inputs_.push_back(std::move(view));
     }
-    const int width = int(turn_ % 2 ? height_ : width_), height = int(turn_ % 2 ? width_ : height_); // upright
-    target_ = fitRect(f.width, f.height, width, height);
-    const Box box = turned(Box{target_.left, target_.top, target_.right, target_.bottom}, width, height, turn_);
-    const RECT to{box.left, box.top, box.right, box.bottom};
-    const RECT from{f.left, f.top, f.left + f.width, f.top + f.height};
     auto* c = videoContext_.Get();
     c->VideoProcessorSetStreamFrameFormat(processor_.Get(), 0, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE);
     c->VideoProcessorSetStreamAutoProcessingMode(processor_.Get(), 0, FALSE);
-    c->VideoProcessorSetStreamSourceRect(processor_.Get(), 0, TRUE, &from);
-    c->VideoProcessorSetStreamDestRect(processor_.Get(), 0, TRUE, &to);
     c->VideoProcessorSetStreamRotation(processor_.Get(), 0, turn_ != 0, D3D11_VIDEO_PROCESSOR_ROTATION(turn_));
     c->VideoProcessorSetStreamColorSpace1(processor_.Get(), 0,
         f.fullRange ? DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P709 : DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709);
@@ -152,7 +148,32 @@ bool Presenter::prepare(const DecodedFrame& f, std::string* err) {
     c->VideoProcessorSetOutputBackgroundColor(processor_.Get(), FALSE, &black);
     inputTexture_ = f.texture;
     prepared_ = f;
+    place(f);
     return true;
+}
+
+void Presenter::place(const DecodedFrame& f) {
+    const int width = int(turn_ % 2 ? height_ : width_), height = int(turn_ % 2 ? width_ : height_); // upright
+    RECT from{f.left, f.top, f.left + f.width, f.top + f.height}, seen;
+    if (actual_) {
+        const LONG x = placedAt(f.width, width, scroll_.x), y = placedAt(f.height, height, scroll_.y);
+        target_ = {x, y, x + f.width, y + f.height};
+        seen = {(std::max)(x, 0L), (std::max)(y, 0L), (std::min)(target_.right, LONG(width)), (std::min)(target_.bottom, LONG(height))};
+        from = {f.left + seen.left - x, f.top + seen.top - y, f.left + seen.right - x, f.top + seen.bottom - y};
+    } else {
+        seen = target_ = fitRect(f.width, f.height, width, height);
+    }
+    const Box box = turned(Box{seen.left, seen.top, seen.right, seen.bottom}, width, height, turn_);
+    const RECT to{box.left, box.top, box.right, box.bottom};
+    videoContext_->VideoProcessorSetStreamSourceRect(processor_.Get(), 0, TRUE, &from);
+    videoContext_->VideoProcessorSetStreamDestRect(processor_.Get(), 0, TRUE, &to);
+    placed_ = true;
+}
+
+void Presenter::setActualSize(bool on, POINT scroll) {
+    actual_ = on;
+    scroll_ = scroll;
+    placed_ = false;
 }
 
 void Presenter::setLabel(Label label) {

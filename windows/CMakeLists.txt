@@ -89,6 +89,7 @@ add_library(rtc STATIC
   host/rtc/RtcMedia.cpp
   host/rtc/Session.cpp
   host/rtc/Loopback.cpp
+  host/rtc/Speaker.cpp
   host/share/DesktopGuard.cpp
   ../shared/TailOpus.c
 )
@@ -348,6 +349,10 @@ if(TAILREMOTE_BUILD_TESTS)
   add_executable(test_acme_pebble tests/test_acme_pebble.cpp)
   target_link_libraries(test_acme_pebble PRIVATE host)
 
+  add_executable(test_speaker tests/test_speaker.cpp)
+  target_link_libraries(test_speaker PRIVATE rtc)
+  add_test(NAME test_speaker COMMAND test_speaker)
+
   add_executable(test_share tests/test_share.cpp)
   target_link_libraries(test_share PRIVATE host)
   add_test(NAME test_share COMMAND test_share)
@@ -365,7 +370,7 @@ if(TAILREMOTE_BUILD_TESTS)
   add_test(NAME test_wgc_seh COMMAND test_wgc_seh)
 
   if(MSVC)
-    foreach(_tv_test test_json test_capture_fit test_software_pipeline test_encoder_async test_transfer_path test_miniqr test_tailopus test_lzma_bcj test_wake_on_lan test_direct_network test_input test_tailnet_serve test_session_bitrate test_transfer_download test_privileged_boundaries test_password_auth test_peers_auth test_internet_gate test_internet_guest test_internet_access test_share test_share_http test_pairing test_wgc_seh)
+    foreach(_tv_test test_json test_capture_fit test_software_pipeline test_encoder_async test_transfer_path test_miniqr test_tailopus test_lzma_bcj test_wake_on_lan test_direct_network test_input test_tailnet_serve test_session_bitrate test_transfer_download test_privileged_boundaries test_password_auth test_peers_auth test_internet_gate test_internet_guest test_internet_access test_speaker test_share test_share_http test_pairing test_wgc_seh)
       target_compile_options(${_tv_test} PRIVATE /utf-8)
     endforeach()
   endif()

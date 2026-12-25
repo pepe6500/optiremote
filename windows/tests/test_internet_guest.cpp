@@ -118,8 +118,8 @@ void everyRoute() {
         "GET /display/{id}", "GET /icon-180.png", "GET /index.html",
         "POST /api/auth/password", "POST /api/clipboard", "POST /api/control-state", "POST /api/displays", "POST /api/displays/{id}/mode",
         "POST /api/drop-target", "POST /api/files/upload", "POST /api/offer", "POST /api/sessions/{session}/audio",
-        "POST /api/sessions/{session}/display", "POST /api/sessions/{session}/stream", "POST /api/share/leave", "POST /api/share/request",
-        "POST /api/update/install",
+        "POST /api/sessions/{session}/display", "POST /api/sessions/{session}/speaker", "POST /api/sessions/{session}/stream",
+        "POST /api/share/leave", "POST /api/share/request", "POST /api/update/install",
     };
     const std::vector<std::string> guests = {
         "DELETE /api/sessions/{session}", "GET /", "GET /api/sessions/{session}/stats", "GET /api/share/guest", "GET /api/status",

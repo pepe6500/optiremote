@@ -6,6 +6,7 @@ void Input::setSender(InputSender* sender) {
     std::lock_guard lock(mutex_);
     if (!sender) {
         policy_.setConnected(false); // releases while the old sender is still there
+        paste_.reset();
         releaseButtons();
     }
     sender_ = sender;
@@ -54,6 +55,23 @@ void Input::releaseAll() {
     std::lock_guard lock(mutex_);
     policy_.releaseAll();
     releaseButtons();
+}
+
+void Input::holdPastes() {
+    std::lock_guard lock(mutex_);
+    paste_.close();
+}
+
+bool Input::pastes(bool go) {
+    std::lock_guard lock(mutex_);
+    return paste_.open(go, [this](const char* code, bool down, uint8_t mods) {
+        if (sender_) sender_->send(wire::key(down, false, mods, code), false);
+    });
+}
+
+void Input::refusePaste(bool on) {
+    std::lock_guard lock(mutex_);
+    paste_.refuseNext(on);
 }
 
 bool Input::keyMessage(UINT message, WPARAM w, LPARAM l) {
@@ -109,7 +127,9 @@ void Input::releaseButtons() {
 }
 
 void Input::remoteKey(const char* code, bool down, bool repeat, uint8_t mods) {
-    if (sender_) sender_->send(wire::key(down, repeat, mods, code), false);
+    const auto verdict = paste_.key(code, down, repeat, mods);
+    if (verdict == PasteGate::Verdict::Refused) PostMessageW(window_, kPasteRefused, 0, 0);
+    if (verdict == PasteGate::Verdict::Pass && sender_) sender_->send(wire::key(down, repeat, mods, code), false);
 }
 void Input::secureAttention() {
     if (sender_) sender_->secureAttention();
@@ -121,6 +141,9 @@ void Input::toggleFullscreen() {
 }
 void Input::toggleStats() {
     PostMessageW(window_, kToggleStats, 0, 0);
+}
+void Input::openMenu() {
+    PostMessageW(window_, kOpenMenu, 0, 0);
 }
 
 } // namespace viewer

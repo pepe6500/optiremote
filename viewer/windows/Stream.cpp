@@ -2,6 +2,7 @@
 #include "../core/Pacer.h"
 #include <cstdio>
 #include <string_view>
+#include <utility>
 
 namespace viewer {
 namespace {
@@ -61,17 +62,31 @@ void Stream::stop() {
     if (video_.joinable()) video_.join(); // first, because it uses rtc_
     tailrtc_viewer_destroy(rtc_);
     rtc_ = nullptr;
+    sound_.reset();
 }
 
 void Stream::ended(End why) {
     if (!stopping_ && !ended_.exchange(true)) post(kEnded, why);
 }
 
-bool Stream::createOffer(bool h265, bool h264, std::string& sdp, std::string* err) {
+bool Stream::openDevice(std::string* err) {
+    if (device_) return true;
     device_ = createDevice(window_, err);
     if (!device_) return false;
-    h265 = h265 && Decoder::supported(device_.Get(), Codec::Hevc, 1920, 1088);
-    h264 = h264 && Decoder::supported(device_.Get(), Codec::H264, 1920, 1088);
+    decodesHevc_ = Decoder::supported(device_.Get(), Codec::Hevc, 1920, 1088);
+    decodesH264_ = Decoder::supported(device_.Get(), Codec::H264, 1920, 1088);
+    return true;
+}
+
+void Stream::enableSound(bool on) {
+    soundOn_ = on;
+    sound_ = std::make_unique<SoundPlayer>(on);
+}
+
+bool Stream::createOffer(bool h265, bool h264, std::string& sdp, std::string* err) {
+    if (!openDevice(err)) return false;
+    h265 = h265 && decodesHevc_;
+    h264 = h264 && decodesH264_;
     if (!h265 && !h264) { *err = "This GPU cannot decode H.264 or H.265"; return false; }
     tailrtc_viewer_config_t config{};
     config.user_data = this;
@@ -84,6 +99,8 @@ bool Stream::createOffer(bool h265, bool h264, std::string& sdp, std::string* er
     config.on_disconnected = [](void* self) { static_cast<Stream*>(self)->ended(Lost); };
     config.on_message = [](void* self, const uint8_t* data, size_t size) { static_cast<Stream*>(self)->onMessage(data, size); };
     config.on_video_frame = [](void* self, const tailrtc_viewer_frame_t* frame) { static_cast<Stream*>(self)->onFrame(*frame); };
+    if (sound_) config.on_audio = [](void* self, const tailrtc_viewer_audio_t* packet) { static_cast<Stream*>(self)->sound_->push(packet->sequence, packet->data, packet->len); };
+    config.audio_off = !soundOn_;
     config.offer_h265 = h265;
     config.offer_h264 = h264;
     rtc_ = tailrtc_viewer_create(&config);
@@ -108,6 +125,29 @@ bool Stream::connect(const std::string& answer, std::string* err) {
 void Stream::resized() {
     resized_ = true;
     if (changeEvent_) SetEvent(changeEvent_.get());
+}
+
+void Stream::setActualSize(bool on, POINT scroll) {
+    {
+        std::lock_guard lock(mutex_);
+        actual_ = on;
+        scroll_ = scroll;
+    }
+    replaced_ = true;
+    if (changeEvent_) SetEvent(changeEvent_.get());
+}
+
+bool Stream::offerSound(bool on, std::string& sdp) {
+    std::string text(8192, '\0');
+    if (!sound_ || !rtc_ || tailrtc_viewer_offer_audio(rtc_, on, text.data(), text.size()) != 0) return false;
+    text.resize(strlen(text.c_str()));
+    sdp = std::move(text);
+    return true;
+}
+
+std::string Stream::takeClipboard() {
+    std::lock_guard lock(clipboardMutex_);
+    return std::exchange(clipboard_, {});
 }
 
 void Stream::setLabel(Label label) {
@@ -162,11 +202,23 @@ void Stream::onMessage(const uint8_t* data, size_t size) {
     if (data[0] >= 0x20) {
         const std::string_view text(reinterpret_cast<const char*>(data), size);
         if (text == "session-replaced" || text == "direction-switched") ended(Replaced);
+        else if (text == "speaker-stays") post(kSpeakerStays);
         return;
     }
     if (data[0] == 0x10 && size >= 2) post(kCursorDrawn, data[1] != 0);
     else if (data[0] == 0x11 && size >= 2 && size >= size_t(2) + data[1]) post(kCursor, cursorId({reinterpret_cast<const char*>(data) + 2, data[1]}));
     else if (data[0] == 0x14 && size >= 2 && !data[1]) post(kNoAttention);
+    else if (data[0] == 0x15) post(kClipboard, 0); // a picture, or text along with something else
+    else if (data[0] == 0x12 && size >= 6) {
+        const size_t length = data[2] | size_t(data[3]) << 8 | size_t(data[4]) << 16 | size_t(data[5]) << 24;
+        if (data[1]) return post(kClipboard, 0);
+        if (length > size - 6) return;
+        {
+            std::lock_guard lock(clipboardMutex_);
+            clipboard_.assign(reinterpret_cast<const char*>(data) + 6, length);
+        }
+        post(kClipboard, 1);
+    }
 }
 
 void Stream::onFrame(const tailrtc_viewer_frame_t& f) {
@@ -281,6 +333,11 @@ void Stream::videoLoop() {
         pollStatistics();
         if (resized_.exchange(false)) {
             if (!presenter.resize(&err)) { ended(DecoderFailed); break; }
+            redraw = true;
+        }
+        if (replaced_.exchange(false)) {
+            std::lock_guard lock(mutex_);
+            presenter.setActualSize(actual_, scroll_);
             redraw = true;
         }
         if (relabelled_.exchange(false)) {
