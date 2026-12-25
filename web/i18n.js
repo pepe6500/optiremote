@@ -1,4 +1,4 @@
-export const I18N_VERSION = 'ae9b26702a04';
+export const I18N_VERSION = '4acca474bffc';
 
 export const SUPPORTED_LOCALES = [
   'en',
@@ -188,6 +188,29 @@ const EN_DICT = {
   "update.reconnectingSub": "Reconnecting automatically once the host restarts.",
   "update.completedToast": "Host updated to v{version}",
   "update.failed": "Host update failed.",
+  "guest.title": "Join a temporary share",
+  "guest.intro": "Enter your name and send a request. The screen appears once the owner allows it.",
+  "guest.name": "Your name",
+  "guest.code": "Share code (12 digits)",
+  "guest.request": "Request access",
+  "guest.waiting": "Waiting for the owner to allow you…",
+  "guest.waitingSub": "The request is denied if nobody answers within a minute.",
+  "guest.badCode": "This code is wrong, already used, or expired.",
+  "guest.limited": "Too many attempts. Try again in a minute.",
+  "guest.needName": "Enter your name.",
+  "guest.denied": "The owner denied the request.",
+  "guest.noAnswer": "Nobody answered, so the request was denied.",
+  "guest.timeUp": "The shared time is up.",
+  "guest.ownerEnded": "The owner ended the share.",
+  "guest.left": "You left the share.",
+  "guest.ended": "The share has ended.",
+  "guest.endedSub": "You need a new code to come back.",
+  "guest.enterNew": "Enter a new code",
+  "guest.haveCode": "I have a temporary share code",
+  "guest.leave": "Leave",
+  "guest.minutesLeft": "{n} min left",
+  "guest.paused": "The owner is handling the lock screen or a permission prompt.",
+  "guest.pausedSub": "The screen comes back when they are done.",
 };
 
 const packs = Object.create(null);

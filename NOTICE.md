@@ -30,6 +30,9 @@ OptiRemote was first named KeyTail.
   compose the desktop.
 - An app for Android was added (`android/`). It keeps a list of the computers it has connected to, signs in with the
   QR code or the access code of LAN mode, and shows the host's own page in a full screen WebView.
+- The owner of a Windows PC can hand it to someone else for a short time (temporary sharing): a one-time code, a
+  question on the PC before control starts, a bar that stays on top, and a fixed list of what the guest may do
+  (`windows/host/share/`, `windows/panel/ShareWindow.cpp`, `windows/panel/PanelShare.*`, `web/guest*.js`).
 - On a phone keyboard that composes text, such as a Korean one, Enter no longer reaches the other computer before the
   syllable that was being typed (`web/input-soft-keyboard.js`).
 - tailrtc can also be the receiving side of a connection, in a separate library that the hosts do not

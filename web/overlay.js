@@ -185,6 +185,7 @@ export function initOverlay({
   clearConnectOverlay = () => session?.clearConnectOverlay?.(),
   reveal,
   load,
+  onShareCode = () => false,
 } = {}) {
   let hostUpdating = false;
   let completedUpdateVersion = sessionStorage.getItem('tailremote-updated-version');
@@ -531,7 +532,7 @@ export function initOverlay({
     clearConnectOverlay();
     $('connection').hidden = false;
     $('connection').classList.toggle('failed', failed);
-    $('connection').classList.remove('auth');
+    $('connection').classList.remove('auth', 'guest');
     $('connectionTitle').textContent = title;
     $('authForm').hidden = true;
     $('authError').hidden = true;
@@ -673,6 +674,10 @@ export function initOverlay({
     // Same text, same bytes: Korean typed on a Mac and on Windows can differ otherwise.
     const token = passwordMode ? $('authToken').value.normalize('NFC') : $('authToken').value.trim();
     if (!token) return;
+    if (!passwordMode && onShareCode(token)) {
+      $('authToken').value = '';
+      return;
+    }
     $('authSubmit').disabled = true;
     $('authError').hidden = true;
     try {
