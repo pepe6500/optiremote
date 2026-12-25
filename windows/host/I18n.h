@@ -139,6 +139,39 @@ enum class Key {
     TimeHourAgoFmt,
     TimeDayAgoFmt,
 
+    // Temporary sharing: its window, the question before control, the bar and the locked panel
+    ShareBtn,
+    SharePickBody,
+    SharePickTime,
+    ShareMinutesFmt, // "{n} min"
+    ShareMakeBtn,
+    ShareDirectOff,
+    ShareDirectOnBtn,
+    ShareCodeBody,
+    ShareCodeLeftFmt, // "Use it within {time}"
+    ShareAskTitleFmt, // "{name} wants to control this PC"
+    ShareAskName,
+    ShareFromLan,
+    ShareFromInternet,
+    ShareAskInfoFmt, // "From: {place} · Control time: {n} min"
+    ShareAskLeftFmt, // "Denied automatically in {n} s"
+    ShareAllowBtn,
+    ShareDenyBtn,
+    ShareBarFmt, // "{name} is in control · {n} min left"
+    ShareBarAwayFmt, // "Waiting for {name} · {n} min left"
+    ShareEndBtn,
+    ShareLockTitle,
+    ShareLockBody,
+    ShareNewBtn,
+    ShareEndedExpired,
+    ShareEndedDenied,
+    ShareEndedNoAnswer,
+    ShareEndedTime,
+    ShareEndedGuest,
+    ShareEndedOwner,
+    ShareFailed,
+    SharePanelStuck,
+
     // English-only technical errors (non-English tables omit these and fall back to kEn)
     DirectStatusNoInterface,
     DevicesLoadFailed,

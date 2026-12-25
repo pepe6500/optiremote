@@ -72,8 +72,10 @@ enum ID {
     TsOpenConsole = 31,
     TsCopyAiBtn = 32,
     DirCopyAiBtn = 33,
+    ShareBtn = 34,
+    ShareEndBtn = 35,
     StatusLabel, SectionLabel, HostLabel, HintLabel, DirectTitle, DirectSubtitle, NoInterface, DirCodeLabel, DirCode,
-    PeersTitle, EmptyLabel, FirstPeer
+    PeersTitle, EmptyLabel, ShareLockName, ShareLockNote, FirstPeer
 };
 enum PortPopID { PortEdit = 151, PortApply = 152 };
 enum VddID { VddInstall = 301, VddCancel = 302 };

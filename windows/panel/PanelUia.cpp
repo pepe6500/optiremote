@@ -6,12 +6,16 @@ namespace panel_ui {
 namespace {
 
 std::vector<int> visibleInteractiveIds() {
-    std::vector<int> ids{TabTailscale, TabDirect, WinMinBtn, WinCloseBtn, Copy, TsOpenConsole,
+    std::vector<int> ids{TabTailscale, TabDirect, WinMinBtn, WinCloseBtn, ShareBtn, ShareLockName, ShareEndBtn, Copy, TsOpenConsole,
                          TsCopyAiBtn, DirPortPill, DirToggle, DirCopyAiBtn, DirCode, DirAddrCombo, DirCopyBtn, DirResetBtn};
     for (int id = FirstPeer; id < int(controls.size()); ++id) ids.push_back(id);
     ids.insert(ids.end(), {FooterVersion, RemoteUnlock, Login});
     std::erase_if(ids, [](int id) { return id < 0 || id >= int(controls.size()) || !controls[id].visible; });
     return ids;
+}
+
+bool isTextId(int id) {
+    return id == DirCode || id == ShareLockName;
 }
 
 bool isToggleId(int id) {
@@ -31,6 +35,9 @@ std::wstring automationIdFor(int id) {
     switch (id) {
     case TabTailscale:  return L"TabTailscale";
     case TabDirect:     return L"TabDirect";
+    case ShareBtn:      return L"ShareBtn";
+    case ShareLockName: return L"ShareLockName";
+    case ShareEndBtn:   return L"ShareEndBtn";
     case Copy:          return L"Copy";
     case TsOpenConsole: return L"TsOpenConsole";
     case TsCopyAiBtn:   return L"TsCopyAiBtn";
@@ -79,7 +86,7 @@ std::wstring nameFor(int id) {
 long controlTypeFor(int id) {
     if (id == TabTailscale || id == TabDirect) return UIA_TabItemControlTypeId;
     if (isToggleId(id)) return UIA_CheckBoxControlTypeId;
-    if (id == DirCode) return UIA_TextControlTypeId;
+    if (isTextId(id)) return UIA_TextControlTypeId;
     return UIA_ButtonControlTypeId;
 }
 
@@ -97,7 +104,7 @@ bool clippedControlClientRect(HWND hwnd, int id, RECT &out) {
     RECT client{};
     GetClientRect(hwnd, &client);
     RECT clip{0, px(kHeaderH), client.right, px(height - kFooterH)};
-    if (id < FirstPeer) {
+    if (id < FirstPeer && id != ShareBtn) {
         RECT cardClip{0, px(82) - scrollY, client.right, int(std::lround(pxf(82.0f + currentCardH))) - scrollY};
         if (!IntersectRect(&clip, &clip, &cardClip)) {
             SetRectEmpty(&out);
@@ -248,7 +255,7 @@ public:
             *ppv = static_cast<IRawElementProviderSimple *>(this);
         } else if (riid == __uuidof(IRawElementProviderFragment)) {
             *ppv = static_cast<IRawElementProviderFragment *>(this);
-        } else if (riid == __uuidof(IInvokeProvider) && staticId_ != DirCode) {
+        } else if (riid == __uuidof(IInvokeProvider) && !isTextId(staticId_)) {
             *ppv = static_cast<IInvokeProvider *>(this);
         } else if (riid == __uuidof(IToggleProvider) && isToggleId(staticId_)) {
             *ppv = static_cast<IToggleProvider *>(this);
@@ -267,7 +274,7 @@ public:
     }
     HRESULT STDMETHODCALLTYPE GetPatternProvider(PATTERNID patternId, IUnknown **pRetVal) override {
         if (!pRetVal) return E_POINTER;
-        if (patternId == UIA_InvokePatternId && staticId_ != DirCode) {
+        if (patternId == UIA_InvokePatternId && !isTextId(staticId_)) {
             *pRetVal = static_cast<IInvokeProvider *>(this);
             AddRef();
             return S_OK;
@@ -302,7 +309,7 @@ public:
             break;
         case UIA_IsKeyboardFocusablePropertyId:
             pRetVal->vt = VT_BOOL;
-            pRetVal->boolVal = controls[id].enabled && id != DirCode ? VARIANT_TRUE : VARIANT_FALSE;
+            pRetVal->boolVal = controls[id].enabled && !isTextId(id) ? VARIANT_TRUE : VARIANT_FALSE;
             break;
         case UIA_HasKeyboardFocusPropertyId:
             pRetVal->vt = VT_BOOL;
@@ -390,7 +397,7 @@ public:
     HRESULT STDMETHODCALLTYPE SetFocus() override {
         int id = resolveId();
         if (id < 0) return UIA_E_ELEMENTNOTAVAILABLE;
-        if (id == DirCode) return UIA_E_INVALIDOPERATION;
+        if (isTextId(id)) return UIA_E_INVALIDOPERATION;
         if (!controls[id].enabled) return UIA_E_ELEMENTNOTENABLED;
         ::SetFocus(root_->hwnd());
         focused = id;

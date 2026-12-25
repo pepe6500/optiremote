@@ -182,6 +182,12 @@ LRESULT handlePanelAppMessage(HWND w, UINT msg, WPARAM a, LPARAM b) {
         }
         return 0;
     }
+    case lockForShare:
+        lockPanelForShare();
+        return kPanelLocked;
+    case shareEnded:
+        refresh();
+        return 0;
     case triggerManualUpdateCheck:
         startUpdateCheck(true);
         return 0;

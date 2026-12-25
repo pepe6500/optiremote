@@ -425,6 +425,8 @@ LRESULT CALLBACK vddProc(HWND w, UINT msg, WPARAM a, LPARAM b) {
 }
 
 void openVddDialog() {
+    if (model.shareActive)
+        return;
     if (dialogs.vddWindow) {
         SetForegroundWindow(dialogs.vddWindow);
         return;
@@ -445,7 +447,7 @@ void openVddDialog() {
 // --- Software Update ---
 
 void startUpdateCheck(bool manual) {
-    if (dialogs.updateCheckBusy || dialogs.updateApplyBusy ||
+    if (model.shareActive || dialogs.updateCheckBusy || dialogs.updateApplyBusy ||
         model.updateState == "downloading" || model.updateState == "verifying" || model.updateState == "installing")
         return;
     dialogs.updateCheckBusy = true;

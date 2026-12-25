@@ -2,6 +2,7 @@
 
 #include "DirectCode.h"
 #include "PanelInternal.h"
+#include "PanelShare.h"
 #include "SmallContainers.h"
 #include <thread>
 
