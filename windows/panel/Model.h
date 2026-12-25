@@ -34,6 +34,7 @@ struct Snapshot {
     bool reachable = false, login = false, remoteUnlock = false, writeFailed = false;
     bool directEnabled = false;
     int directPort = 7444;
+    int directDevices = 0;
     std::wstring directError;
     std::vector<DirectAddress> directAddresses;
     std::string language = tv::i18n::detectSystemLanguage();
@@ -159,6 +160,7 @@ inline Snapshot fetch(std::optional<bool> setting) {
     if (auto d = status["direct"]; d.isObject()) {
         s.directEnabled = d.boolean("enabled", false);
         s.directPort = d.i32("port", 7444);
+        s.directDevices = d.i32("deviceCount", 0);
         s.directError = wide(d.str("error"));
         d["addresses"].forEachArray([&](tv::JsonVal a) {
             if (!a.isObject()) return;

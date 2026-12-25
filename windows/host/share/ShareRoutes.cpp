@@ -215,7 +215,18 @@ void registerShareRoutes(http::Server& srv, HostState& state) {
         if (allow && updateRunning(state)) {
             return replyCode(res, 409, "share-updating", "OptiRemote is being updated.");
         }
-        if (!state.share.decide(doc.root().str("window"), doc.root().str("request"), allow)) {
+        const auto decide = [&](bool yes) {
+            return state.share.decide(doc.root().str("window"), doc.root().str("request"), yes);
+        };
+        // The guest can read this PC's screen and files, so from here on there is no passcode to
+        // find, on disk either. Nobody is paired between these two steps.
+        std::lock_guard changing(state.pairing.changing);
+        std::string err;
+        if (allow && !removeCodeHeld(state, &err)) {
+            decide(false);
+            return replyError(res, err.empty() ? "Could not put the passcode away." : err, 500);
+        }
+        if (!decide(allow)) {
             return replyCode(res, 409, "share-gone", "This request is no longer open.");
         }
         replyEmpty(res);
@@ -278,6 +289,7 @@ void tickShare(HostState& state) {
     }
     state.share.tick(connected);
     dropEndedGuests(state);
+    ensureCode(state);  // after a share there is a new passcode
 }
 
 } // namespace tv::host_detail

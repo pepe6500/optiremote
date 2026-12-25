@@ -280,8 +280,9 @@ void paintVddDialog(HWND w) {
     DeleteDC(mem);
     EndPaint(w, &ps);
 }
+} // namespace
 
-void drawVddButton(const DRAWITEMSTRUCT &d) {
+void drawDialogButton(const DRAWITEMSTRUCT &d, bool primary) {
     ensureD2D();
     if (!theme.d2dRT) return;
     RECT r = d.rcItem;
@@ -296,7 +297,6 @@ void drawVddButton(const DRAWITEMSTRUCT &d) {
     theme.d2dRT->SetTransform(D2D1::Matrix3x2F::Identity());
     theme.d2dRT->Clear(d2dColor(theme.card));
 
-    bool primary = (d.CtlID == VddInstall);
     bool hot = (d.hwndItem == hotButton);
     bool pressed = (d.itemState & ODS_SELECTED) != 0;
     bool enabled = !(d.itemState & ODS_DISABLED);
@@ -316,11 +316,17 @@ void drawVddButton(const DRAWITEMSTRUCT &d) {
     theme.d2dRT->EndDraw();
 
     BitBlt(d.hDC, r.left, r.top, bw, bh, mem, 0, 0, SRCCOPY);
+    if ((d.itemState & ODS_FOCUS) && !(d.itemState & ODS_NOFOCUSRECT)) {
+        RECT focus = r;
+        InflateRect(&focus, -px(4), -px(4));
+        DrawFocusRect(d.hDC, &focus);
+    }
     SelectObject(mem, oldBmp);
     DeleteObject(bmp);
     DeleteDC(mem);
 }
 
+namespace {
 void layoutVddControls(HWND w, int s) {
     auto dpx = [s](int n) { return MulDiv(n, s * theme.textScale, 9600); };
     RECT cr{};
@@ -375,7 +381,7 @@ LRESULT CALLBACK vddProc(HWND w, UINT msg, WPARAM a, LPARAM b) {
         paintVddDialog(w);
         return 0;
     case WM_DRAWITEM:
-        drawVddButton(*(DRAWITEMSTRUCT *)b);
+        drawDialogButton(*(DRAWITEMSTRUCT *)b, LOWORD(a) == VddInstall);
         return TRUE;
     case WM_COMMAND: {
         int id = LOWORD(a), code = HIWORD(a);

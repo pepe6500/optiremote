@@ -11,6 +11,7 @@ import { installTransfer } from './transfer.js';
 import { installMobileUI } from './mobile-ui.js';
 import { installPanels } from './panels.js';
 import { availableFps, measureViewerTier } from './stream-fps.js';
+import { codeFromLink, whenSeen } from './code-link.js';
 import { codeFromText, createGuest } from './guest.js';
 import { createGuestView } from './guest-view.js';
 import { $, initOverlay } from './overlay.js';
@@ -690,14 +691,22 @@ function startViewer() {
     });
   }
 
-  const openShareLink = () => guest.start(location.hash, () => {
+  const clearLink = () => {
     // The status asked for before this page knew who is visiting belongs to nobody now.
     window.__trStatusFetch = window.__trInitialStatus = null;
     history.replaceState(null, '', location.pathname);
-  });
-  window.addEventListener('hashchange', openShareLink);
+  };
+  const openLink = async () => {
+    const code = codeFromLink(location.hash);
+    if (!code) return guest.start(location.hash, clearLink);
+    clearLink();
+    await whenSeen();
+    await overlay.signInWith(code);
+    return true;
+  };
+  window.addEventListener('hashchange', openLink);
   window.addEventListener('popstate', () => {
-    if (!location.hash.startsWith('#share=')) load();
+    if (!/^#(share|code)=/.test(location.hash)) load();
   });
   window.addEventListener('pagehide', () => {
     beginSelection();
@@ -718,7 +727,7 @@ function startViewer() {
     syncFullscreenButton();
     if (panel.open) panels.closePanel();
   });
-  openShareLink().then((isShareLink) => {
-    if (!isShareLink) load();
+  openLink().then((isLink) => {
+    if (!isLink) load();
   });
 }

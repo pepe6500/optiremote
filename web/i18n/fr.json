@@ -23,6 +23,8 @@
   "conn.authPlaceholder": "Jeton d’accès",
   "conn.connect": "Se connecter",
   "conn.badToken": "Jeton incorrect.",
+  "conn.codeWrong": "Ce code est erroné ou déjà utilisé. Saisissez celui que le PC affiche maintenant.",
+  "conn.codePaused": "Ce PC est en cours de partage. Ajoutez cet appareil une fois le partage terminé.",
   "conn.switchDirection": "Déconnecter et basculer",
   "conn.cancel": "Annuler",
   "conn.reconnect": "Se reconnecter",

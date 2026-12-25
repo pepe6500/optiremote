@@ -74,6 +74,7 @@ enum ID {
     DirCopyAiBtn = 33,
     ShareBtn = 34,
     ShareEndBtn = 35,
+    DirDevicesBtn = 36,
     StatusLabel, SectionLabel, HostLabel, HintLabel, DirectTitle, DirectSubtitle, NoInterface, DirCodeLabel, DirCode,
     PeersTitle, EmptyLabel, ShareLockName, ShareLockNote, FirstPeer
 };
@@ -193,6 +194,7 @@ UINT showPopupMenu(HWND owner, int screenX, int screenY, const std::vector<Popup
 LRESULT CALLBACK portProc(HWND w, UINT msg, WPARAM a, LPARAM b);
 void openPortPopover();
 void applyPortFromPopover();
+void drawDialogButton(const DRAWITEMSTRUCT &d, bool primary);
 LRESULT CALLBACK vddProc(HWND w, UINT msg, WPARAM a, LPARAM b);
 void openVddDialog();
 void startUpdateCheck(bool manual);

@@ -39,6 +39,8 @@ struct Request {
     Fields headers, params;
     // Set by the pre-routing handler when the caller is a temporary-share guest; empty for everyone else.
     mutable std::string guest;
+    // Likewise the paired device that sent this over Direct Network.
+    mutable std::string device;
     bool has_header(std::string_view key) const;
     std::string get_header_value(std::string_view key) const;
     bool has_param(const std::string& key) const { return params.contains(key); }

@@ -23,6 +23,8 @@
   "conn.authPlaceholder": "액세스 토큰",
   "conn.connect": "연결",
   "conn.badToken": "토큰이 올바르지 않습니다.",
+  "conn.codeWrong": "코드가 틀렸거나 이미 쓰였습니다. PC에 지금 보이는 코드를 입력하세요.",
+  "conn.codePaused": "지금 이 PC를 공유하고 있어 새 기기를 더할 수 없습니다. 공유가 끝난 뒤 다시 하세요.",
   "conn.switchDirection": "연결 해제 후 전환",
   "conn.cancel": "취소",
   "conn.reconnect": "다시 연결",

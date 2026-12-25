@@ -669,6 +669,23 @@ export function initOverlay({
     $('sourceLink').hidden = false;
   }
 
+  const signedIn = async () => {
+    $('authToken').value = '';
+    showConnection(t('conn.connecting'));
+    await load();
+  };
+  // With the code of a link or QR code, as if it had been typed.
+  const signInWith = async (token) => {
+    showConnection(t('conn.connecting'));
+    try {
+      await api('/api/auth', 'POST', { token });
+      await signedIn();
+    } catch (error) {
+      passwordMode = false;
+      showAuth(error.message);
+    }
+  };
+
   $('authForm').onsubmit = async (event) => {
     event.preventDefault();
     // Same text, same bytes: Korean typed on a Mac and on Windows can differ otherwise.
@@ -683,9 +700,7 @@ export function initOverlay({
     try {
       if (passwordMode) await api('/api/auth/password', 'POST', { password: token });
       else await api('/api/auth', 'POST', { token });
-      $('authToken').value = '';
-      showConnection(t('conn.connecting'));
-      await load();
+      await signedIn();
     } catch (error) {
       if (passwordMode) {
         $('authToken').value = '';
@@ -738,6 +753,7 @@ export function initOverlay({
     clearSlowConnect,
     startSlowConnectDiag,
     showAuth,
+    signInWith,
     subscribeRtcStats,
     getLatestRtcStats,
   };

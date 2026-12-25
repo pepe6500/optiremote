@@ -343,8 +343,12 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
         writeUpdateStatus(payload.addObj("update"), updateSnap);
         // The passcode, link and QR stay out of sight while a guest can look at this PC's windows.
         const auto shareView = hostLocal ? state.share.view() : share::OwnerView{};
-        writeDirectStatus(payload.addObj("direct"), directCfgSnap, directErrSnap,
-                          hostLocal && shareView.phase != share::Phase::Active);
+        auto direct = payload.addObj("direct");
+        writeDirectStatus(direct, directCfgSnap, directErrSnap, hostLocal && shareView.phase != share::Phase::Active);
+        if (hostLocal) {
+            std::lock_guard lock(mutex);
+            direct.set("deviceCount", static_cast<int>(state.pairing.book.devices.size()));
+        }
         if (hostLocal) writeShareState(payload.addObj("share"), state, shareView);
         writeLanList(payload.addArr("lan"), localLans);
         if (!cachedPeers.empty()) {
@@ -721,14 +725,7 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
     });
     auto serveIndexHtml = [&, web, isDirect, buildStatusDoc](const Req& r, Res& res) {
         // The start page carries the host status inline, so it needs the password too.
-        bool allowInline = !isDirect && passwordSatisfied(state, r);
-        if (isDirect && r.guest.empty()) {
-            std::string tok;
-            { std::lock_guard lock(mutex); tok = directCfg.token; }
-            auto sc = res.headers.find("Set-Cookie");
-            bool bootstrapped = (sc != res.headers.end() && sc->second.find("Max-Age=0") == std::string::npos);
-            allowInline = bootstrapped || isDirectCookieValid(r, tok);
-        }
+        const bool allowInline = isDirect ? !r.device.empty() : passwordSatisfied(state, r);
         if (allowInline && r.method == "GET") {
             std::string html = readSmallFile(fs::join(web, L"index.html"));
             auto pos = html.find("<script");

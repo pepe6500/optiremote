@@ -7,7 +7,7 @@ namespace {
 
 std::vector<int> visibleInteractiveIds() {
     std::vector<int> ids{TabTailscale, TabDirect, WinMinBtn, WinCloseBtn, ShareBtn, ShareLockName, ShareEndBtn, Copy, TsOpenConsole,
-                         TsCopyAiBtn, DirPortPill, DirToggle, DirCopyAiBtn, DirCode, DirAddrCombo, DirCopyBtn, DirResetBtn};
+                         TsCopyAiBtn, DirPortPill, DirToggle, DirCopyAiBtn, DirCode, DirAddrCombo, DirCopyBtn, DirResetBtn, DirDevicesBtn};
     for (int id = FirstPeer; id < int(controls.size()); ++id) ids.push_back(id);
     ids.insert(ids.end(), {FooterVersion, RemoteUnlock, Login});
     std::erase_if(ids, [](int id) { return id < 0 || id >= int(controls.size()) || !controls[id].visible; });
@@ -45,6 +45,7 @@ std::wstring automationIdFor(int id) {
     case DirToggle:     return L"DirToggle";
     case DirCopyBtn:    return L"DirCopyBtn";
     case DirResetBtn:   return L"DirResetBtn";
+    case DirDevicesBtn: return L"DirDevicesBtn";
     case DirPortPill:   return L"DirPortPill";
     case DirAddrCombo:  return L"DirAddrCombo";
     case DirCode:       return L"DirCode";

@@ -1,4 +1,5 @@
 #include "BrowserSelect.h"
+#include "DeviceWindow.h"
 #include "PanelState.h"
 #include "WinFs.h"
 
@@ -629,6 +630,7 @@ void activate(int id) {
         sendDirectAction(doc.dump());
         return;
     }
+    case DirDevicesBtn: openDevicesWindow(); return;
     case Login: {
         pending = !model.login;
         settingsBusy = true;

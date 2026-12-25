@@ -23,6 +23,8 @@
   "conn.authPlaceholder": "访问口令",
   "conn.connect": "连接",
   "conn.badToken": "访问口令不正确。",
+  "conn.codeWrong": "代码有误或已被使用。请输入电脑上当前显示的代码。",
+  "conn.codePaused": "此电脑正在共享，暂时无法添加新设备。请在共享结束后重试。",
   "conn.switchDirection": "断开并切换控制",
   "conn.cancel": "取消",
   "conn.reconnect": "重新连接",

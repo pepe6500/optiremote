@@ -23,6 +23,8 @@
   "conn.authPlaceholder": "アクセストークン",
   "conn.connect": "接続",
   "conn.badToken": "トークンが正しくありません。",
+  "conn.codeWrong": "コードが間違っているか、使用済みです。PC に今表示されているコードを入力してください。",
+  "conn.codePaused": "この PC は現在共有中のため、新しいデバイスを追加できません。共有が終わってからもう一度お試しください。",
   "conn.switchDirection": "切断して切り替え",
   "conn.cancel": "キャンセル",
   "conn.reconnect": "再接続",

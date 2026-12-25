@@ -181,6 +181,17 @@ constexpr char kEnBlob[] =
     "Sharing has ended.\0"
     "Could not start sharing. Check that OptiRemote is running and try again in a moment.\0"
     "The OptiRemote window is not responding. Close it, then allow again.\0"
+    "Devices ({count})\0"
+    "Signed-in Devices\0"
+    "These devices connect without a code. A removed device is cut off at once and needs a new code.\0"
+    "Connected now\0"
+    "Last used {time}\0"
+    "Remove\0"
+    "Remove All\0"
+    "Remove “{name}”? It is cut off at once and needs a new code to come back.\0"
+    "Remove every device? All of them are cut off at once and need a new code to come back.\0"
+    "No device has signed in yet.\0"
+    "Could not change the list. Try again.\0"
     "Enabled, but no active network connection was found.\0"
     "Could not load devices. Press F5 to try again.\0"
     "The clipboard is busy. Please try again.\0"
@@ -321,7 +332,18 @@ constexpr char kZhHansBlob[] =
     "访客已离开，共享已结束。\0"
     "共享已结束。\0"
     "无法开始共享。请确认 OptiRemote 正在运行，然后稍后重试。\0"
-    "OptiRemote 窗口没有响应。请关闭它，然后再次允许。\0";
+    "OptiRemote 窗口没有响应。请关闭它，然后再次允许。\0"
+    "设备 ({count})\0"
+    "已登录的设备\0"
+    "这些设备无需连接代码即可连接。移除后会立即断开，再次连接需要新的代码。\0"
+    "正在连接\0"
+    "上次使用 {time}\0"
+    "移除\0"
+    "全部移除\0"
+    "要移除“{name}”吗？它会立即断开，再次连接需要新的代码。\0"
+    "要移除所有设备吗？它们会立即断开，再次连接需要新的代码。\0"
+    "还没有设备登录。\0"
+    "无法更改列表。请重试。\0";
 
 constexpr char kZhHantBlob[] =
     "OptiRemote\0"
@@ -451,7 +473,18 @@ constexpr char kZhHantBlob[] =
     "訪客已離開，共享已結束。\0"
     "共享已結束。\0"
     "無法開始共享。請確認 OptiRemote 正在執行，然後稍後再試。\0"
-    "OptiRemote 視窗沒有回應。請關閉它，然後再次允許。\0";
+    "OptiRemote 視窗沒有回應。請關閉它，然後再次允許。\0"
+    "裝置 ({count})\0"
+    "已登入的裝置\0"
+    "這些裝置不需連線代碼即可連線。移除後會立即中斷，再次連線需要新的代碼。\0"
+    "正在連線\0"
+    "上次使用 {time}\0"
+    "移除\0"
+    "全部移除\0"
+    "要移除「{name}」嗎？它會立即中斷，再次連線需要新的代碼。\0"
+    "要移除所有裝置嗎？它們會立即中斷，再次連線需要新的代碼。\0"
+    "還沒有裝置登入。\0"
+    "無法變更清單。請再試一次。\0";
 
 constexpr char kJaBlob[] =
     "OptiRemote\0"
@@ -581,7 +614,18 @@ constexpr char kJaBlob[] =
     "ゲストが退出したため、共有を終了しました。\0"
     "共有を終了しました。\0"
     "共有を開始できませんでした。OptiRemote が起動しているか確認し、しばらくしてからもう一度お試しください。\0"
-    "OptiRemote のウィンドウが応答していません。閉じてからもう一度許可してください。\0";
+    "OptiRemote のウィンドウが応答していません。閉じてからもう一度許可してください。\0"
+    "デバイス ({count})\0"
+    "登録済みデバイス\0"
+    "これらのデバイスはコードなしで接続できます。削除するとすぐに切断され、再接続には新しいコードが必要です。\0"
+    "接続中\0"
+    "最終使用 {time}\0"
+    "削除\0"
+    "すべて削除\0"
+    "「{name}」を削除しますか？すぐに切断され、再接続には新しいコードが必要です。\0"
+    "すべてのデバイスを削除しますか？すぐに切断され、再接続には新しいコードが必要です。\0"
+    "登録済みのデバイスはまだありません。\0"
+    "一覧を変更できませんでした。もう一度お試しください。\0";
 
 constexpr char kKoBlob[] =
     "OptiRemote\0"
@@ -711,7 +755,18 @@ constexpr char kKoBlob[] =
     "손님이 나가 공유를 끝냈습니다.\0"
     "공유를 끝냈습니다.\0"
     "공유를 시작하지 못했습니다. OptiRemote가 켜져 있는지 확인하고 잠시 뒤 다시 해 보세요.\0"
-    "OptiRemote 창이 응답하지 않습니다. 창을 닫고 다시 허용하세요.\0";
+    "OptiRemote 창이 응답하지 않습니다. 창을 닫고 다시 허용하세요.\0"
+    "기기 ({count})\0"
+    "인증된 기기\0"
+    "이 기기들은 코드 없이 접속합니다. 지우면 연결이 바로 끊기고, 다시 쓰려면 새 접속 코드가 필요합니다.\0"
+    "지금 연결됨\0"
+    "마지막 접속 {time}\0"
+    "지우기\0"
+    "모두 지우기\0"
+    "“{name}” 기기를 지울까요? 연결이 바로 끊기고, 다시 쓰려면 새 접속 코드가 필요합니다.\0"
+    "모든 기기를 지울까요? 연결이 바로 끊기고, 다시 쓰려면 새 접속 코드가 필요합니다.\0"
+    "아직 인증된 기기가 없습니다.\0"
+    "목록을 바꾸지 못했습니다. 다시 시도하세요.\0";
 
 constexpr char kDeBlob[] =
     "OptiRemote\0"
@@ -841,7 +896,18 @@ constexpr char kDeBlob[] =
     "Der Gast ist gegangen. Die Freigabe ist beendet.\0"
     "Die Freigabe ist beendet.\0"
     "Die Freigabe konnte nicht gestartet werden. Prüfe, ob OptiRemote läuft, und versuche es gleich noch einmal.\0"
-    "Das OptiRemote-Fenster reagiert nicht. Schließe es und lasse den Zugriff dann erneut zu.\0";
+    "Das OptiRemote-Fenster reagiert nicht. Schließe es und lasse den Zugriff dann erneut zu.\0"
+    "Geräte ({count})\0"
+    "Angemeldete Geräte\0"
+    "Diese Geräte verbinden sich ohne Code. Ein entferntes Gerät wird sofort getrennt und braucht einen neuen Code.\0"
+    "Jetzt verbunden\0"
+    "Zuletzt benutzt {time}\0"
+    "Entfernen\0"
+    "Alle entfernen\0"
+    "„{name}“ entfernen? Das Gerät wird sofort getrennt und braucht danach einen neuen Code.\0"
+    "Alle Geräte entfernen? Sie werden sofort getrennt und brauchen danach einen neuen Code.\0"
+    "Noch kein Gerät ist angemeldet.\0"
+    "Die Liste konnte nicht geändert werden. Versuche es erneut.\0";
 
 constexpr char kFrBlob[] =
     "OptiRemote\0"
@@ -971,7 +1037,18 @@ constexpr char kFrBlob[] =
     "L’invité est parti. Le partage est terminé.\0"
     "Le partage est terminé.\0"
     "Impossible de démarrer le partage. Vérifiez qu’OptiRemote est lancé, puis réessayez dans un instant.\0"
-    "La fenêtre OptiRemote ne répond pas. Fermez-la, puis autorisez à nouveau.\0";
+    "La fenêtre OptiRemote ne répond pas. Fermez-la, puis autorisez à nouveau.\0"
+    "Appareils ({count})\0"
+    "Appareils connus\0"
+    "Ces appareils se connectent sans code. Un appareil supprimé est aussitôt déconnecté et a besoin d’un nouveau code.\0"
+    "Connecté\0"
+    "Dernier accès {time}\0"
+    "Supprimer\0"
+    "Tout supprimer\0"
+    "Supprimer « {name} » ? Il est aussitôt déconnecté et aura besoin d’un nouveau code.\0"
+    "Supprimer tous les appareils ? Ils sont aussitôt déconnectés et auront besoin d’un nouveau code.\0"
+    "Aucun appareil pour l’instant.\0"
+    "Impossible de modifier la liste. Réessayez.\0";
 
 constexpr char kEsBlob[] =
     "OptiRemote\0"
@@ -1101,7 +1178,18 @@ constexpr char kEsBlob[] =
     "El invitado se fue. Ya no se comparte este PC.\0"
     "Ya no se comparte este PC.\0"
     "No se pudo empezar a compartir. Comprueba que OptiRemote esté abierto e inténtalo de nuevo en un momento.\0"
-    "La ventana de OptiRemote no responde. Ciérrala y vuelve a permitir el acceso.\0";
+    "La ventana de OptiRemote no responde. Ciérrala y vuelve a permitir el acceso.\0"
+    "Dispositivos ({count})\0"
+    "Dispositivos registrados\0"
+    "Estos dispositivos se conectan sin código. Si quitas uno, se desconecta al instante y necesita un código nuevo.\0"
+    "Conectado ahora\0"
+    "Último uso {time}\0"
+    "Quitar\0"
+    "Quitar todos\0"
+    "¿Quitar «{name}»? Se desconecta al instante y necesitará un código nuevo.\0"
+    "¿Quitar todos los dispositivos? Se desconectan al instante y necesitarán un código nuevo.\0"
+    "Aún no hay dispositivos registrados.\0"
+    "No se pudo cambiar la lista. Inténtalo de nuevo.\0";
 
 constexpr char kPtBlob[] =
     "OptiRemote\0"
@@ -1231,7 +1319,18 @@ constexpr char kPtBlob[] =
     "O convidado saiu. O compartilhamento terminou.\0"
     "O compartilhamento terminou.\0"
     "Não foi possível iniciar o compartilhamento. Verifique se o OptiRemote está aberto e tente de novo em instantes.\0"
-    "A janela do OptiRemote não responde. Feche-a e permita novamente.\0";
+    "A janela do OptiRemote não responde. Feche-a e permita novamente.\0"
+    "Dispositivos ({count})\0"
+    "Dispositivos registrados\0"
+    "Estes dispositivos se conectam sem código. Ao remover um, ele é desconectado na hora e precisa de um novo código.\0"
+    "Conectado agora\0"
+    "Último uso {time}\0"
+    "Remover\0"
+    "Remover todos\0"
+    "Remover “{name}”? Ele é desconectado na hora e vai precisar de um novo código.\0"
+    "Remover todos os dispositivos? Eles são desconectados na hora e vão precisar de um novo código.\0"
+    "Nenhum dispositivo registrado ainda.\0"
+    "Não foi possível alterar a lista. Tente novamente.\0";
 
 struct LocaleBlob {
     const char* data;

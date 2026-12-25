@@ -9,6 +9,9 @@ struct HostTestOptions {
     std::wstring webDirOverride;
     std::wstring transferDirectory;
     std::wstring localKeyPath;
+    // Loads and stores the Direct Network settings as the program does, in the folder given to
+    // settings::useFolderForTest().
+    bool keepSettings = false;
     std::function<void(int)> listening;
 };
 bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow = nullptr, const char* testOutput = nullptr,

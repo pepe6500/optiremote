@@ -122,6 +122,11 @@ static void drawControl(int id) {
         COLORREF edge = !enabled ? line : hot ? muted : line;
         fillRoundRect(0.0f, 0.0f, float(bw), float(bh), pxf(8.0f), fill, edge, 1.0f, 1.0f);
         drawRotateIcon(float(bw) * 0.5f, float(bh) * 0.5f, enabled ? ink : muted);
+    } else if (id == DirDevicesBtn) {
+        fillRoundRect(0.0f, 0.0f, float(bw), float(bh), pxf(8.0f), !enabled ? bg : pressed ? tint : hot ? btnHover : card,
+                      enabled && hot ? muted : line, 1.0f, 1.0f);
+        drawText(controls[id].text, fmtSemiBold.Get(), pxf(6.0f), 0.0f, float(bw) - pxf(12.0f), float(bh), enabled ? ink : muted,
+                 DWRITE_TEXT_ALIGNMENT_CENTER);
     } else if (id == StatusLabel) {
         auto text = controls[StatusLabel].text;
         float tw = measureTextWidth(text, fmtSemiBold.Get());
@@ -606,7 +611,7 @@ void paint() {
                                             pxf(82 + cardH)-scrollY), D2D1_ANTIALIAS_MODE_ALIASED);
         for (int id : {HostLabel, HintLabel, Copy, QR, TsOpenConsole, TsCopyAiBtn, DirectTitle, DirToggle,
                        DirectSubtitle, DirCopyAiBtn, DirPortPill, DirCodeLabel, DirCode, DirAddrCombo, NoInterface, DirCopyBtn, DirResetBtn,
-                       DirQrBtn, ShareLockName, ShareLockNote, ShareEndBtn})
+                       DirDevicesBtn, DirQrBtn, ShareLockName, ShareLockNote, ShareEndBtn})
             drawControl(id);
         rt->PopAxisAlignedClip();
         drawControl(PeersTitle);

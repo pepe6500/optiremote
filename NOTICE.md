@@ -46,6 +46,9 @@ OptiRemote was first named KeyTail.
 - While the viewer is sending input, and for ten seconds after, the Windows host asks an NVIDIA GPU that it encodes on
   for full clocks. This uses more power during that time and is not done on battery (`windows/host/media/GpuBoost.*`).
 - LAN mode (Direct Network), which does not ask for that password, is never turned on by itself.
+- On Windows, a LAN mode code lets in one device, once, and is then replaced. Each device gets a key of its own, and
+  the PC has a list of devices to remove them from (`windows/host/Pairing.*`, `windows/panel/DeviceWindow.*`,
+  `web/code-link.js`). The viewer keeps that key instead of the code.
 - The hosts no longer ask upstream's server for updates. The Windows host and the viewer look for new versions in the
   releases of this repository instead, and only install what is signed with this fork's own key
   (`windows/host/updater/SignedUpdate.*`, `viewer/windows/Update.*`, `scripts/sign-update.ps1`). The macOS and Linux

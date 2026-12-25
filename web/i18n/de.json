@@ -23,6 +23,8 @@
   "conn.authPlaceholder": "Zugriffstoken",
   "conn.connect": "Verbinden",
   "conn.badToken": "Ungültiges Token.",
+  "conn.codeWrong": "Dieser Code ist falsch oder schon verwendet. Gib den Code ein, den der PC jetzt anzeigt.",
+  "conn.codePaused": "Dieser PC wird gerade freigegeben. Füge dieses Gerät hinzu, wenn die Freigabe beendet ist.",
   "conn.switchDirection": "Trennen und wechseln",
   "conn.cancel": "Abbrechen",
   "conn.reconnect": "Erneut verbinden",

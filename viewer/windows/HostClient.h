@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <winhttp.h>
 #include <atomic>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -23,19 +24,26 @@ struct RemoteStatus {
 };
 
 // Talks to a host's HTTP API exactly as its web page does, so every check the host makes on a browser applies here.
-// What the host returns after a login stays in this object's memory and is gone with it. Calls block.
+// What the host returns after a login stays in this object's memory; only key() is meant to be kept. Calls block, one
+// at a time.
 class HostClient {
 public:
     explicit HostClient(Address address);
     const Address& address() const { return address_; }
 
-    enum class Result { Ok, NeedCode, NeedPassword, PasswordNotSet, Wrong, Limited, Refused, Unreachable };
+    // Paused: the host adds no new devices right now, because someone else is using it for a while.
+    enum class Result { Ok, NeedCode, NeedPassword, PasswordNotSet, Wrong, Limited, Paused, Refused, Unreachable };
     // detail: what the host or Windows said, for the person to read. Never contains what was typed.
     Result status(RemoteStatus& out, std::string& detail);
     // secret is wiped before this returns.
     Result login(Result needed, std::wstring& secret, std::string& detail);
     Result offer(const std::string& json, std::string& sessionId, std::string& sdp, std::string& detail);
     void end(const std::string& sessionId);
+
+    // What this computer shows a LAN mode host instead of a code: the host's cookie. Empty if there is none. A host up
+    // to 0.5.1 hands out the code itself, and a newer one exchanges that for a key.
+    const std::string& key() const;
+    void setKey(std::string key);
 
 private:
     struct Close {
@@ -51,8 +59,11 @@ private:
     Reply request(const wchar_t* method, const std::string& path, const std::string* body);
     Result failure(const Reply& reply, std::string& detail) const;
 
+    void keepCookies(HINTERNET request);
+
     Address address_;
     Handle session_, connection_;
+    std::map<std::string, std::string> cookies_;
 };
 
 std::string narrow(std::wstring_view s);

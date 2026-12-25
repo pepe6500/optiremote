@@ -168,7 +168,8 @@ private:
     void removeRecent();
 
     void startFromDialog();
-    void startConnect(std::shared_ptr<Secret> typed = std::make_shared<Secret>(), std::string savedCode = {});
+    void startConnect(std::shared_ptr<Secret> typed = std::make_shared<Secret>(), Saved saved = {});
+    void keepKey(const SignIn& in);
     void finished(std::unique_ptr<Outcome> outcome);
     void ended(Stream::End why);
     void dropStream();
@@ -189,7 +190,7 @@ private:
     HFONT font_ = nullptr;
     RecentHosts recent_{recentHostsFile()};
     std::shared_ptr<HostClient> client_;
-    std::string protectedCode_; // of the code typed for client_
+    std::string protectedKey_; // the one client_ shows, as it is in the list
     Address streamAddress_;
     std::thread worker_;
     std::unique_ptr<Stream> stream_;
@@ -348,7 +349,7 @@ void App::removeRecent() {
     if (busy_ || index < 0 || size_t(index) >= recent_.list().size()) return;
     const Address gone = recent_.list()[size_t(index)].address;
     const bool saved = recent_.forget(gone);
-    if (client_ && client_->address() == gone) protectedCode_.clear();
+    if (client_ && client_->address() == gone) client_.reset(); // its key is gone too
     say(saved ? L"" : tr(L"목록 파일을 바꾸지 못했습니다. 지운 항목이 다시 보일 수 있습니다.", L"Could not change the list file. The entry may come back."));
     SetDlgItemTextW(dialog_, kSecret, L"");
     SetDlgItemTextW(dialog_, kAddress, L"");
@@ -441,7 +442,7 @@ void App::startFromDialog() {
     if (!typedAddress(address)) return say(tr(L"주소를 확인해 주세요.", L"Check the address."));
     if (!client_ || client_->address() != address) {
         client_ = std::make_shared<HostClient>(address);
-        protectedCode_.clear();
+        protectedKey_.clear();
     }
     auto typed = std::make_shared<Secret>();
     typed->text.resize(300);
@@ -451,21 +452,22 @@ void App::startFromDialog() {
     h265Broken_ = false;
     displayId_ = narrow(options_.display);
     const RecentHost* known = recent_.find(address);
-    startConnect(std::move(typed), known ? known->protectedCode : std::string());
+    if (known && protectedKey_.empty()) protectedKey_ = known->protectedKey;
+    startConnect(std::move(typed), known ? Saved{known->protectedKey, known->protectedCode} : Saved{});
 }
 
-// The saved code comes only from startFromDialog: reconnecting by itself must not repeat a code that may be wrong.
-void App::startConnect(std::shared_ptr<Secret> typed, std::string savedCode) {
+// What was saved comes only from startFromDialog: reconnecting by itself must not repeat a code that may be wrong.
+void App::startConnect(std::shared_ptr<Secret> typed, Saved saved) {
     busy_ = true;
     updateUntil_ = 0;
     say(tr(L"접속하는 중...", L"Connecting..."));
     EnableWindow(GetDlgItem(dialog_, IDOK), FALSE);
     const double localHz = refreshRateOf(video_);
     const bool h265 = options_.h265 && !h265Broken_, h264 = options_.h264;
-    later([this, client = client_, typed = std::move(typed), savedCode = std::move(savedCode), localHz, h265, h264, wanted = displayId_, fps = options_.fps]() mutable {
+    later([this, client = client_, typed = std::move(typed), saved = std::move(saved), localHz, h265, h264, wanted = displayId_, fps = options_.fps]() mutable {
         using R = HostClient::Result;
         auto out = std::make_unique<Outcome>();
-        out->result = signIn(*client, typed->text, savedCode, *out);
+        out->result = signIn(*client, typed->text, saved, *out);
         if (out->result == R::Ok && out->status.displays.empty()) { out->result = R::Refused; out->detail = "No display"; }
         if (out->result == R::Ok) {
             const auto& all = out->status.displays;
@@ -493,16 +495,24 @@ void App::startConnect(std::shared_ptr<Secret> typed, std::string savedCode) {
     });
 }
 
+// At once, whatever became of the connection: the code that got a key does not work again.
+void App::keepKey(const SignIn& in) {
+    if (in.keyRejected) recent_.forgetSecret(client_->address(), std::exchange(protectedKey_, {}));
+    if (!in.rejectedCode.empty()) recent_.forgetSecret(client_->address(), in.rejectedCode);
+    if (in.protectedKey.empty()) return;
+    protectedKey_ = in.protectedKey;
+    recent_.remember(client_->address(), in.status.name, protectedKey_, time(nullptr));
+}
+
 void App::finished(std::unique_ptr<Outcome> o) {
     using R = HostClient::Result;
     busy_ = false;
     EnableWindow(GetDlgItem(dialog_, IDOK), TRUE);
+    keepKey(*o);
     if (closing_) {
         if (o->stream) { o->stream.reset(); later([client = client_, id = o->sessionId] { client->end(id); }); }
         return;
     }
-    if (!o->protectedCode.empty()) protectedCode_ = std::move(o->protectedCode);
-    if (!o->rejectedCode.empty()) recent_.forgetCode(client_->address(), o->rejectedCode);
     if (o->result == R::Ok) {
         streamAddress_ = client_->address();
         stream_ = std::move(o->stream);
@@ -516,15 +526,24 @@ void App::finished(std::unique_ptr<Outcome> o) {
     if (retries_ > 0 && (o->result == R::Unreachable || o->result == R::Limited)) return ended(Stream::Lost);
     const std::wstring detail = widen(o->detail);
     switch (o->result) {
-    case R::NeedCode: backToDialog(tr(L"호스트에 보이는 6자리 코드를 입력해 주세요.", L"Enter the 6-character code shown on the host."), true); break;
+    case R::NeedCode:
+        backToDialog(o->keyRejected ? tr(L"호스트가 이 PC를 더 이상 알지 못합니다. 호스트에 보이는 6자리 코드를 입력해 주세요.",
+                                         L"The host no longer knows this PC. Enter the 6-character code shown on the host.")
+                                    : tr(L"호스트에 보이는 6자리 코드를 입력해 주세요.", L"Enter the 6-character code shown on the host."), true);
+        break;
     case R::NeedPassword: backToDialog(tr(L"호스트의 원격 비밀번호를 입력해 주세요.", L"Enter the host's remote password."), true); break;
     case R::PasswordNotSet: backToDialog(tr(L"호스트에 원격 비밀번호가 아직 없습니다. 호스트에서 먼저 정해 주세요.", L"The host has no remote password yet. Set one there first.")); break;
     case R::Wrong:
-        backToDialog(o->rejectedCode.empty() ? tr(L"코드나 비밀번호가 맞지 않습니다.", L"The code or password is wrong.")
+        backToDialog(o->rejectedCode.empty() ? tr(L"코드나 비밀번호가 맞지 않습니다. 코드는 한 번 쓰면 바뀌니 호스트에 지금 보이는 것을 입력해 주세요.",
+                                                L"The code or password is wrong. A code changes once it is used, so enter the one the host shows now.")
                                              : tr(L"저장된 코드가 맞지 않아 지웠습니다. 호스트에 보이는 새 6자리 코드를 입력해 주세요.",
                                                   L"The saved code is wrong, so it was removed. Enter the new 6-character code shown on the host."), true);
         break;
     case R::Limited: backToDialog(tr(L"시도가 너무 많습니다. 잠시 뒤에 다시 해 주세요. ", L"Too many attempts. Try again later. ") + detail); break;
+    case R::Paused:
+        backToDialog(tr(L"호스트가 임시 공유 중이라 새 기기를 더할 수 없습니다. 공유가 끝난 뒤 다시 해 주세요.",
+                        L"The host is being shared right now and adds no new devices. Try again after that ends."), true);
+        break;
     case R::Unreachable: backToDialog(tr(L"호스트에 연결할 수 없습니다. ", L"Cannot reach the host. ") + detail); break;
     default: backToDialog(tr(L"호스트가 거절했습니다. ", L"The host refused. ") + detail); break;
     }
@@ -661,7 +680,7 @@ LRESULT App::videoMessage(UINT m, WPARAM w, LPARAM l) {
         title();
         input_.setSender(stream_.get());
         updateCapture();
-        if (first && client_->address() == streamAddress_) recent_.remember(streamAddress_, status_.name, protectedCode_, time(nullptr));
+        if (first && client_->address() == streamAddress_) recent_.remember(streamAddress_, status_.name, protectedKey_, time(nullptr));
         return 0;
     }
     case Stream::kEnded: if (ours) ended(Stream::End(w)); return 0;
@@ -755,6 +774,7 @@ int App::run() {
     if (worker_.joinable()) worker_.join();
     while (PeekMessageW(&m, nullptr, kOutcome, kOutcome, PM_REMOVE)) { // a connection that came through while closing
         std::unique_ptr<Outcome> late(reinterpret_cast<Outcome*>(m.lParam));
+        keepKey(*late);
         if (sessionId_.empty()) sessionId_ = late->sessionId;
     }
     if (client_) client_->end(sessionId_);

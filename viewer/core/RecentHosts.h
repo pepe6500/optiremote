@@ -12,7 +12,8 @@ struct RecentHost {
     Address address;
     std::string name;
     int64_t connectedAt = 0;   // seconds since 1970
-    std::string protectedCode; // from protectCode(), never the code itself; empty if there is none
+    // From protectSecret(), never the key or code itself; empty if there is none. The code is from a viewer up to 0.5.1.
+    std::string protectedKey, protectedCode;
 };
 
 // The hosts connected to before, latest first, one entry for each address. Every change reads the file again first,
@@ -26,11 +27,11 @@ public:
     const RecentHost* find(const Address& address) const;
 
     // These return false if the file could not be written.
-    // An empty protectedCode keeps the one the entry has.
-    bool remember(const Address& address, std::string_view name, const std::string& protectedCode, int64_t now);
+    // An empty protectedKey keeps what the entry has. A new one takes the place of an old code too.
+    bool remember(const Address& address, std::string_view name, const std::string& protectedKey, int64_t now);
     bool forget(const Address& address);
-    // Only if the entry still has this one: another viewer may have stored a newer one.
-    bool forgetCode(const Address& address, const std::string& protectedCode);
+    // Forgets this key or code, and only if the entry still has it: another viewer may have stored a newer one.
+    bool forgetSecret(const Address& address, const std::string& protectedSecret);
 
 private:
     void reload();

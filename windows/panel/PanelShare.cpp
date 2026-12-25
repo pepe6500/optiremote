@@ -1,4 +1,5 @@
 #include "PanelShare.h"
+#include "DeviceWindow.h"
 #include "PanelState.h"
 #include "WinFs.h"
 
@@ -27,6 +28,7 @@ void endShareFromPanel() {
 
 void lockPanelForShare() {
     lockedUntil = GetTickCount64() + kLockSettleMs;
+    closeDevicesWindow();
     if (portWindow && IsWindow(portWindow)) DestroyWindow(portWindow);
     if (vddWindow && IsWindow(vddWindow) && !vddBusy) DestroyWindow(vddWindow);
     model.shareActive = true;

@@ -23,6 +23,8 @@
   "conn.authPlaceholder": "存取權杖",
   "conn.connect": "連線",
   "conn.badToken": "存取權杖不正確。",
+  "conn.codeWrong": "代碼有誤或已被使用。請輸入電腦上目前顯示的代碼。",
+  "conn.codePaused": "此電腦正在共享，暫時無法新增裝置。請在共享結束後再試。",
   "conn.switchDirection": "中斷並切換控制",
   "conn.cancel": "取消",
   "conn.reconnect": "重新連線",

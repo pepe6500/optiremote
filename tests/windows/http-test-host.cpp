@@ -5,7 +5,7 @@
 #include <iostream>
 #include <thread>
 int wmain(int argc, wchar_t** argv) {
-    if (argc != 3 && argc != 4) return 2;
+    if (argc < 3 || argc > 5) return 2;
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     RoInitialize(RO_INIT_MULTITHREADED);
     std::atomic_bool quitting = false;
@@ -13,7 +13,11 @@ int wmain(int argc, wchar_t** argv) {
     options.webDirOverride = argv[1];
     options.transferDirectory = argv[2];
     tv::settings::useFolderForTest(argv[2]);
-    if (argc == 4) options.localKeyPath = argv[3];
+    if (argc >= 4) options.localKeyPath = argv[3];
+    if (argc == 5) {
+        tv::settings::useFolderForTest(argv[4]);
+        options.keepSettings = true;
+    }
     options.listening = [](int port) { std::cout << port << std::endl; };
     std::thread input([&] { std::string line; std::getline(std::cin, line); quitting = true; });
     std::string err;

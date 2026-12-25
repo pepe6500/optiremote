@@ -1,3 +1,4 @@
+#include "DeviceWindow.h"
 #include "PanelState.h"
 
 namespace panel_ui {
@@ -46,7 +47,7 @@ std::optional<QrCode> qr;
 
 static std::vector<int> focusOrder() {
     std::vector<int> order{TabTailscale, TabDirect, WinMinBtn, WinCloseBtn, ShareBtn, ShareEndBtn, Copy, TsOpenConsole,
-                           TsCopyAiBtn, DirPortPill, DirToggle, DirCopyAiBtn, DirAddrCombo, DirCopyBtn, DirResetBtn};
+                           TsCopyAiBtn, DirPortPill, DirToggle, DirCopyAiBtn, DirAddrCombo, DirCopyBtn, DirResetBtn, DirDevicesBtn};
     for (int id = FirstPeer; id < int(controls.size()); ++id) order.push_back(id);
     order.insert(order.end(), {FooterVersion, RemoteUnlock, Login});
     return order;
@@ -543,7 +544,7 @@ int runPanel(HINSTANCE instance, std::wstring_view argStr, int show) {
             beginDiscovery();
             continue;
         }
-        if (!(portWindow && IsDialogMessageW(portWindow, &msg)) &&
+        if (!devicesWindowTakes(&msg) && !(portWindow && IsDialogMessageW(portWindow, &msg)) &&
             !(vddWindow && IsDialogMessageW(vddWindow, &msg))) {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);

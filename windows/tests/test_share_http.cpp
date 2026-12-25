@@ -1,15 +1,12 @@
 // The temporary share over HTTP, with the same route registration the program uses: who gets in,
 // what a guest may call, what this PC's own API refuses meanwhile, and that the end really cuts.
-#include <winsock2.h>
-#include <ws2tcpip.h>
+#include "RawHttp.h"
 #include "HostInternal.h"
 #include "SettingsStore.h"
 #include "share/GuestPolicy.h"
 #include "share/ShareRoutes.h"
 #include <algorithm>
 #include <atomic>
-#include <cstdio>
-#include <cstdlib>
 #include <string>
 #include <thread>
 #include <vector>
@@ -17,66 +14,11 @@
 using namespace tv;
 using namespace tv::host_detail;
 
-#define CHECK(cond)                                                                                \
-    do {                                                                                           \
-        if (!(cond)) {                                                                             \
-            std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);                   \
-            std::exit(1);                                                                          \
-        }                                                                                          \
-    } while (0)
-
 namespace {
-using Headers = std::vector<std::pair<std::string, std::string>>;
-struct Reply {
-    int status = 0;
-    std::string headers, body;
-    bool has(std::string_view text) const { return body.find(text) != std::string::npos; }
-    std::string code() const { return JsonDoc::parse(body).root().str("code"); }
-    std::string str(const char* key) const { return JsonDoc::parse(body).root().str(key); }
-    // The value of our guest cookie, and the whole line for its flags.
-    std::string cookieLine() const {
-        const size_t at = headers.find("Set-Cookie: tr_guest=");
-        if (at == std::string::npos) return {};
-        return headers.substr(at, headers.find('\r', at) - at);
-    }
-    std::string ticket() const {
-        const std::string line = cookieLine();
-        if (line.empty()) return {};
-        return line.substr(21, line.find(';') - 21);
-    }
-};
+using namespace rawhttp;
 
-Reply send(int port, const std::string& method, const std::string& path, const std::string& host,
-           const Headers& extra = {}, const std::string& body = {}) {
-    Reply out;
-    SOCKET fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    CHECK(fd != INVALID_SOCKET);
-    sockaddr_in addr{};
-    addr.sin_family = AF_INET;
-    addr.sin_port = htons(static_cast<uint16_t>(port));
-    inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
-    CHECK(connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0);
-    std::string req = method + " " + path + " HTTP/1.1\r\nHost: " + host + "\r\nConnection: close\r\n";
-    for (const auto& [k, v] : extra) req += k + ": " + v + "\r\n";
-    if (method == "POST") req += "Content-Length: " + std::to_string(body.size()) + "\r\n";
-    req += "\r\n" + body;
-    size_t sent = 0;
-    while (sent < req.size()) {
-        const int n = ::send(fd, req.data() + sent, static_cast<int>(req.size() - sent), 0);
-        if (n <= 0) break;
-        sent += static_cast<size_t>(n);
-    }
-    std::string raw;
-    char buf[4096];
-    for (int n; (n = recv(fd, buf, sizeof(buf), 0)) > 0;) raw.append(buf, static_cast<size_t>(n));
-    closesocket(fd);
-    const size_t sep = raw.find("\r\n\r\n");
-    if (sep == std::string::npos) return out;
-    out.headers = raw.substr(0, sep + 2);
-    out.body = raw.substr(sep + 4);
-    out.status = std::atoi(out.headers.c_str() + out.headers.find(' ') + 1);
-    return out;
-}
+const std::string kOwnerKey(64, 'c');
+const std::string kOwnerCookie = "tr_direct=" + kOwnerKey;
 
 struct Fixture {
     HostState state;
@@ -96,6 +38,8 @@ struct Fixture {
         state.net.ip = "127.0.0.1";
         state.directCfg.enabled = true;
         state.directCfg.token = "A3K9M7";
+        const auto today = int64_t(std::time(nullptr));
+        state.pairing.book.devices.push_back({"owner-phone", pairing::hashKey(kOwnerKey), "Owner phone", today, today, today});
         state.web = L".";
         state.available = [] {
             Display d{};
@@ -122,6 +66,7 @@ struct Fixture {
         registerCommonRoutes(localSrv, false, state);
         registerPasswordRoutes(localSrv, state, false);
         registerShareRoutes(localSrv, state);
+        registerPairingRoutes(localSrv, state);
         for (const char* path : {"/api/settings", "/api/direct"}) {
             localSrv.Post(path, [](const Req&, Res& res) { replyEmpty(res); });
         }
@@ -177,11 +122,15 @@ struct Fixture {
         const auto r = ask(create(minutes));
         CHECK(r.status == 200);
         CHECK(decide(true, window).status == 200);
-        return "tr_guest=" + r.ticket();
+        return "tr_guest=" + r.cookie("tr_guest");
     }
     void end() {
         CHECK(local("POST", "/api/share/end", "{}").status == 200);
         CHECK(!state.share.locked());
+    }
+    std::string code() {
+        std::lock_guard lock(state.mutex);
+        return state.directCfg.token;
     }
     std::string phase() { return local("GET", "/api/share").str("phase"); }
 
@@ -189,13 +138,11 @@ struct Fixture {
         auto s = std::make_shared<Session>(state.rtc, state.available().front(), 30, 5000000, false, nullptr, nullptr,
                                            guest.empty() ? nullptr : state.guestGuard);
         std::lock_guard lock(state.mutex);
-        state.sessions.emplace(id, Active{owner, "127.0.0.1", "client-" + id, true, s, guest});
+        state.sessions.emplace(id, Active{owner, "127.0.0.1", "client-" + id, true, s, guest, guest.empty() ? "owner-phone" : ""});
         return s;
     }
     std::string guestId(const std::string& cookie) { return state.share.guestFor(cookie.substr(9)); }
 };
-
-const std::string kOwnerCookie = "tr_direct=A3K9M7";
 
 void makingACode(Fixture& f) {
     CHECK(f.local("POST", "/api/share", "{\"minutes\":30}", false).status == 403);
@@ -246,12 +193,12 @@ void openingTheLinkDoesNothing(Fixture& f) {
 void approvalAndCookie(Fixture& f) {
     const auto code = f.create(15);
     const auto r = f.ask(code);
-    const auto line = r.cookieLine();
-    CHECK(r.ticket().size() == 64 && !r.has(r.ticket()));
+    const auto line = r.cookieLine("tr_guest");
+    CHECK(r.cookie("tr_guest").size() == 64 && !r.has(r.cookie("tr_guest")));
     CHECK(line.find("; HttpOnly; SameSite=Strict; Path=/; Max-Age=960") != std::string::npos);
     CHECK(line.find("Secure") == std::string::npos);
     CHECK(f.ask(code).code() == "share-code");
-    const std::string cookie = "tr_guest=" + r.ticket();
+    const std::string cookie = "tr_guest=" + r.cookie("tr_guest");
 
     // Waiting gives no rights at all.
     CHECK(f.visitor("GET", "/api/status", cookie).status == 401);
@@ -259,14 +206,14 @@ void approvalAndCookie(Fixture& f) {
     CHECK(f.visitor("GET", "/api/share/guest", cookie).str("state") == "requested");
     const auto seen = f.local("GET", "/api/share?window=" + f.window);
     CHECK(seen.str("guestName") == "Ann" && seen.str("via") == "lan");
-    CHECK(!seen.has(r.ticket()) && !seen.has("127.0.0.1"));
+    CHECK(!seen.has(r.cookie("tr_guest")) && !seen.has("127.0.0.1"));
 
     CHECK(f.decide(true, "").status == 409);
-    CHECK(f.decide(true, r.ticket()).status == 409);
+    CHECK(f.decide(true, r.cookie("tr_guest")).status == 409);
     CHECK(f.visitor("POST", "/api/share/decision", cookie, "{}").status == 401);
     CHECK(f.decide(true, f.window).status == 200);
     const auto active = f.visitor("GET", "/api/share/guest", cookie);
-    CHECK(active.str("state") == "active" && active.cookieLine().find("Max-Age=900") != std::string::npos);
+    CHECK(active.str("state") == "active" && active.cookieLine("tr_guest").find("Max-Age=900") != std::string::npos);
 
     const auto status = f.visitor("GET", "/api/status", cookie);
     CHECK(status.status == 200 && status.has("screen-1") && status.has("\"guest\""));
@@ -281,7 +228,7 @@ void approvalAndCookie(Fixture& f) {
     // Refused.
     const auto again = f.ask(f.create());
     CHECK(f.decide(false, f.window).status == 200);
-    CHECK(f.visitor("GET", "/api/share/guest", "tr_guest=" + again.ticket()).str("end") == "denied");
+    CHECK(f.visitor("GET", "/api/share/guest", "tr_guest=" + again.cookie("tr_guest")).str("end") == "denied");
     CHECK(f.phase() == "idle");
 }
 
@@ -303,7 +250,7 @@ void secureListener() {
     const std::string body = "{\"code\":\"" + code + "\",\"name\":\"Ann\"}";
     CHECK(send(port, "POST", "/api/share/request", "example.com", {{"Origin", "http://example.com"}}, body).status == 403);
     const auto r = send(port, "POST", "/api/share/request", "example.com", {{"Origin", "https://example.com"}}, body);
-    CHECK(r.status == 200 && r.cookieLine().ends_with("; Secure"));
+    CHECK(r.status == 200 && r.cookieLine("tr_guest").ends_with("; Secure"));
     CHECK(f.local("GET", "/api/share").str("via") == "internet");
     CHECK(send(port, "GET", "/anything", "example.com").status == 418);
     f.end();
@@ -358,7 +305,7 @@ void cookiesDoNotMix(Fixture& f) {
     CHECK(f.visitor("POST", "/api/auth/password", cookie, "{\"password\":\"whatever1\"}").code() == "guest-not-allowed");
     // The ticket is not the passcode, nor the other way round.
     CHECK(f.visitor("GET", "/api/status", "tr_direct=" + cookie.substr(9)).status == 401);
-    CHECK(f.visitor("GET", "/api/status", "tr_guest=A3K9M7").status == 401);
+    CHECK(f.visitor("GET", "/api/status", "tr_guest=" + kOwnerKey).status == 401);
     CHECK(f.visitor("GET", "/api/status", "tr_guest=").status == 401);
     // The owner on another device is not affected.
     const auto owner = f.visitor("GET", "/api/status", kOwnerCookie);
@@ -369,16 +316,18 @@ void cookiesDoNotMix(Fixture& f) {
 }
 
 void thisPcIsLockedMeanwhile(Fixture& f) {
-    CHECK(f.local("GET", "/api/status").has("A3K9M7"));
+    tickShare(f.state);
+    const auto shown = f.code();
+    CHECK(shown.size() == 6 && f.local("GET", "/api/status").has(shown));
     const auto code = f.create();
-    CHECK(f.local("GET", "/api/status").has("A3K9M7"));  // nobody else sees the screen yet
+    CHECK(f.local("GET", "/api/status").has(shown));  // nobody else sees the screen yet
     CHECK(f.ask(code).status == 200);
     CHECK(f.decide(true, f.window).status == 200);
 
     const auto status = f.local("GET", "/api/status");
-    CHECK(status.status == 200 && !status.has("A3K9M7") && !status.has("shareUrl") && !status.has("qrUrl"));
+    CHECK(status.status == 200 && !status.has(shown) && !status.has("shareUrl") && !status.has("qrUrl"));
     CHECK(status.has("\"active\"") && status.has("Ann"));
-    CHECK(!f.local("GET", "/").has("A3K9M7"));
+    CHECK(!f.local("GET", "/").has(shown) && f.code().empty());
     int refused = 0;
     f.localSrv.eachRoute([&](const std::string& method, std::string path) {
         if (!path.starts_with("/api/")) return;
@@ -396,9 +345,60 @@ void thisPcIsLockedMeanwhile(Fixture& f) {
     CHECK(f.visitor("POST", "/api/update/install", kOwnerCookie, "{}").status == 409);
 
     f.end();
-    CHECK(f.local("GET", "/api/status").has("A3K9M7"));
+    tickShare(f.state);
+    CHECK(f.code().size() == 6 && f.code() != shown && f.local("GET", "/api/status").has(f.code()));
     CHECK(f.local("POST", "/api/settings", "{}").status == 200);
     CHECK(f.local("POST", "/api/direct", "{}").status == 200);
+}
+
+// Nobody new gets in with the six-character code while a guest is in control, and the one the guest
+// may have seen is worth nothing afterwards.
+void noNewDevicesMeanwhile(Fixture& f) {
+    tickShare(f.state);
+    const auto before = f.code();
+    const std::string sent = "{\"token\":\"" + before + "\"}";
+    {
+        std::lock_guard lock(f.state.mutex);
+        f.state.pairing.book.oldCode = "B4L8N6";
+        f.state.pairing.book.oldCodeUntil = INT64_MAX;
+    }
+    const auto code = f.create();
+    CHECK(f.ask(code).status == 200 && f.code() == before);
+    // Nothing is handed over unless the code is gone from the disk as well.
+    f.state.pairing.store = [](const std::string&, const pairing::Book&, std::string*) { return false; };
+    CHECK(f.decide(true, f.window).status == 500 && !f.state.share.locked());
+    CHECK(f.code() == before && f.visitor("GET", "/api/device", "tr_direct=B4L8N6").status == 200);
+
+    std::string stored = "?", storedOld = "?";
+    f.state.pairing.store = [&](const std::string& now, const pairing::Book& book, std::string*) {
+        stored = now;
+        storedOld = book.oldCode;
+        return true;
+    };
+    const auto cookie = f.approve();
+    CHECK(f.code().empty() && stored.empty() && storedOld.empty());
+    for (const auto& typed : {sent, std::string("{\"token\":\"\"}"), std::string("{\"token\":\"WRONG1\"}")}) {
+        const auto r = f.visitor("POST", "/api/auth", {}, typed);
+        CHECK(r.status == 429 && r.code() == "code-paused" && !r.header("Retry-After").empty() && r.header("Set-Cookie").empty());
+    }
+    CHECK(f.visitor("GET", "/api/device", "tr_direct=B4L8N6").status == 401);
+    CHECK(f.visitor("GET", "/api/device", kOwnerCookie).status == 200);
+    tickShare(f.state);
+    CHECK(!resetCode(f.state, nullptr) && ensureCode(f.state) && f.code().empty() && f.state.share.locked());
+    f.end();
+    tickShare(f.state);
+    CHECK(f.code().size() == 6 && f.code() != before && stored == f.code());
+    CHECK(f.visitor("POST", "/api/auth", {}, sent).code() == "code-wrong");
+    const auto added = f.visitor("POST", "/api/auth", {}, "{\"token\":\"" + f.code() + "\"}");
+    CHECK(added.status == 200 && added.cookie("tr_direct").size() == 64);
+    f.state.pairing.store = nullptr;
+    // A guest that was turned down saw nothing, so the code stays.
+    const auto kept = f.code();
+    CHECK(f.ask(f.create()).status == 200 && f.decide(false, f.window).status == 200);
+    tickShare(f.state);
+    CHECK(f.code() == kept);
+    std::lock_guard lock(f.state.mutex);
+    f.state.authFailures = {};
 }
 
 void sessionsAreSeparateAndEnd(Fixture& f) {
@@ -452,7 +452,7 @@ void sessionsAreSeparateAndEnd(Fixture& f) {
     const auto lastId = f.guestId(last);
     guestSession = f.addSession("ffff", "guest:" + lastId, lastId);
     const auto left = f.visitor("POST", "/api/share/leave", last, "{}");
-    CHECK(left.status == 200 && left.cookieLine().find("Max-Age=0") != std::string::npos);
+    CHECK(left.status == 200 && left.cookieLine("tr_guest").find("Max-Age=0") != std::string::npos);
     CHECK(guestSession.expired() && f.phase() == "idle");
     std::lock_guard lock(f.state.mutex);
     f.state.sessions.clear();
@@ -507,6 +507,7 @@ int main() {
     everyRouteIsClosedUnlessListed(f);
     cookiesDoNotMix(f);
     thisPcIsLockedMeanwhile(f);
+    noNewDevicesMeanwhile(f);
     sessionsAreSeparateAndEnd(f);
     offersAskAgain(f);
     guessingIsLimited(f);

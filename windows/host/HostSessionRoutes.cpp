@@ -95,10 +95,10 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
     auto& lastSessionErrorAtMs = state.lastSessionErrorAtMs;
     auto& idleSince = state.idleSince;
     auto ownerOf = [isDirect](const Req& r) { return sessionOwner(r, isDirect); };
-    // Asked again at every step of an offer: the passcode may change or the share may end meanwhile.
+    // Asked again at every step of an offer: the device may be removed or the share may end meanwhile.
     auto directRefused = [&directCfg, &state](const Req& r) {
         if (!directCfg.enabled) return true;
-        return r.guest.empty() ? !isDirectCookieValid(r, directCfg.token) : !state.share.alive(r.guest);
+        return r.guest.empty() ? !deviceAliveLocked(state, r.device) : !state.share.alive(r.guest);
     };
     auto control = [&, ownerOf](const Req& r, Res& res){
         std::vector<std::shared_ptr<Session>> kicked;
@@ -213,7 +213,7 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
                 rejectStatus = 401;
                 rejectMsg = "Password required.";
             } else {
-                sessions.emplace(key, Active{owner, ip, clientId, isDirect, session, r.guest});
+                sessions.emplace(key, Active{owner, ip, clientId, isDirect, session, r.guest, r.device});
                 idleSince.reset();
             }
         }

@@ -1,4 +1,4 @@
-export const I18N_VERSION = '7ab65a31683c';
+export const I18N_VERSION = 'b1c398d978ad';
 
 export const SUPPORTED_LOCALES = [
   'en',
@@ -42,6 +42,8 @@ const EN_DICT = {
   "conn.authPlaceholder": "Access token",
   "conn.connect": "Connect",
   "conn.badToken": "Incorrect passcode.",
+  "conn.codeWrong": "This code is wrong or has been used. Enter the one the PC shows now.",
+  "conn.codePaused": "This PC is being shared right now. Add this device after that ends.",
   "conn.source": "Source code",
   "conn.basedOn": "Based on TailRemote by Lewis Orton. Not the official TailRemote.",
   "conn.passwordPrompt": "Enter this computer’s password",
@@ -470,6 +472,8 @@ export function localizeError(raw, code, status) {
   }
   if (code === 'password-required') return t('conn.passwordPrompt');
   if (code === 'password-not-set') return t('conn.passwordNotSet');
+  if (code === 'code-wrong') return t('conn.codeWrong');
+  if (code === 'code-paused') return t('conn.codePaused');
   if (code === 'session-locked') {
     return t('conn.sessionLocked');
   }

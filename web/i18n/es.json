@@ -23,6 +23,8 @@
   "conn.authPlaceholder": "Token de acceso",
   "conn.connect": "Conectar",
   "conn.badToken": "Token incorrecto.",
+  "conn.codeWrong": "Este código es incorrecto o ya se usó. Escribe el que muestra el PC ahora.",
+  "conn.codePaused": "Este PC se está compartiendo ahora. Añade este dispositivo cuando termine.",
   "conn.switchDirection": "Desconectar y cambiar",
   "conn.cancel": "Cancelar",
   "conn.reconnect": "Reconectar",

@@ -172,6 +172,19 @@ enum class Key {
     ShareFailed,
     SharePanelStuck,
 
+    // Devices that signed in to Direct Network
+    DirectDevicesBtnFmt, // "Devices ({count})"
+    PairedTitle,
+    PairedNote,
+    PairedConnected,
+    PairedLastUsedFmt,  // "Last used {time}"
+    PairedRemove,
+    PairedRemoveAll,
+    PairedRemoveAskFmt, // "Remove "{name}"? ..."
+    PairedRemoveAllAsk,
+    PairedEmpty,
+    PairedFailed,
+
     // English-only technical errors (non-English tables omit these and fall back to kEn)
     DirectStatusNoInterface,
     DevicesLoadFailed,

@@ -6,6 +6,7 @@ namespace viewer {
 namespace {
 
 constexpr size_t kMaxReply = 4 * 1024 * 1024;
+constexpr char kKeyCookie[] = "tr_direct";
 
 std::string systemMessage(DWORD code) {
     if (code == ERROR_WINHTTP_SECURE_FAILURE) return "TLS certificate is not trusted";
@@ -18,6 +19,13 @@ std::string systemMessage(DWORD code) {
 
 void wipe(std::string& s) { SecureZeroMemory(s.data(), s.size()); s.clear(); }
 void wipe(std::wstring& s) { SecureZeroMemory(s.data(), s.size() * sizeof(wchar_t)); s.clear(); }
+
+// The host's list of devices shows this name.
+std::string computerName() {
+    wchar_t name[MAX_COMPUTERNAME_LENGTH + 1];
+    DWORD n = ARRAYSIZE(name);
+    return GetComputerNameW(name, &n) ? narrow({name, n}) : std::string();
+}
 
 } // namespace
 
@@ -57,6 +65,36 @@ HostClient::HostClient(Address address) : address_(std::move(address)) {
     connection_.reset(WinHttpConnect(session_.get(), widen(address_.host).c_str(), INTERNET_PORT(address_.port), 0));
 }
 
+const std::string& HostClient::key() const {
+    static const std::string none;
+    const auto at = cookies_.find(kKeyCookie);
+    return at == cookies_.end() ? none : at->second;
+}
+
+void HostClient::setKey(std::string key) {
+    if (key.empty()) cookies_.erase(kKeyCookie);
+    else cookies_[kKeyCookie] = std::move(key);
+}
+
+// Every request goes to one host, so a name and a value are all there is to know about a cookie.
+void HostClient::keepCookies(HINTERNET request) {
+    for (DWORD index = 0;;) {
+        wchar_t text[2048];
+        DWORD size = sizeof(text);
+        if (!WinHttpQueryHeaders(request, WINHTTP_QUERY_SET_COOKIE, WINHTTP_HEADER_NAME_BY_INDEX, text, &size, &index)) {
+            if (GetLastError() == ERROR_INSUFFICIENT_BUFFER) { ++index; continue; } // no cookie of a host is that long
+            return;
+        }
+        const std::string line = narrow({text, size / sizeof(wchar_t)});
+        const std::string pair = line.substr(0, line.find(';'));
+        const size_t equals = pair.find('=');
+        if (equals == std::string::npos || !equals) continue;
+        const std::string name = pair.substr(0, equals), value = pair.substr(equals + 1);
+        if (value.empty() || line.find("Max-Age=0") != std::string::npos) cookies_.erase(name);
+        else cookies_[name] = value;
+    }
+}
+
 HostClient::Reply HostClient::request(const wchar_t* method, const std::string& path, const std::string* body) {
     Reply reply;
     auto failed = [&] { reply.status = 0; reply.error = systemMessage(GetLastError()); return reply; };
@@ -64,7 +102,15 @@ HostClient::Reply HostClient::request(const wchar_t* method, const std::string& 
     Handle r(WinHttpOpenRequest(connection_.get(), method, widen(path).c_str(), nullptr, WINHTTP_NO_REFERER,
                                 WINHTTP_DEFAULT_ACCEPT_TYPES, address_.https ? WINHTTP_FLAG_SECURE : 0));
     if (!r) return failed();
+    DWORD byHand = WINHTTP_DISABLE_COOKIES; // so that a kept key can be sent and a new one read
+    if (!WinHttpSetOption(r.get(), WINHTTP_OPTION_DISABLE_FEATURE, &byHand, sizeof(byHand))) return failed();
     std::wstring headers = L"Cache-Control: no-store\r\nOrigin: " + widen(address_.origin()) + L"\r\n";
+    if (!cookies_.empty()) {
+        headers += L"Cookie: ";
+        const wchar_t* between = L"";
+        for (const auto& [name, value] : cookies_) { headers += between + widen(name) + L'=' + widen(value); between = L"; "; }
+        headers += L"\r\n";
+    }
     if (body) headers += L"Content-Type: application/json\r\n";
     const DWORD size = body ? DWORD(body->size()) : 0;
     if (!WinHttpSendRequest(r.get(), headers.c_str(), DWORD(headers.size()), body ? const_cast<char*>(body->data()) : nullptr, size, size, 0) ||
@@ -73,6 +119,7 @@ HostClient::Reply HostClient::request(const wchar_t* method, const std::string& 
     DWORD value = 0, length = sizeof(value);
     WinHttpQueryHeaders(r.get(), WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, nullptr, &value, &length, nullptr);
     reply.status = int(value);
+    keepCookies(r.get());
     length = sizeof(value);
     if (WinHttpQueryHeaders(r.get(), WINHTTP_QUERY_RETRY_AFTER | WINHTTP_QUERY_FLAG_NUMBER, nullptr, &value, &length, nullptr)) reply.retryAfter = int(value);
     for (;;) {
@@ -92,12 +139,13 @@ HostClient::Result HostClient::failure(const Reply& reply, std::string& detail) 
     const auto root = doc.root();
     detail = root.isObject() ? root.str("error") : std::string();
     if (detail.empty()) detail = "HTTP " + std::to_string(reply.status);
+    const std::string code = root.isObject() ? root.str("code") : std::string();
+    if (code == "code-paused") return Result::Paused;
     if (reply.status == 429) {
         if (reply.retryAfter) detail += " (" + std::to_string(reply.retryAfter) + " s)";
         return Result::Limited;
     }
     if (reply.status != 401) return Result::Refused;
-    const std::string code = root.isObject() ? root.str("code") : std::string();
     return code == "password-required" ? Result::NeedPassword : code == "password-not-set" ? Result::PasswordNotSet : Result::NeedCode;
 }
 
@@ -144,9 +192,11 @@ HostClient::Result HostClient::login(Result needed, std::wstring& secret, std::s
     std::string quoted = jsonString(text);
     wipe(text);
     std::string body;
-    body.reserve(quoted.size() + 16); // as above: no copies
+    const std::string device = password ? std::string() : ",\"device\":" + jsonString(computerName());
+    body.reserve(quoted.size() + device.size() + 16); // as above: no copies
     body = password ? "{\"password\":" : "{\"token\":";
     body += quoted;
+    body += device;
     body += '}';
     wipe(quoted);
     const Reply reply = request(L"POST", password ? "/api/auth/password" : "/api/auth", &body);

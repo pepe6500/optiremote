@@ -133,6 +133,7 @@ add_library(host STATIC
   host/transfer/DropTargetProbe.cpp
   host/Host.cpp
   host/HostAuth.cpp
+  host/Pairing.cpp
   host/HostRoutes.cpp
   host/HostSessionRoutes.cpp
   host/share/Share.cpp
@@ -180,6 +181,7 @@ add_executable(TailRemote WIN32
   panel/PanelPopupMenu.cpp
   panel/PanelUia.cpp
   panel/PanelShare.cpp
+  panel/DeviceWindow.cpp
   panel/ShareWindow.cpp
   ../shared/MiniQr.c
   panel/app.manifest
@@ -192,7 +194,7 @@ add_executable(TailRemote WIN32
 )
 tv_add_version_rc(TailRemote "OptiRemote" "TailRemote" "TailRemote.exe")
 target_include_directories(TailRemote PRIVATE host panel installer ../shared)
-target_link_libraries(TailRemote PRIVATE host comctl32 d2d1 dwrite uiautomationcore userenv)
+target_link_libraries(TailRemote PRIVATE host comctl32 uxtheme d2d1 dwrite uiautomationcore userenv)
 
 add_executable(tailremote-cli host/cli/CliMain.c)
 tv_add_version_rc(tailremote-cli "OptiRemote CLI" "tailremote" "tailremote.com")
@@ -313,6 +315,10 @@ if(TAILREMOTE_BUILD_TESTS)
   target_link_libraries(test_share PRIVATE host)
   add_test(NAME test_share COMMAND test_share)
 
+  add_executable(test_pairing tests/test_pairing.cpp)
+  target_link_libraries(test_pairing PRIVATE host)
+  add_test(NAME test_pairing COMMAND test_pairing)
+
   add_executable(test_share_http tests/test_share_http.cpp)
   target_link_libraries(test_share_http PRIVATE host)
   add_test(NAME test_share_http COMMAND test_share_http)
@@ -322,7 +328,7 @@ if(TAILREMOTE_BUILD_TESTS)
   add_test(NAME test_wgc_seh COMMAND test_wgc_seh)
 
   if(MSVC)
-    foreach(_tv_test test_json test_capture_fit test_software_pipeline test_encoder_async test_transfer_path test_miniqr test_tailopus test_lzma_bcj test_wake_on_lan test_direct_network test_input test_tailnet_serve test_session_bitrate test_transfer_download test_privileged_boundaries test_password_auth test_peers_auth test_share test_share_http test_wgc_seh)
+    foreach(_tv_test test_json test_capture_fit test_software_pipeline test_encoder_async test_transfer_path test_miniqr test_tailopus test_lzma_bcj test_wake_on_lan test_direct_network test_input test_tailnet_serve test_session_bitrate test_transfer_download test_privileged_boundaries test_password_auth test_peers_auth test_share test_share_http test_pairing test_wgc_seh)
       target_compile_options(${_tv_test} PRIVATE /utf-8)
     endforeach()
   endif()

@@ -102,6 +102,8 @@ int main() {
 
     state.directCfg.enabled = true;
     state.directCfg.token = "A3K9M7";
+    const std::string directKey(64, 'c');
+    state.pairing.book.devices.push_back({"phone", pairing::hashKey(directKey), "Phone", time(nullptr), time(nullptr)});
 
     std::atomic<bool> trustedProxy{true};
     state.tailscaleProxyVerifier = [&](int, int) { return trustedProxy.load(); };
@@ -226,7 +228,7 @@ int main() {
         // 3. Direct Network authenticated request -> 403
         auto rDirectAuth = rawRequest(directPort, "GET", "/api/peers",
                                       "127.0.0.1:" + std::to_string(directPort),
-                                      {{"Cookie", "tr_direct=" + state.directCfg.token}});
+                                      {{"Cookie", "tr_direct=" + directKey}});
         if (rDirectAuth.status != 403) {
             std::fprintf(stderr, "FAIL: direct auth /api/peers status=%d\n", rDirectAuth.status);
             rc = 1;

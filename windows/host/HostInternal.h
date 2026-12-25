@@ -1,5 +1,6 @@
 #pragma once
 #include "DirectNetwork.h"
+#include "Pairing.h"
 #include "rtc/Session.h"
 #include "share/DesktopGuard.h"
 #include "share/Share.h"
@@ -27,6 +28,7 @@ struct Active {
     bool direct = false;
     std::shared_ptr<Session> session;
     std::string guest;  // which temporary-share guest it belongs to; empty for the owner's own sessions
+    std::string device; // which paired device it belongs to; empty outside Direct Network and for guests
 };
 using SessionMap = tv::FlatMap<std::string, Active>;
 struct AuthFailures {
@@ -45,7 +47,8 @@ struct HostState {
     std::mutex mutex;
     std::mutex displayModeMutex;
     Tailnet net;
-    DirectConfig directCfg;
+    DirectConfig directCfg;  // the token is changed by Pairing.cpp only
+    pairing::State pairing;
     std::string directError;
     std::string lastSessionError;
     std::string lastSessionErrorCode;
@@ -120,8 +123,16 @@ inline std::string sessionOwner(const Req& r, bool isDirect) {
     return isDirect ? directPeerIP(r) : peerIP(r);
 }
 bool extractCookie(const Req& req, std::string_view name, std::string& out);
+inline constexpr std::string_view kDirectCookie = "tr_direct";
+// Seconds until this address may try again, or 0. Call these with state.mutex held.
+int rateLimitRetryAfterLocked(AuthFailures& failures, const std::string& peer, std::chrono::steady_clock::time_point now);
+void recordAuthFailureLocked(AuthFailures& failures, const std::string& peer, std::chrono::steady_clock::time_point now);
+void clearAuthFailuresLocked(AuthFailures& failures, const std::string& peer);
+// The addresses that answer with the page itself.
+inline bool isStartPage(std::string_view path) {
+    return path == "/" || path == "/index.html" || path.starts_with("/display/");
+}
 bool checkBodyLimit(const Req& r, Res& res);
-bool isDirectCookieValid(const Req& req, const std::string& token);
 void registerTailnetAuth(http::Server& server, HostState& state);
 // True for this PC itself, or for a tailnet device that has entered the remote password.
 bool passwordSatisfied(HostState& state, const Req& r);

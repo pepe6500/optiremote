@@ -272,6 +272,11 @@ void layout() {
     putScrollable(NoInterface, 36, cardTop + 92 + dirBodyShift, std::min(260, width - 160), 20);
     putScrollable(DirCopyBtn, 36, cardTop + 127 + dirBodyShift, 116, 30);
     putScrollable(DirResetBtn, 160, cardTop + 127 + dirBodyShift, 34, 30);
+    {
+        const float scaleF = float(dpi * textScale) / 9600.0f;
+        const int devicesW = int(std::ceil(measureTextWidth(controls[DirDevicesBtn].text, fmtSemiBold.Get()) / scaleF)) + 24;
+        putScrollable(DirDevicesBtn, 202, cardTop + 127 + dirBodyShift, std::min(devicesW, width - 334), 30);
+    }
     putScrollable(DirQrBtn, width - 36 - 88, cardTop + 78 + dirBodyShift, 88, 88);
 
     layoutDevices();
@@ -488,6 +493,12 @@ void render(bool forceLayout) {
         invalidateControl(DirQrBtn);
     }
 
+    const std::wstring devices = tv::i18n::format(T(tv::i18n::Key::DirectDevicesBtnFmt), L"{count}", std::to_wstring(model.directDevices));
+    if (controls[DirDevicesBtn].text != devices) {
+        set(DirDevicesBtn, devices);
+        needLayout = true;
+    }
+
     const std::wstring code = currentDirectCode();
     set(DirCode, code);
     showIfChanged(DirCodeLabel, showExpanded && !code.empty());
@@ -501,6 +512,7 @@ void render(bool forceLayout) {
     showIfChanged(NoInterface, showExpanded && model.directAddresses.empty());
     showIfChanged(DirCopyBtn, showExpanded);
     showIfChanged(DirResetBtn, showExpanded);
+    showIfChanged(DirDevicesBtn, showExpanded && model.directDevices > 0);
     showIfChanged(DirQrBtn, showExpanded && directQr.has_value());
 
     enableIfChanged(DirToggle, model.reachable);
@@ -508,6 +520,7 @@ void render(bool forceLayout) {
     enableIfChanged(DirPortPill, model.reachable);
     enableIfChanged(DirCopyBtn, showExpanded && !share.empty());
     enableIfChanged(DirResetBtn, showExpanded && model.reachable);
+    enableIfChanged(DirDevicesBtn, showExpanded && model.reachable);
     enableIfChanged(DirQrBtn, showExpanded && directQr.has_value());
 
     if (model.directEnabled != c.directEnabled) {

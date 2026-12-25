@@ -176,10 +176,8 @@ DirectConfig loadDirectConfig() {
 
 bool saveDirectConfig(const DirectConfig& cfg, std::string* err) {
     return settings::update([&](MutJsonVal root) {
-        auto sub = root.addObj("directNetwork");
-        sub.set("enabled", cfg.enabled)
-           .set("port", cfg.port)
-           .set("token", cfg.token);
+        // The code beside them changes on its own (Pairing.cpp) and must not come back from a copy.
+        root.ensureObj("directNetwork").set("enabled", cfg.enabled).set("port", cfg.port);
     }, err);
 }
 

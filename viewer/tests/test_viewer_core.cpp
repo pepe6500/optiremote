@@ -392,19 +392,19 @@ void recentHosts() {
     {
         RecentHosts hosts(file); // latest first, as it was left
         CHECK(hosts.list().size() == 2 && hosts.list()[0].address == at("desk.example.ts.net") && hosts.list()[0].connectedAt == 200);
-        CHECK(hosts.list()[0].name == "\xED\x95\x9C\"\\" && hosts.list()[0].protectedCode.empty());
-        CHECK(hosts.list()[1].address == at("192.0.2.1") && hosts.list()[1].name == "First" && hosts.list()[1].protectedCode == "c2VhbGVk");
+        CHECK(hosts.list()[0].name == "\xED\x95\x9C\"\\" && hosts.list()[0].protectedKey.empty());
+        CHECK(hosts.list()[1].address == at("192.0.2.1") && hosts.list()[1].name == "First" && hosts.list()[1].protectedKey == "c2VhbGVk");
 
         CHECK(hosts.remember(at("http://192.0.2.1:7444"), "Renamed", "", 300)); // the same address, written another way
         CHECK(hosts.list().size() == 2 && hosts.list()[0].name == "Renamed" && hosts.list()[0].connectedAt == 300);
-        CHECK(hosts.list()[0].protectedCode == "c2VhbGVk"); // no new code: the old one stays
+        CHECK(hosts.list()[0].protectedKey == "c2VhbGVk"); // no new key: the old one stays
         CHECK(hosts.remember(at("192.0.2.1:7445"), "Other port", "", 400) && hosts.list().size() == 3);
         CHECK(hosts.remember(at("https://192.0.2.1:7444"), "Other scheme", "", 500) && hosts.list().size() == 4);
-        CHECK(hosts.find(at("192.0.2.1:7445"))->protectedCode.empty() && hosts.find(at("https://192.0.2.1:7444"))->protectedCode.empty());
+        CHECK(hosts.find(at("192.0.2.1:7445"))->protectedKey.empty() && hosts.find(at("https://192.0.2.1:7444"))->protectedKey.empty());
 
-        CHECK(hosts.forgetCode(at("192.0.2.1"), "b3RoZXI=") && hosts.find(at("192.0.2.1"))->protectedCode == "c2VhbGVk"); // not the one that failed
-        CHECK(hosts.forgetCode(at("192.0.2.1"), "c2VhbGVk") && hosts.find(at("192.0.2.1"))->protectedCode.empty());
-        CHECK(RecentHosts(file).find(at("192.0.2.1"))->protectedCode.empty() && hosts.list().size() == 4);
+        CHECK(hosts.forgetSecret(at("192.0.2.1"), "b3RoZXI=") && hosts.find(at("192.0.2.1"))->protectedKey == "c2VhbGVk"); // not the one that failed
+        CHECK(hosts.forgetSecret(at("192.0.2.1"), "c2VhbGVk") && hosts.find(at("192.0.2.1"))->protectedKey.empty());
+        CHECK(RecentHosts(file).find(at("192.0.2.1"))->protectedKey.empty() && hosts.list().size() == 4);
 
         CHECK(hosts.remember(at("192.0.2.1"), "First", "bmV3", 600));
         RecentHosts other(file); // a second viewer
@@ -415,7 +415,7 @@ void recentHosts() {
         std::string text(4096, '\0');
         text.resize(fread(text.data(), 1, text.size(), f));
         fclose(f);
-        CHECK(text.find("Ninth") != std::string::npos && text.find("bmV3") == std::string::npos); // the code went with it
+        CHECK(text.find("Ninth") != std::string::npos && text.find("bmV3") == std::string::npos); // the key went with it
 
         for (int i = 0; i < 12; ++i) CHECK(hosts.remember(at("host" + std::to_string(i)), std::string(63, 'n') + "\xED\x95\x9C", "", 1000 + i));
         CHECK(hosts.list().size() == RecentHosts::kMax && hosts.list()[0].address.host == "host11" && hosts.list()[7].address.host == "host4");
@@ -440,12 +440,25 @@ void recentHosts() {
     writeText(file.wstring() + L".tmp", good.substr(0, 20)); // the last viewer was stopped while writing
     {
         RecentHosts hosts(file);
-        CHECK(hosts.list().size() == 1 && hosts.list()[0].protectedCode == "c2VhbGVk");
+        CHECK(hosts.list().size() == 1 && hosts.list()[0].protectedCode == "c2VhbGVk"); // the list of a viewer up to 0.5.1
         FILE* f = _wfsopen(file.c_str(), L"rb", _SH_DENYRW); // another program is reading it
         CHECK(f && RecentHosts(file).list().empty());
         CHECK(!hosts.remember(at("desk"), "Desk", "", 9) && hosts.list().size() == 2); // kept in memory
         fclose(f);
         CHECK(RecentHosts(file).list().size() == 1 && !fs::exists(file.wstring() + L".tmp"));
+    }
+    {
+        RecentHosts hosts(file);
+        CHECK(hosts.remember(at("192.0.2.1"), "", "", 10)); // signed in without a word about a key: nothing is lost
+        CHECK(hosts.list()[0].name == "A" && hosts.list()[0].protectedCode == "c2VhbGVk" && hosts.list()[0].protectedKey.empty());
+        CHECK(hosts.remember(at("192.0.2.1"), "A", "a2V5", 11)); // the code got a key and is not needed any more
+        RecentHosts again(file);
+        CHECK(again.list().size() == 1 && again.list()[0].protectedCode.empty() && again.list()[0].protectedKey == "a2V5");
+    }
+    writeText(file, good);
+    {
+        RecentHosts hosts(file);
+        CHECK(hosts.forgetSecret(at("192.0.2.1"), "c2VhbGVk") && RecentHosts(file).list()[0].protectedCode.empty()); // a refused code
     }
     RecentHosts nowhere({});
     CHECK(!nowhere.remember(at("desk"), "Desk", "", 1) && nowhere.list().size() == 1);

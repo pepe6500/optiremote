@@ -50,6 +50,7 @@ void RecentHosts::reload() {
         if (hosts_.size() == kMax || !parseAddress(v.str("address"), h.address) || find(h.address)) return;
         h.name = shownName(v.str("name"));
         h.connectedAt = v.i64("connectedAt");
+        h.protectedKey = v.str("protectedKey");
         h.protectedCode = v.str("protectedCode");
         hosts_.push_back(std::move(h));
     });
@@ -62,6 +63,7 @@ bool RecentHosts::save() const {
     for (const RecentHost& h : hosts_) {
         auto entry = hosts.pushObj();
         entry.set("name", h.name).set("address", h.address.full()).set("connectedAt", h.connectedAt);
+        if (!h.protectedKey.empty()) entry.set("protectedKey", h.protectedKey);
         if (!h.protectedCode.empty()) entry.set("protectedCode", h.protectedCode);
     }
     const std::string text = doc.dump(true);
@@ -82,11 +84,12 @@ bool RecentHosts::save() const {
     return ok;
 }
 
-bool RecentHosts::remember(const Address& address, std::string_view name, const std::string& protectedCode, int64_t now) {
+bool RecentHosts::remember(const Address& address, std::string_view name, const std::string& protectedKey, int64_t now) {
     reload();
-    RecentHost h{address, shownName(name), now, protectedCode};
+    RecentHost h{address, shownName(name), now, protectedKey, {}};
     if (const RecentHost* old = find(address)) {
-        if (h.protectedCode.empty()) h.protectedCode = old->protectedCode;
+        if (h.name.empty()) h.name = old->name;
+        if (h.protectedKey.empty()) { h.protectedKey = old->protectedKey; h.protectedCode = old->protectedCode; }
         hosts_.erase(hosts_.begin() + (old - hosts_.data()));
     }
     hosts_.insert(hosts_.begin(), std::move(h));
@@ -100,10 +103,13 @@ bool RecentHosts::forget(const Address& address) {
     return save();
 }
 
-bool RecentHosts::forgetCode(const Address& address, const std::string& protectedCode) {
+bool RecentHosts::forgetSecret(const Address& address, const std::string& protectedSecret) {
     reload();
-    for (RecentHost& h : hosts_)
-        if (h.address == address && h.protectedCode == protectedCode) h.protectedCode.clear();
+    for (RecentHost& h : hosts_) {
+        if (h.address != address) continue;
+        if (h.protectedKey == protectedSecret) h.protectedKey.clear();
+        if (h.protectedCode == protectedSecret) h.protectedCode.clear();
+    }
     return save();
 }
 
