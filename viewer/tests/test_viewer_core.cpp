@@ -169,6 +169,8 @@ void statistics() {
     auto ko = [](const wchar_t* text, const wchar_t*) { return text; };
     CHECK(statsText(r, en) == L"H.265 · 2 fps · 12.0 Mbps · network RTT 2.1 ms\n"
                               L"Received→Present median 3.0 / max 9.0 ms · missed frames 1 · resent packets 4");
+    CHECK(statsText(r, en, 1) == L"H.265 · 2 fps · 12.0 Mbps\nRTT 2.1 · Present 3.0/9.0 ms");
+    CHECK(statsText(r, en, 2) == L"2 fps\nRTT 2.1 ms" && statsText(StatsRates{}, ko, 2) == L"- fps\n왕복 - ms");
     CHECK(statsText(StatsRates{}, ko) == L"H.264 · - fps · - Mbps · 네트워크 왕복 - ms\n"
                                          L"받기 끝→Present 가운데 - / 최대 - ms · 놓친 화면 - · 다시 받은 패킷 -");
 }
