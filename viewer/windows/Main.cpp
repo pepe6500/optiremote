@@ -266,9 +266,10 @@ private:
     bool soundAsked_ = false, soundBusy_ = false; // what the host was asked last, and whether its answer is still to come
     bool speakerStays_ = false;
     ClipboardLink::Problem clipboardProblem_ = ClipboardLink::Problem::None;
+    ULONGLONG clipboardSince_ = 0; // when it began to be sent
     POINT scroll_{}; // of a picture shown pixel for pixel
     ClipboardLink clipboard_{windowsClipboard(), [this](std::function<void()> work) { toWindow(std::move(work)); },
-                             {[this] { input_.holdPastes(); }, [this](ClipboardLink::Problem p) { clipboardSent(p); }, [this] { input_.refusePaste(false); }}};
+                             {[this] { clipboardSince_ = GetTickCount64(); input_.holdPastes(); }, [this](ClipboardLink::Problem p) { clipboardSent(p); }, [this] { input_.refusePaste(false); }}};
     Worker requests_;
 
     WINDOWPLACEMENT placement_{sizeof(placement_)};
@@ -1056,9 +1057,13 @@ void App::changeSpeaker() {
 
 void App::clipboardSent(ClipboardLink::Problem problem) {
     using P = ClipboardLink::Problem;
-    const bool waited = input_.pastes(problem == P::None);
+    const bool late = GetTickCount64() - clipboardSince_ > 5000; // whoever pressed the keys has moved on
+    const bool waited = input_.pastes(problem == P::None && !late);
     clipboardProblem_ = problem;
-    if (problem == P::None) return;
+    if (problem == P::None) {
+        if (waited && late) hint(tr(L"클립보드가 늦게 도착했습니다. 다시 붙여 넣어 주세요", L"The clipboard arrived late. Paste once more"));
+        return;
+    }
     if (waited || problem == P::TooLarge || problem == P::Refused) clipboardHint();
     // Otherwise the next paste would insert what was copied before that.
     input_.refusePaste(problem == P::Failed || (problem != P::Refused && !waited));
