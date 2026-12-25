@@ -28,6 +28,8 @@ LRESULT handlePanelTimer(HWND w, UINT_PTR timer) {
         KillTimer(w, 13);
         render();
     }
+    if (timer == 15)
+        copiedInternetAddress(false);
     if (timer == 11) {
         KillTimer(w, 11);
         copiedPeerDns.clear();
@@ -103,7 +105,7 @@ LRESULT handlePanelTimer(HWND w, UINT_PTR timer) {
         currentCardH = doneH ? targetCardH : (currentCardH + dh * alphaH);
         toggleAnim = doneT ? targetT : (toggleAnim + dt * alphaT);
 
-        float tabTarget = shareTab == ShareTab::Direct ? 1.f : 0.f;
+        float tabTarget = float(shareTab);
         bool doneTab = std::fabs(tabTarget - tabAnim) < .01f;
         tabAnim = doneTab ? tabTarget : tabAnim + (tabTarget - tabAnim) * alphaT;
         if (scrollY > maxContentScroll())
@@ -349,6 +351,9 @@ LRESULT handlePanelAppMessage(HWND w, UINT msg, WPARAM a, LPARAM b) {
         refresh();
         return 0;
     }
+    case internetDone:
+        finishInternetChange(b);
+        return 0;
     case serviceDone: {
         serviceBusy = false;
         if (!window || !IsWindow(w))

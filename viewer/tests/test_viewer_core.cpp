@@ -406,7 +406,9 @@ void recentHosts() {
         CHECK(hosts.forgetSecret(at("192.0.2.1"), "c2VhbGVk") && hosts.find(at("192.0.2.1"))->protectedKey.empty());
         CHECK(RecentHosts(file).find(at("192.0.2.1"))->protectedKey.empty() && hosts.list().size() == 4);
 
+        CHECK(hosts.keepMark(at("192.0.2.1"), "bWFyaw==") && hosts.keepMark(at("192.0.2.77"), "bWFyaw==") && !hosts.find(at("192.0.2.77")));
         CHECK(hosts.remember(at("192.0.2.1"), "First", "bmV3", 600));
+        CHECK(RecentHosts(file).find(at("192.0.2.1"))->protectedMark == "bWFyaw==" && RecentHosts(file).find(at("192.0.2.1"))->protectedKey == "bmV3");
         RecentHosts other(file); // a second viewer
         CHECK(other.remember(at("192.0.2.9"), "Ninth", "", 700));
         CHECK(hosts.forget(at("192.0.2.1")) && !hosts.find(at("192.0.2.1")) && hosts.find(at("192.0.2.9")));

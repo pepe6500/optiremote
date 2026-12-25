@@ -1,6 +1,7 @@
 #pragma once
 #include "HttpClient.h"
 #include "I18n.h"
+#include "InternetView.h"
 #include "SettingsStore.h"
 #include "Tailnet.h"
 #include <windows.h>
@@ -44,6 +45,7 @@ struct Snapshot {
     std::string updateCurrent, updateAvailable, updateNotes;
     double updateProgress = 0.0;
     std::vector<std::string> controllingPeerIds;
+    Internet internet;
     bool shareActive = false; // a guest is in control: codes and settings stay out of the window
     std::wstring shareGuest;
 };
@@ -183,6 +185,7 @@ inline Snapshot fetch(std::optional<bool> setting) {
         s.shareActive = share.str("phase") == "active";
         s.shareGuest = wide(share.str("guestName"));
     }
+    if (!s.shareActive) s.internet = readInternet(request(conn, L"/api/internet").root());
     s.reachable = true;
     return s;
 }

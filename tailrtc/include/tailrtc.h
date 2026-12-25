@@ -87,6 +87,17 @@ typedef struct tailrtc_stats_s {
 tailrtc_t *tailrtc_create(const tailrtc_config_t *config);
 
 /*
+ * Like tailrtc_create(), but binds an IPv4 socket to a free port from first_port
+ * to last_port, for hosts behind a router that forwards only those ports.
+ * With first_port 0 it is tailrtc_create(). When every port is taken it returns
+ * NULL and sets *ports_taken (may be NULL) to 1.
+ */
+tailrtc_t *tailrtc_create_in_range(const tailrtc_config_t *config,
+                                   uint16_t first_port,
+                                   uint16_t last_port,
+                                   int *ports_taken);
+
+/*
  * Stops the background I/O thread, closes the socket, and frees all resources.
  * Safe to call with NULL.
  */

@@ -163,9 +163,17 @@ add_library(host STATIC
   host/VirtualDisplay.cpp
   host/VirtualDisplayPackage.cpp
   ../shared/PasswordAuth.c
+  host/internet/Acme.cpp
+  host/internet/DnsProvider.cpp
+  host/internet/InternetAccess.cpp
+  host/internet/InternetGate.cpp
+  host/internet/PasswordCheck.cpp
+  host/internet/KeyVault.cpp
+  host/internet/TlsServer.cpp
+  host/internet/WebRequest.cpp
 )
 target_include_directories(host PUBLIC ../shared)
-target_link_libraries(host PUBLIC rtc winhttp wtsapi32 wintrust version setupapi cfgmgr32 newdev windowscodecs powrprof)
+target_link_libraries(host PUBLIC rtc winhttp dnsapi ncrypt secur32 wtsapi32 wintrust version setupapi cfgmgr32 newdev windowscodecs powrprof)
 
 add_executable(TailRemote WIN32
   host/Main.cpp
@@ -178,6 +186,9 @@ add_executable(TailRemote WIN32
   panel/PanelActions.cpp
   panel/PanelRender.cpp
   panel/PanelDialogs.cpp
+  panel/PanelInternet.cpp
+  panel/InternetDialog.cpp
+  panel/InternetView.cpp
   panel/PanelPopupMenu.cpp
   panel/PanelUia.cpp
   panel/PanelShare.cpp
@@ -219,6 +230,7 @@ target_link_libraries(TailRemote.Setup PRIVATE advapi32 kernel32 user32)
 option(TAILREMOTE_HTTP_TESTS "Build isolated raw TCP HTTP contract fixture" OFF)
 if(TAILREMOTE_HTTP_TESTS)
   add_executable(tailremote-http-test ../tests/windows/http-test-host.cpp Packaging/Icon.rc)
+  target_include_directories(tailremote-http-test PRIVATE tests)
   target_link_libraries(tailremote-http-test PRIVATE host)
 endif()
 
@@ -270,6 +282,11 @@ if(TAILREMOTE_BUILD_TESTS)
   target_include_directories(test_direct_code PRIVATE panel)
   add_test(NAME test_direct_code COMMAND test_direct_code)
 
+  add_executable(test_internet_view tests/test_internet_view.cpp panel/InternetView.cpp)
+  target_include_directories(test_internet_view PRIVATE panel)
+  target_link_libraries(test_internet_view PRIVATE host)
+  add_test(NAME test_internet_view COMMAND test_internet_view)
+
   add_executable(test_direct_network tests/test_direct_network.cpp)
   target_link_libraries(test_direct_network PRIVATE host)
   add_test(NAME test_direct_network COMMAND test_direct_network)
@@ -311,6 +328,26 @@ if(TAILREMOTE_BUILD_TESTS)
   target_link_libraries(test_peers_auth PRIVATE host)
   add_test(NAME test_peers_auth COMMAND test_peers_auth)
 
+  add_executable(test_internet_gate tests/test_internet_gate.cpp)
+  target_link_libraries(test_internet_gate PRIVATE host)
+  target_compile_definitions(test_internet_gate PRIVATE TV_WEB_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../web" TV_VERSION_TEXT="${TV_NUMERIC_VERSION}")
+  add_test(NAME test_internet_gate COMMAND test_internet_gate)
+
+  add_executable(test_internet_guest tests/test_internet_guest.cpp)
+  target_link_libraries(test_internet_guest PRIVATE host)
+  target_compile_definitions(test_internet_guest PRIVATE TV_WEB_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../web")
+  add_test(NAME test_internet_guest COMMAND test_internet_guest)
+
+  add_executable(test_internet_access tests/test_internet_access.cpp panel/InternetView.cpp)
+  target_include_directories(test_internet_access PRIVATE panel)
+  target_link_libraries(test_internet_access PRIVATE host)
+  target_compile_definitions(test_internet_access PRIVATE TV_WEB_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../web")
+  add_test(NAME test_internet_access COMMAND test_internet_access)
+
+  # Needs a running Pebble, so ctest does not run it. See tests/windows/pebble.ps1.
+  add_executable(test_acme_pebble tests/test_acme_pebble.cpp)
+  target_link_libraries(test_acme_pebble PRIVATE host)
+
   add_executable(test_share tests/test_share.cpp)
   target_link_libraries(test_share PRIVATE host)
   add_test(NAME test_share COMMAND test_share)
@@ -328,7 +365,7 @@ if(TAILREMOTE_BUILD_TESTS)
   add_test(NAME test_wgc_seh COMMAND test_wgc_seh)
 
   if(MSVC)
-    foreach(_tv_test test_json test_capture_fit test_software_pipeline test_encoder_async test_transfer_path test_miniqr test_tailopus test_lzma_bcj test_wake_on_lan test_direct_network test_input test_tailnet_serve test_session_bitrate test_transfer_download test_privileged_boundaries test_password_auth test_peers_auth test_share test_share_http test_pairing test_wgc_seh)
+    foreach(_tv_test test_json test_capture_fit test_software_pipeline test_encoder_async test_transfer_path test_miniqr test_tailopus test_lzma_bcj test_wake_on_lan test_direct_network test_input test_tailnet_serve test_session_bitrate test_transfer_download test_privileged_boundaries test_password_auth test_peers_auth test_internet_gate test_internet_guest test_internet_access test_share test_share_http test_pairing test_wgc_seh)
       target_compile_options(${_tv_test} PRIVATE /utf-8)
     endforeach()
   endif()

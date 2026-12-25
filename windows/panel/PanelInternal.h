@@ -44,6 +44,7 @@ using Microsoft::WRL::ComPtr;
 constexpr wchar_t mainClass[] = L"TailRemote.NativePanel";
 constexpr wchar_t portClass[] = L"TailRemote.PortPopover";
 constexpr wchar_t vddClass[] = L"TailRemote.VddDialog";
+constexpr wchar_t internetClass[] = L"TailRemote.InternetDialog";
 
 
 constexpr UINT fetched = WM_APP + 1, discovered = WM_APP + 2, serviceDone = WM_APP + 3, directDone = WM_APP + 4,
@@ -51,7 +52,7 @@ constexpr UINT fetched = WM_APP + 1, discovered = WM_APP + 2, serviceDone = WM_A
                directToggleStepDone = WM_APP + 8, vddStageMsg = WM_APP + 9, vddInstallDone = WM_APP + 10,
                triggerManualUpdateCheck = WM_APP + 20,
                triggerSilentUpdateCheck = WM_APP + 21, uiaActivateMsg = WM_APP + 22,
-               wakeDone = WM_APP + 23;
+               wakeDone = WM_APP + 23, internetDone = WM_APP + 26; // 24 and 25: PanelShare.h
 
 enum ID {
     QR = 10,
@@ -75,13 +76,22 @@ enum ID {
     ShareBtn = 34,
     ShareEndBtn = 35,
     DirDevicesBtn = 36,
+    TabInternet = 37,
+    NetToggle = 38,
+    NetCopyBtn = 39,
+    NetSettings = 40,
+    NetRetry = 41,
+    NetQrBtn = 42,
+    NetSignOut = 43,
     StatusLabel, SectionLabel, HostLabel, HintLabel, DirectTitle, DirectSubtitle, NoInterface, DirCodeLabel, DirCode,
+    NetTitle, NetSubtitle, NetTrouble, NetUrl, NetCertificate, NetHomeAddress, NetPortsTitle, NetPortsHead, NetPortTcp,
+    NetPortUdp, NetPortsHint, NetLoginsTitle, NetLogins,
     PeersTitle, EmptyLabel, ShareLockName, ShareLockNote, FirstPeer
 };
 enum PortPopID { PortEdit = 151, PortApply = 152 };
 enum VddID { VddInstall = 301, VddCancel = 302 };
 
-enum class ShareTab { Tailscale, Direct };
+enum class ShareTab { Tailscale, Direct, Internet };
 
 constexpr int kRowH = 56;
 constexpr int kHeaderH = 48;

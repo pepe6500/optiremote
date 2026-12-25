@@ -44,6 +44,10 @@ public:
     // to 0.5.1 hands out the code itself, and a newer one exchanges that for a key.
     const std::string& key() const;
     void setKey(std::string key);
+    // The mark an internet host gives a device that has signed in with the password, 64 hex digits. It is no sign-in:
+    // shown with the next password, it keeps other people's wrong guesses from holding this device up.
+    const std::string& deviceMark() const;
+    void showDeviceMark(std::string mark);
 
 private:
     struct Close {
@@ -60,6 +64,7 @@ private:
     Result failure(const Reply& reply, std::string& detail) const;
 
     void keepCookies(HINTERNET request);
+    const std::string& cookie(const char* name) const;
 
     Address address_;
     Handle session_, connection_;

@@ -5,7 +5,6 @@
 namespace tv::host_detail {
 namespace {
 constexpr const char* kGuestCookie = "tr_guest";
-constexpr size_t kShareBodyLimit = 4096;
 
 void replyCode(Res& res, int status, const char* code, std::string_view error, int retryAfter = 0) {
     auto doc = MutJsonDoc::object();
@@ -15,12 +14,6 @@ void replyCode(Res& res, int status, const char* code, std::string_view error, i
         res.set_header("Retry-After", std::to_string(retryAfter));
     }
     reply(res, doc, status);
-}
-
-std::string guestTicket(const Req& r) {
-    std::string ticket;
-    extractCookie(r, kGuestCookie, ticket);
-    return ticket;
 }
 
 void setGuestCookie(Res& res, const std::string& ticket, int seconds, bool secure) {
@@ -35,14 +28,39 @@ bool sameOrigin(const Req& r, bool secure) {
     return _stricmp(r.get_header_value("Origin").c_str(), expected.c_str()) == 0;
 }
 
-bool isShareRoute(std::string_view path) {
-    return path == "/api/share/request" || path == "/api/share/guest" || path == "/api/share/leave";
-}
-
 bool updateRunning(HostState& state) {
     const auto phase = state.updaterMgr.snapshot().phase;
     return phase == updater::RemotePhase::Downloading || phase == updater::RemotePhase::Verifying ||
            phase == updater::RemotePhase::Installing;
+}
+
+// Addresses a guest can open. The code sits after '#', which browsers and the link previews
+// of messengers never send, so opening the link neither uses the code nor asks for control.
+// The internet address comes first: it also works for someone at home, the others only work there.
+void writeGuestLinks(MutJsonVal out, const DirectConfig& cfg, const std::string& internetUrl, const std::string& code) {
+    if (!internetUrl.empty()) {
+        const std::string name = internetUrl.substr(internetUrl.find("//") + 2);
+        out.pushObj().set("label", name).set("address", name).set("internet", true)
+            .set("url", internetUrl + "/#share=" + code);
+    }
+    if (!cfg.enabled) return;
+    for (const auto& iface : listDirectInterfaces()) {
+        out.pushObj()
+            .set("label", iface.label)
+            .set("address", iface.address)
+            .set("url", directBaseURL(iface.address, cfg.port) + "/#share=" + code);
+    }
+}
+} // namespace
+
+std::string guestTicket(const Req& r) {
+    std::string ticket;
+    extractCookie(r, kGuestCookie, ticket);
+    return ticket;
+}
+
+bool isShareRoute(std::string_view path) {
+    return path == "/api/share/request" || path == "/api/share/guest" || path == "/api/share/leave";
 }
 
 void dropEndedGuests(HostState& state) {
@@ -62,19 +80,6 @@ void dropEndedGuests(HostState& state) {
     for (const auto& s : ended) s->endWith("share-ended");
     Sleep(40);  // lets the message leave before the connection goes away
 }
-
-// Addresses a guest can open. The code sits after '#', which browsers and the link previews
-// of messengers never send, so opening the link neither uses the code nor asks for control.
-// A listener with its own address adds it here.
-void writeGuestLinks(MutJsonVal out, const DirectConfig& cfg, const std::string& code) {
-    for (const auto& iface : listDirectInterfaces()) {
-        out.pushObj()
-            .set("label", iface.label)
-            .set("address", iface.address)
-            .set("url", directBaseURL(iface.address, cfg.port) + "/#share=" + code);
-    }
-}
-} // namespace
 
 GuestGate admitGuest(HostState& state, const Req& r, Res& res, const GuestDoor& door) {
     const bool shareRoute = isShareRoute(r.path);
@@ -190,7 +195,8 @@ void registerShareRoutes(http::Server& srv, HostState& state) {
             std::lock_guard lock(state.mutex);
             cfg = state.directCfg;
         }
-        if (!cfg.enabled) {
+        const std::string internetUrl = state.internetUrl ? state.internetUrl() : std::string{};
+        if (!cfg.enabled && internetUrl.empty()) {
             return replyCode(res, 409, "direct-off", "Direct Network is off, so nobody could open the link.");
         }
         if (updateRunning(state)) return replyCode(res, 409, "share-updating", "OptiRemote is being updated.");
@@ -204,7 +210,7 @@ void registerShareRoutes(http::Server& srv, HostState& state) {
         auto out = MutJsonDoc::object();
         out.root().set("code", share::groupedCode(made.code)).set("window", made.window)
                   .set("remainingMs", share::kCodeLifeMs);
-        writeGuestLinks(out.root().addArr("links"), cfg, made.code);
+        writeGuestLinks(out.root().addArr("links"), cfg, internetUrl, made.code);
         reply(res, out);
     });
     srv.Post("/api/share/decision", [&state](const Req& r, Res& res) {

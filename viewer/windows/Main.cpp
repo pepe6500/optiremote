@@ -453,6 +453,7 @@ void App::startFromDialog() {
     displayId_ = narrow(options_.display);
     const RecentHost* known = recent_.find(address);
     if (known && protectedKey_.empty()) protectedKey_ = known->protectedKey;
+    if (std::wstring mark; known && openSecret(address, known->protectedMark, mark)) client_->showDeviceMark(narrow(mark));
     startConnect(std::move(typed), known ? Saved{known->protectedKey, known->protectedCode} : Saved{});
 }
 
@@ -680,7 +681,10 @@ LRESULT App::videoMessage(UINT m, WPARAM w, LPARAM l) {
         title();
         input_.setSender(stream_.get());
         updateCapture();
-        if (first && client_->address() == streamAddress_) recent_.remember(streamAddress_, status_.name, protectedKey_, time(nullptr));
+        if (first && client_->address() == streamAddress_) {
+            recent_.remember(streamAddress_, status_.name, protectedKey_, time(nullptr));
+            if (const std::string& mark = client_->deviceMark(); !mark.empty()) recent_.keepMark(streamAddress_, protectSecret(streamAddress_, widen(mark)));
+        }
         return 0;
     }
     case Stream::kEnded: if (ours) ended(Stream::End(w)); return 0;

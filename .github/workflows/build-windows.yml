@@ -102,6 +102,8 @@ jobs:
 
       - name: Run Windows unit and HTTP contract tests
         shell: pwsh
+        env:
+          OPTIREMOTE_CERT_STORE_TESTS: '1'
         run: |
           ctest --test-dir "${{ steps.build.outputs.build_dir }}" -C Release --output-on-failure
           if ($LASTEXITCODE -ne 0) { throw 'Windows unit tests failed' }
@@ -111,6 +113,16 @@ jobs:
           }
           python tests/windows/test_http_contract.py --host "$httpHost"
           if ($LASTEXITCODE -ne 0) { throw 'Windows HTTP contract tests failed' }
+
+      - name: Test internet access as SYSTEM, against Pebble and in a browser
+        shell: pwsh
+        run: |
+          $out = "${{ steps.build.outputs.out_dir }}"
+          ./tests/windows/run_as_system.ps1 -Test (Join-Path $out 'test_internet_access.exe')
+          ./tests/windows/pebble.ps1 -Test (Join-Path $out 'test_acme_pebble.exe')
+          node tests/windows/internet_first_frame.mjs "--host=$(Join-Path $out 'tailremote-http-test.exe')" --web=web --control
+          if ($LASTEXITCODE -ne 0) { throw 'Internet access did not work in a browser' }
+          ./tests/windows/uninstall_cleanup.ps1 -HostExe (Join-Path $out 'TailRemote.exe')
 
       - name: Test the update signing tool with a throwaway key
         shell: powershell

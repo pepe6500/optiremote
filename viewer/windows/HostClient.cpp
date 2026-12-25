@@ -6,7 +6,7 @@ namespace viewer {
 namespace {
 
 constexpr size_t kMaxReply = 4 * 1024 * 1024;
-constexpr char kKeyCookie[] = "tr_direct";
+constexpr char kKeyCookie[] = "tr_direct", kMarkCookie[] = "tr_device";
 
 std::string systemMessage(DWORD code) {
     if (code == ERROR_WINHTTP_SECURE_FAILURE) return "TLS certificate is not trusted";
@@ -65,15 +65,22 @@ HostClient::HostClient(Address address) : address_(std::move(address)) {
     connection_.reset(WinHttpConnect(session_.get(), widen(address_.host).c_str(), INTERNET_PORT(address_.port), 0));
 }
 
-const std::string& HostClient::key() const {
+const std::string& HostClient::cookie(const char* name) const {
     static const std::string none;
-    const auto at = cookies_.find(kKeyCookie);
+    const auto at = cookies_.find(name);
     return at == cookies_.end() ? none : at->second;
 }
+const std::string& HostClient::key() const { return cookie(kKeyCookie); }
+const std::string& HostClient::deviceMark() const { return cookie(kMarkCookie); }
 
 void HostClient::setKey(std::string key) {
     if (key.empty()) cookies_.erase(kKeyCookie);
     else cookies_[kKeyCookie] = std::move(key);
+}
+
+void HostClient::showDeviceMark(std::string mark) {
+    const bool ours = mark.size() == 64 && mark.find_first_not_of("0123456789abcdef") == mark.npos;
+    if (ours && deviceMark().empty()) cookies_[kMarkCookie] = std::move(mark);
 }
 
 // Every request goes to one host, so a name and a value are all there is to know about a cookie.
