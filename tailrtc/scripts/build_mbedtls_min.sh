@@ -6,10 +6,10 @@ TAILRTC_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 CONFIG_FILE="$TAILRTC_DIR/third_party/mbedtls_tailrtc_config.h"
 APPLE_ALT_DIR="$TAILRTC_DIR/third_party/apple_alt"
 
-MBEDTLS_VERSION="3.6.4"
+MBEDTLS_VERSION="3.6.8"
 MBEDTLS_TARBALL="mbedtls-${MBEDTLS_VERSION}.tar.bz2"
 MBEDTLS_URL="https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-${MBEDTLS_VERSION}/${MBEDTLS_TARBALL}"
-MBEDTLS_SHA256="ec35b18a6c593cf98c3e30db8b98ff93e8940a8c4e690e66b41dfc011d678110"
+MBEDTLS_SHA256="bc54b818e87f49c0b3281dd85d24adaede0e63b4e822e3fbd49c005a38b9595b"
 
 DEPS_DIR="$TAILRTC_DIR/.deps"
 CACHE_DIR="$DEPS_DIR/cache"
