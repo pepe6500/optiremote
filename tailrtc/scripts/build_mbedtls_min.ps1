@@ -16,10 +16,10 @@ if (!(Test-Path -LiteralPath $cngAltDir)) {
     throw "Missing Windows CNG ALT headers at $cngAltDir"
 }
 
-$mbedVersion = '3.6.4'
+$mbedVersion = '3.6.8'
 $tarballName = "mbedtls-$mbedVersion.tar.bz2"
 $mbedUrl = "https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-$mbedVersion/$tarballName"
-$mbedSha256 = 'ec35b18a6c593cf98c3e30db8b98ff93e8940a8c4e690e66b41dfc011d678110'
+$mbedSha256 = 'bc54b818e87f49c0b3281dd85d24adaede0e63b4e822e3fbd49c005a38b9595b'
 
 $depsDir = Split-Path $CacheDir -Parent
 $srcParent = Join-Path $depsDir 'src'

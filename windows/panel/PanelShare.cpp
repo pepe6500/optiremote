@@ -31,9 +31,11 @@ void lockPanelForShare() {
     closeDevicesWindow();
     if (portWindow && IsWindow(portWindow)) DestroyWindow(portWindow);
     if (vddWindow && IsWindow(vddWindow) && !vddBusy) DestroyWindow(vddWindow);
+    if (internetWindow) DestroyWindow(internetWindow);
     model.shareActive = true;
     model.url.clear();
     model.directAddresses.clear();
+    model.internet = {};
     peers.clear();
     scrollY = 0;
     render(true);

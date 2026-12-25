@@ -3,6 +3,7 @@
 #include "I18n.h"
 #include "Service.h"
 #include "WinFs.h"
+#include "internet/InternetGate.h"
 #include <objbase.h>
 #include <algorithm>
 #include <cctype>
@@ -81,7 +82,20 @@ RECT resolveDisplayBounds(const std::string& displayId) {
 }
 } // namespace
 
-void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
+std::vector<std::shared_ptr<Session>> takeEndedSessionsLocked(HostState& state, const std::function<bool(const std::string&)>& keepsSignIn) {
+    std::vector<std::shared_ptr<Session>> ended;
+    for (auto it = state.sessions.begin(); it != state.sessions.end();) {
+        const Active& active = it->second;
+        const bool signedOut = active.internet && active.guest.empty() && keepsSignIn && !keepsSignIn(active.owner);
+        if (signedOut || (active.session && active.session->expired())) {
+            ended.push_back(std::move(it->second.session));
+            it = state.sessions.erase(it);
+        } else ++it;
+    }
+    return ended;
+}
+
+void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state, const internet::Gate* gate) {
     auto& test = state.test;
     auto& local = state.local;
     auto& available = state.available;
@@ -94,11 +108,12 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
     auto& lastSessionError = state.lastSessionError;
     auto& lastSessionErrorAtMs = state.lastSessionErrorAtMs;
     auto& idleSince = state.idleSince;
-    auto ownerOf = [isDirect](const Req& r) { return sessionOwner(r, isDirect); };
-    // Asked again at every step of an offer: the device may be removed or the share may end meanwhile.
-    auto directRefused = [&directCfg, &state](const Req& r) {
-        if (!directCfg.enabled) return true;
-        return r.guest.empty() ? !deviceAliveLocked(state, r.device) : !state.share.alive(r.guest);
+    auto ownerOf = [isDirect, gate](const Req& r) { return gate ? gate->callerOf(r).id : sessionOwner(r, isDirect); };
+    // Asked again at every step of an offer: the device may be removed, the sign-in or the share may end meanwhile.
+    auto directRefused = [&directCfg, &state, gate](const Req& r) {
+        if (!r.guest.empty()) return !state.share.alive(r.guest) || (!gate && !directCfg.enabled);
+        if (gate) return !gate->isOwner(r);
+        return !directCfg.enabled || !deviceAliveLocked(state, r.device);
     };
     auto control = [&, ownerOf](const Req& r, Res& res){
         std::vector<std::shared_ptr<Session>> kicked;
@@ -129,7 +144,7 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
     };
     srv.Get("/api/control-state", control);
     srv.Post("/api/control-state", control);
-    srv.Post("/api/offer", [&, isDirect, ownerOf, directRefused](const Req& r, Res& res){
+    srv.Post("/api/offer", [&, isDirect, gate, ownerOf, directRefused](const Req& r, Res& res){
         if (!isDirect && !test && local(r)) return replyError(res, "Open OptiRemote from another tailnet device", 403);
         if (!test) wakeDisplay();
         auto offerDoc = parseBody(r.body);
@@ -170,6 +185,7 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
             return count;
         };
         Display targetDisplay{};
+        const internet::Gate::Media media = gate ? gate->mediaFor(r) : internet::Gate::Media{};
         {
             std::lock_guard lock(mutex);
             if (survivingSessions() >= sessionLimit) return replyError(res, "Host session limit reached", 429);
@@ -177,7 +193,9 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
                 if (directRefused(r)) {
                     return replyError(res, "Authentication required.", 401);
                 }
-                ip = test ? net.ip : resolveDirectHostIP(r.get_header_value("Host"), directPeerIP(r));
+                if (!gate) ip = test ? net.ip : resolveDirectHostIP(r.get_header_value("Host"), directPeerIP(r));
+                else if (!media.addresses.empty()) ip = media.addresses.front();
+                else return replyError(res, "This PC does not know its internet address yet. Try again in a minute.", 503);
                 if (ip.empty()) return replyError(res, "No active IPv4 interface available for Direct Network.", 500);
             } else {
                 ip = net.ip;
@@ -194,7 +212,11 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
         }
         // Construct Session outside `mutex`.
         std::shared_ptr<Session> session = std::make_shared<Session>(
-            rtc, targetDisplay, fps, cap, showCursor, nullptr, nullptr, r.guest.empty() ? nullptr : state.guestGuard);
+            rtc, targetDisplay, fps, cap, showCursor, nullptr, nullptr, r.guest.empty() ? nullptr : state.guestGuard,
+            UdpPortRange{media.firstPort, media.lastPort});
+        if (session->portsTaken()) {
+            return replyError(res, "Every video port for internet access is in use. Close another window and try again.", 503);
+        }
         if (!session->valid()) {
             return replyError(res, "TailRTC initialization failed", 400);
         }
@@ -213,7 +235,7 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
                 rejectStatus = 401;
                 rejectMsg = "Password required.";
             } else {
-                sessions.emplace(key, Active{owner, ip, clientId, isDirect, session, r.guest, r.device});
+                sessions.emplace(key, Active{owner, ip, clientId, isDirect && !gate, session, r.guest, r.device, gate != nullptr});
                 idleSince.reset();
             }
         }
@@ -263,7 +285,8 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
         const bool hdr = offer.boolean("hdr", false);
         std::string sdp, ansErr;
         if (!session->answer(offer.str("sdp"), ip, offer.boolean("audio",false), sdp, ansErr,
-                             codec, preferred, isDirect, hevcLevel, maxWidth, maxHeight, hdr)) {
+                             codec, preferred, isDirect, hevcLevel, maxWidth, maxHeight, hdr,
+                             media.addresses.size() > 1 ? media.addresses[1] : std::string{})) {
             return failOffer(ansErr.empty() ? "Session offer failed" : ansErr);
         }
         std::vector<std::shared_ptr<Session>> displaced;

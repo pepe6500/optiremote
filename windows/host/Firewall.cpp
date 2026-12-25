@@ -1,5 +1,6 @@
 #include "Firewall.h"
 #include "DirectNetwork.h"
+#include "SettingsStore.h"
 #include "WinFs.h"
 #include <windows.h>
 #include <objbase.h>
@@ -18,6 +19,7 @@ using Microsoft::WRL::ComPtr;
 
 constexpr wchar_t kUdpRuleName[] = L"OptiRemote (UDP)";
 constexpr wchar_t kTcpRuleName[] = L"OptiRemote (TCP)";
+constexpr wchar_t kInternetRuleName[] = L"OptiRemote Internet (TCP)";
 // Names used before this program was called OptiRemote. The official TailRemote uses them too, but it
 // installs into the same folder as the same service, so by the time this runs it has been replaced.
 constexpr const wchar_t* kOldRuleNames[] = {L"TailRemote", L"TailRemote (UDP)", L"TailRemote (TCP)"};
@@ -225,7 +227,15 @@ bool isOwnedFirewallRuleName(std::wstring_view name) {
     const std::wstring s(name);
     return isOldRuleName(s.c_str()) ||
            _wcsicmp(s.c_str(), kUdpRuleName) == 0 ||
-           _wcsicmp(s.c_str(), kTcpRuleName) == 0;
+           _wcsicmp(s.c_str(), kTcpRuleName) == 0 ||
+           _wcsicmp(s.c_str(), kInternetRuleName) == 0;
+}
+
+uint16_t internetAccessPort(JsonVal root) {
+    const auto v = root["internetAccess"];
+    if (!v.isObject() || !v.boolean("enabled")) return 0;
+    const int port = v.i32("insidePort");
+    return isValidDirectPort(port) ? static_cast<uint16_t>(port) : 0;
 }
 
 std::wstring formatDirectTcpLocalPorts(uint16_t port) {
@@ -255,6 +265,7 @@ bool ensureFirewallRules(const std::wstring& programPath, std::optional<uint16_t
         if (cfg.enabled && isValidDirectPort(cfg.port)) tcpPort = cfg.port;
     }
     const std::wstring tcpPortStr = formatDirectTcpLocalPorts(tcpPort);
+    const std::wstring internetPortStr = formatDirectTcpLocalPorts(internetAccessPort(settings::read().root()));
 
     ComScope com;
     if (!com.ok) return false;
@@ -265,6 +276,8 @@ bool ensureFirewallRules(const std::wstring& programPath, std::optional<uint16_t
     int udpTotal = 0;
     int tcpMatches = 0;
     int tcpTotal = 0;
+    int internetMatches = 0;
+    int internetTotal = 0;
     bool hasOldRules = false;
 
     ComPtr<IUnknown> unk;
@@ -291,6 +304,12 @@ bool ensureFirewallRules(const std::wstring& programPath, std::optional<uint16_t
                                     ruleMatches(rule.Get(), target, NET_FW_IP_PROTOCOL_TCP, tcpPortStr)) {
                                     ++tcpMatches;
                                 }
+                            } else if (_wcsicmp(name, kInternetRuleName) == 0) {
+                                ++internetTotal;
+                                if (!internetPortStr.empty() &&
+                                    ruleMatches(rule.Get(), target, NET_FW_IP_PROTOCOL_TCP, internetPortStr)) {
+                                    ++internetMatches;
+                                }
                             }
                         }
                     }
@@ -313,6 +332,12 @@ bool ensureFirewallRules(const std::wstring& programPath, std::optional<uint16_t
     } else if (tcpTotal != 1 || tcpMatches != 1) {
         removeRulesByName(rules.Get(), kTcpRuleName);
         ok = addAllowRule(rules.Get(), kTcpRuleName, target, NET_FW_IP_PROTOCOL_TCP, tcpPortStr) && ok;
+    }
+    if (internetPortStr.empty()) {
+        if (internetTotal > 0) removeRulesByName(rules.Get(), kInternetRuleName);
+    } else if (internetTotal != 1 || internetMatches != 1) {
+        removeRulesByName(rules.Get(), kInternetRuleName);
+        ok = addAllowRule(rules.Get(), kInternetRuleName, target, NET_FW_IP_PROTOCOL_TCP, internetPortStr) && ok;
     }
     return ok;
 }
@@ -345,6 +370,7 @@ bool removeFirewallRules() {
     removeOldRules(rules.Get());
     removeRulesByName(rules.Get(), kUdpRuleName);
     removeRulesByName(rules.Get(), kTcpRuleName);
+    removeRulesByName(rules.Get(), kInternetRuleName);
     return true;
 }
 

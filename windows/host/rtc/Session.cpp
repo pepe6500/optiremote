@@ -45,7 +45,7 @@ bool Rtc::ensureHevcSupported() {
 }
 
 Session::Session(Rtc& rtc, Display display, int fps, int maxBitrate, bool showCursor,
-                 Input::InputSink inputSink, void* inputSinkCtx, std::shared_ptr<DesktopGuard> guard)
+                 Input::InputSink inputSink, void* inputSinkCtx, std::shared_ptr<DesktopGuard> guard, UdpPortRange ports)
     : rtc_(rtc), display_(std::move(display)), guard_(std::move(guard)),
       input_(display_.bounds, inputSink, inputSinkCtx),
       fps_(fps), maxBitrate_(maxBitrate),
@@ -73,7 +73,9 @@ Session::Session(Rtc& rtc, Display display, int fps, int maxBitrate, bool showCu
     cfg.mtu = 1200u;
     cfg.tailscale_only = 1;
 
-    transport_ = tailrtc_create(&cfg);
+    int portsTaken = 0;
+    transport_ = tailrtc_create_in_range(&cfg, ports.first, ports.last, &portsTaken);
+    portsTaken_ = portsTaken != 0;
     if (!transport_) {
         return;
     }
@@ -278,7 +280,7 @@ void Session::syncAudioLocked(bool wantAudio) {
 bool Session::answer(const std::string& offer, const std::string& ip, bool audio,
                      std::string& sdpOut, std::string& errOut,
                      const std::string& codec, const std::string& preferredCodec, bool direct,
-                     int hevcLevel, int maxWidth, int maxHeight, bool hdr) {
+                     int hevcLevel, int maxWidth, int maxHeight, bool hdr, const std::string& alternativeIp) {
     std::lock_guard lock(negotiation_);
     if (!transport_) {
         errOut = "Session is closed";
@@ -306,7 +308,8 @@ bool Session::answer(const std::string& offer, const std::string& ip, bool audio
         return {};
     };
 
-    const char* hostIps[1] = { ip.c_str() };
+    const char* hostIps[2] = { ip.c_str(), alternativeIp.c_str() };
+    const size_t hostIpCount = alternativeIp.empty() ? 1 : 2;
     std::string answerBuf(32768, '\0');
 
     if (!offered_.load(std::memory_order_acquire)) {
@@ -333,7 +336,7 @@ bool Session::answer(const std::string& offer, const std::string& ip, bool audio
         tailrtc_set_tailscale_only(transport_, tailscaleOnly ? 1 : 0);
         tailrtc_set_bitrate_limits(transport_, 300000u, static_cast<uint32_t>(std::max(300000, maxBitrate_)));
 
-        int rc = tailrtc_handle_offer(transport_, offer.c_str(), hostIps, 1,
+        int rc = tailrtc_handle_offer(transport_, offer.c_str(), hostIps, hostIpCount,
                                       answerBuf.data(), answerBuf.size());
         if (rc != 0) {
             errOut = "Invalid SDP offer (code " + std::to_string(rc) + ")";
@@ -371,7 +374,7 @@ bool Session::answer(const std::string& offer, const std::string& ip, bool audio
             errOut = "ICE restart requires a new session";
             return false;
         }
-        int rc = tailrtc_renegotiate_offer(transport_, offer.c_str(), hostIps, 1,
+        int rc = tailrtc_renegotiate_offer(transport_, offer.c_str(), hostIps, hostIpCount,
                                            answerBuf.data(), answerBuf.size());
         if (rc != 0) {
             errOut = "SDP renegotiation failed (code " + std::to_string(rc) + ")";

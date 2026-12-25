@@ -96,6 +96,10 @@ void set(int id, const std::wstring &s);
 ShareTab loadShareTab();
 void saveShareTab(ShareTab tab);
 
+// The tabs in the middle of the header
+constexpr int kTabPitch = 80, kTabsW = kTabPitch * 3 + 2;
+int tabsLeft();
+
 // PanelLayout.cpp
 bool isTailscaleHttpsRequired();
 bool isTailscaleUnexpectedError();
@@ -138,6 +142,25 @@ std::wstring peerRelaySubtitle(const Peer &peer, std::string &relayTagOut);
 RECT peerRelayLinkRect(size_t index);
 RECT peerNameRect(size_t index);
 void openTroubleshootingDocs();
+
+// PanelInternet.cpp
+bool isInternetText(int id);
+float internetCardHeight();
+void layoutInternet(int cardTop);
+void renderInternet(bool languageChanged);
+void drawInternetText(int id, float w, float h);
+void drawInternetCard(float cardTop);
+void activateInternet(int id);
+void copiedInternetAddress(bool copied);
+void finishInternetChange(LPARAM result);
+bool sendInternetChange(const std::string &payload, bool fromDialog);
+extern std::optional<QrCode> internetQr;
+
+// InternetDialog.cpp
+extern HWND internetWindow;
+void openInternetDialog(const std::wstring &message = {});
+void finishInternetDialog(const std::string &code, const std::wstring &message);
+LRESULT CALLBACK internetProc(HWND w, UINT msg, WPARAM a, LPARAM b);
 
 // PanelMessages.cpp
 LRESULT handlePanelTimer(HWND w, UINT_PTR timer);

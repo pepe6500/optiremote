@@ -7,7 +7,6 @@
 
 namespace tv::share {
 namespace {
-constexpr size_t kMaxTrackedPeers = 256;
 constexpr size_t kMaxPast = 8;
 constexpr uint64_t kPastLifeMs = 10 * 60 * 1000;
 
@@ -273,19 +272,28 @@ bool Share::end(End reason) {
     return true;
 }
 
-int Share::retryAfterLocked(const std::string& peer, uint64_t now) {
+bool Share::endFrom(Via via, End reason) {
+    std::lock_guard lock(mutex_);
+    const uint64_t now = now_();
+    advanceLocked(now);
+    if ((phase_ != Phase::Requested && phase_ != Phase::Active) || via_ != via) return false;
+    endLocked(reason, now);
+    return true;
+}
+
+int Share::retryAfter(Tries& tries, const std::string& peer, uint64_t now) {
     const auto old = [&](uint64_t t) { return now - t >= kTryWindowMs; };
-    std::erase_if(tries_, old);
+    std::erase_if(tries.all, old);
     uint64_t oldest = 0;
     bool limited = false;
-    if (tries_.size() >= kTriesOverall) {
-        oldest = tries_.front();
+    if (tries.all.size() >= tries.overall) {
+        oldest = tries.all.front();
         limited = true;
     }
-    if (auto it = triesByPeer_.find(peer); it != triesByPeer_.end()) {
+    if (auto it = tries.byPeer.find(peer); it != tries.byPeer.end()) {
         std::erase_if(it->second, old);
         if (it->second.empty()) {
-            triesByPeer_.erase(it);
+            tries.byPeer.erase(it);
         } else if (it->second.size() >= kTriesPerPeer) {
             oldest = std::max(oldest, it->second.front());
             limited = true;
@@ -295,16 +303,16 @@ int Share::retryAfterLocked(const std::string& peer, uint64_t now) {
     return static_cast<int>(std::max<uint64_t>(1, (oldest + kTryWindowMs - now + 999) / 1000));
 }
 
-void Share::recordTryLocked(const std::string& peer, uint64_t now) {
-    tries_.push_back(now);
-    if (triesByPeer_.find(peer) == triesByPeer_.end() && triesByPeer_.size() >= kMaxTrackedPeers) {
-        auto oldest = triesByPeer_.begin();
-        for (auto it = triesByPeer_.begin(); it != triesByPeer_.end(); ++it) {
+void Share::recordTry(Tries& tries, const std::string& peer, uint64_t now) {
+    tries.all.push_back(now);
+    if (tries.byPeer.find(peer) == tries.byPeer.end() && tries.byPeer.size() >= tries.peers) {
+        auto oldest = tries.byPeer.begin();
+        for (auto it = tries.byPeer.begin(); it != tries.byPeer.end(); ++it) {
             if (it->second.back() < oldest->second.back()) oldest = it;
         }
-        triesByPeer_.erase(oldest);
+        tries.byPeer.erase(oldest);
     }
-    triesByPeer_[peer].push_back(now);
+    tries.byPeer[peer].push_back(now);
 }
 
 RequestResult Share::request(std::string_view code, std::string_view name, std::string_view peer, Via via,
@@ -313,16 +321,17 @@ RequestResult Share::request(std::string_view code, std::string_view name, std::
     const std::string digits = normalizeCode(code);
     std::string shown = cleanGuestName(name);
     std::lock_guard lock(mutex_);
+    Tries& tries = via == Via::Internet ? internetTries_ : lanTries_;
     const uint64_t now = now_();
     advanceLocked(now);
-    if (const int wait = retryAfterLocked(key, now); wait > 0) {
+    if (const int wait = retryAfter(tries, key, now); wait > 0) {
         if (retryAfterSeconds) *retryAfterSeconds = wait;
         return RequestResult::TooManyTries;
     }
     // Checked before the code so a missing name neither spends the code nor tells whether it was right.
     if (shown.empty()) return RequestResult::BadName;
     if (phase_ != Phase::Waiting || !sameSecret(digits, code_)) {
-        recordTryLocked(key, now);
+        recordTry(tries, key, now);
         return RequestResult::WrongCode;
     }
     std::string ticket = randomHexLocked(32);

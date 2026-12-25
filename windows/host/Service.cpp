@@ -6,6 +6,7 @@
 #include "Tailnet.h"
 #include "ProtectedFs.h"
 #include "WinFs.h"
+#include "internet/InternetAccess.h"
 #include <objbase.h>
 #include <sddl.h>
 #include <shellapi.h>
@@ -25,6 +26,7 @@ constexpr wchar_t kServiceDeps[] = L"Tcpip\0";
 static_assert(sizeof(kServiceDeps) == 7 * sizeof(wchar_t));
 constexpr wchar_t kStopEventName[] = L"Global\\TailRemote.ServiceStop";
 constexpr wchar_t kSasEventName[] = L"Global\\TailRemote.SendSAS";
+constexpr wchar_t kForgetArgument[] = L"--forget-internet-access";
 constexpr wchar_t kServiceDiagKey[] = L"SOFTWARE\\TailRemote\\ServiceDiag";
 
 struct ScHandle {
@@ -205,10 +207,15 @@ void invokeSendSas() {
     FreeLibrary(mod);
 }
 
-VOID WINAPI serviceMain(DWORD, LPWSTR*) {
+VOID WINAPI serviceMain(DWORD argc, LPWSTR* argv) {
     gStatusHandle = RegisterServiceCtrlHandlerExW(kServiceName, serviceControlHandler, nullptr);
     if (!gStatusHandle) return;
     reportStatus(SERVICE_START_PENDING, NO_ERROR, 3000);
+    if (argc > 1 && !wcscmp(argv[1], kForgetArgument)) {
+        internet::forgetInternetAccess(internet::depsForThisPc());
+        reportStatus(SERVICE_STOPPED);
+        return;
+    }
 
     WinHandle stopEvt{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
     WinHandle sessEvt{CreateEventW(nullptr, FALSE, FALSE, nullptr)};
@@ -514,7 +521,7 @@ int installService() {
 int uninstallService() {
     ScHandle scm{OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT)};
     if (!scm) return static_cast<int>(packSetupError(SetupStage::ServiceOpenScm, GetLastError()));
-    ScHandle svc{OpenServiceW(scm, kServiceName, SERVICE_STOP | SERVICE_QUERY_STATUS | DELETE)};
+    ScHandle svc{OpenServiceW(scm, kServiceName, SERVICE_START | SERVICE_STOP | SERVICE_QUERY_STATUS | DELETE)};
     if (!svc) {
         const DWORD err = GetLastError();
         return err == ERROR_SERVICE_DOES_NOT_EXIST
@@ -523,15 +530,21 @@ int uninstallService() {
     }
     SERVICE_STATUS status{};
     ControlService(svc, SERVICE_CONTROL_STOP, &status);
-    for (int i = 0; i < 50; ++i) {
-        SERVICE_STATUS_PROCESS ssp{};
-        DWORD needed = 0;
-        if (!QueryServiceStatusEx(svc, SC_STATUS_PROCESS_INFO, reinterpret_cast<LPBYTE>(&ssp), sizeof(ssp), &needed) ||
-            ssp.dwCurrentState == SERVICE_STOPPED) {
-            break;
+    auto waitStopped = [&] {
+        for (int i = 0; i < 50; ++i) {
+            SERVICE_STATUS_PROCESS ssp{};
+            DWORD needed = 0;
+            if (!QueryServiceStatusEx(svc, SC_STATUS_PROCESS_INFO, reinterpret_cast<LPBYTE>(&ssp), sizeof(ssp), &needed) ||
+                ssp.dwCurrentState == SERVICE_STOPPED) {
+                break;
+            }
+            Sleep(100);
         }
-        Sleep(100);
-    }
+    };
+    waitStopped();
+    // The private keys for internet access open only to the account the service runs as, so it removes them itself.
+    const wchar_t* forget[] = {kForgetArgument};
+    if (StartServiceW(svc, 1, forget)) waitStopped();
     if (!DeleteService(svc)) {
         const DWORD err = GetLastError();
         if (err != ERROR_SERVICE_MARKED_FOR_DELETE) {

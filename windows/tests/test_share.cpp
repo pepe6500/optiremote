@@ -252,6 +252,31 @@ void attemptsAreLimited() {
     }
     CHECK(g.tryCode("000000000000", "198.51.100.1") == RequestResult::TooManyTries);
 
+    // Wrong codes from the internet do not hold up a guest at home, and the other way round.
+    Fixture n;
+    n.create();
+    const auto fromAway = [&](const char* code, const std::string& peer) { return n.share.request(code, "Ann", peer, Via::Internet, ticket); };
+    // More than the listener lets strangers send in a minute: 200 new connections in ten seconds, five tries for each address.
+    for (int i = 0; i < 1400 * 5; ++i) CHECK(fromAway("000000000000", "a" + std::to_string(i / 5)) == RequestResult::WrongCode);
+    CHECK(fromAway(n.made.code.c_str(), "a7") == RequestResult::TooManyTries && fromAway("", "b") == RequestResult::WrongCode);
+    CHECK(n.tryCode("000000000000", "192.0.2.50") == RequestResult::WrongCode);
+    CHECK(fromAway(n.made.code.c_str(), "b") == RequestResult::Ok);
+    // There is an end to it: five minutes of guessing stay far from a millionth of all codes.
+    Fixture m;
+    m.create();
+    size_t tried = 0;
+    for (int i = 0; i < 12000; ++i)
+        tried += m.share.request("000000000000", "Ann", "a" + std::to_string(i), Via::Internet, ticket) == RequestResult::WrongCode;
+    CHECK(tried == kInternetTriesOverall && kInternetTriesOverall * (kCodeLifeMs / kTryWindowMs + 1) < 1000000);
+    CHECK(m.tryCode(m.made.code, "192.0.2.50") == RequestResult::Ok);
+
+    // Only those who came in that way go when the internet door closes.
+    Fixture o;
+    o.create();
+    CHECK(!o.share.endFrom(Via::Internet, End::OwnerEnded) && o.share.view().phase == Phase::Waiting);
+    CHECK(o.tryCode(o.made.code, "192.0.2.50") == RequestResult::Ok);
+    CHECK(!o.share.endFrom(Via::Internet, End::OwnerEnded) && o.share.endFrom(Via::Lan, End::OwnerEnded));
+
     // One IPv6 home counts as one visitor, however many addresses it uses.
     CHECK(attemptKey("2001:db8:1:2::1") == attemptKey("2001:db8:1:2:ffff::9"));
     CHECK(attemptKey("2001:db8:1:2::1") != attemptKey("2001:db8:1:3::1"));

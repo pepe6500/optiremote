@@ -171,6 +171,10 @@ enum class Key {
     ShareEndedOwner,
     ShareFailed,
     SharePanelStuck,
+    ShareLinkAwayFmt, // "Away from home: {address}"
+    ShareLinkHomeFmt, // "At home: {address}"
+    ShareHintAway,
+    ShareHintHome,
 
     // Devices that signed in to Direct Network
     DirectDevicesBtnFmt, // "Devices ({count})"

@@ -14,6 +14,7 @@ struct RecentHost {
     int64_t connectedAt = 0;   // seconds since 1970
     // From protectSecret(), never the key or code itself; empty if there is none. The code is from a viewer up to 0.5.1.
     std::string protectedKey, protectedCode;
+    std::string protectedMark; // the same for HostClient::deviceMark(), which only internet hosts give
 };
 
 // The hosts connected to before, latest first, one entry for each address. Every change reads the file again first,
@@ -30,6 +31,8 @@ public:
     // An empty protectedKey keeps what the entry has. A new one takes the place of an old code too.
     bool remember(const Address& address, std::string_view name, const std::string& protectedKey, int64_t now);
     bool forget(const Address& address);
+    // For an address that is in the list.
+    bool keepMark(const Address& address, const std::string& protectedMark);
     // Forgets this key or code, and only if the entry still has it: another viewer may have stored a newer one.
     bool forgetSecret(const Address& address, const std::string& protectedSecret);
 

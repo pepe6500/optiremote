@@ -592,6 +592,52 @@ static void handle_rx_dtls(tailrtc_t *rtc, const uint8_t *rx_buf, size_t n,
     else if (drc < 0) notify_disconnected_once(rtc);
 }
 
+/* Anyone can send packets to the port, so what waits to be sent gets its turn however many arrive. */
+int tailrtc_receive_turn(tailrtc_t *rtc)
+{
+    uint8_t rx_buf[2048];
+    int taken = 0;
+    while (taken < TAILRTC_RX_PER_TURN && !atomic_load_explicit(&rtc->stop_flag, memory_order_acquire)) {
+        struct sockaddr_storage raw_from;
+        socklen_t raw_from_len = sizeof(raw_from);
+        ssize_t n = tailrtc_recvfrom(rtc->sock, rx_buf, sizeof(rx_buf), 0,
+                                     (struct sockaddr *)&raw_from, &raw_from_len);
+        if (n <= 0) {
+#if defined(_WIN32)
+            if (n < 0 && WSAGetLastError() == WSAEMSGSIZE) {
+                taken++;
+                continue;
+            }
+#endif
+            break;
+        }
+        taken++;
+
+        if (atomic_load_explicit(&rtc->tailscale_only, memory_order_acquire) &&
+            !tailrtc_is_tailscale_sockaddr(&raw_from)) {
+            continue;
+        }
+
+        struct sockaddr_storage from;
+        socklen_t from_len = 0;
+        if (tailrtc_normalize_peer_addr(rtc, &raw_from, &from, &from_len) != 0) {
+            continue;
+        }
+
+        tailrtc_pkt_kind_t kind = tailrtc_demux_packet(rx_buf, (size_t)n);
+        if (kind == TAILRTC_PKT_STUN) {
+            if (handle_rx_stun(rtc, rx_buf, (size_t)n, &from, from_len)) {
+                break;
+            }
+        } else if (kind == TAILRTC_PKT_DTLS) {
+            handle_rx_dtls(rtc, rx_buf, (size_t)n, &from, from_len);
+        } else if (kind == TAILRTC_PKT_RTCP) {
+            tailrtc_handle_rtcp_packet(rtc, rx_buf, (size_t)n);
+        }
+    }
+    return taken;
+}
+
 static void *io_thread_main(void *arg)
 {
     tailrtc_t *rtc = (tailrtc_t *)arg;
@@ -601,7 +647,6 @@ static void *io_thread_main(void *arg)
     tailrtc_mutex_lock(&rtc->send_lock);
     tailrtc_mutex_unlock(&rtc->send_lock);
 
-    uint8_t rx_buf[2048];
     uint64_t last_stun_ms = 0;
     uint64_t last_dtls_tick_ms = 0;
     uint64_t last_sr_ms = 0;
@@ -613,45 +658,7 @@ static void *io_thread_main(void *arg)
             break;
         }
         if (sock_readable) {
-            for (;;) {
-                if (atomic_load_explicit(&rtc->stop_flag, memory_order_acquire)) {
-                    break;
-                }
-                struct sockaddr_storage raw_from;
-                socklen_t raw_from_len = sizeof(raw_from);
-                ssize_t n = tailrtc_recvfrom(rtc->sock, rx_buf, sizeof(rx_buf), 0,
-                                             (struct sockaddr *)&raw_from, &raw_from_len);
-                if (n <= 0) {
-#if defined(_WIN32)
-                    if (n < 0 && WSAGetLastError() == WSAEMSGSIZE) {
-                        continue;
-                    }
-#endif
-                    break;
-                }
-
-                if (atomic_load_explicit(&rtc->tailscale_only, memory_order_acquire) &&
-                    !tailrtc_is_tailscale_sockaddr(&raw_from)) {
-                    continue;
-                }
-
-                struct sockaddr_storage from;
-                socklen_t from_len = 0;
-                if (tailrtc_normalize_peer_addr(rtc, &raw_from, &from, &from_len) != 0) {
-                    continue;
-                }
-
-                tailrtc_pkt_kind_t kind = tailrtc_demux_packet(rx_buf, (size_t)n);
-                if (kind == TAILRTC_PKT_STUN) {
-                    if (handle_rx_stun(rtc, rx_buf, (size_t)n, &from, from_len)) {
-                        break;
-                    }
-                } else if (kind == TAILRTC_PKT_DTLS) {
-                    handle_rx_dtls(rtc, rx_buf, (size_t)n, &from, from_len);
-                } else if (kind == TAILRTC_PKT_RTCP) {
-                    tailrtc_handle_rtcp_packet(rtc, rx_buf, (size_t)n);
-                }
-            }
+            (void)tailrtc_receive_turn(rtc);
         }
 
         if (atomic_load_explicit(&rtc->stop_flag, memory_order_acquire)) {

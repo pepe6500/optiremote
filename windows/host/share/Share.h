@@ -27,6 +27,11 @@ inline constexpr uint64_t kGuestAbsenceMs = 3 * 60 * 1000;
 inline constexpr size_t kTriesPerPeer = 5;
 inline constexpr size_t kTriesOverall = 60;
 inline constexpr uint64_t kTryWindowMs = 60 * 1000;
+// Wrong codes from the internet are counted apart, so nobody out there can hold up a guest at home.
+// The total is far above what the listener lets strangers send (Gate::limits(): 200 new connections in ten
+// seconds, 5 tries for each address), so flooding it with wrong codes does not hold up the real guest either.
+// A code lives five minutes: at most 60,000 of 10^12 are tried, and the owner still has to approve.
+inline constexpr size_t kInternetTriesOverall = 10000;
 inline constexpr size_t kMaxNameChars = 40;
 
 enum class Phase : uint8_t { Idle, Waiting, Requested, Active };
@@ -95,6 +100,8 @@ public:
     bool decide(std::string_view window, std::string_view request, bool allow);
     // Ends whatever is going on. Returns false when there was nothing.
     bool end(End reason);
+    // The same for a guest or a request that came in this way. A code nobody used yet stays.
+    bool endFrom(Via via, End reason);
 
     // --- the guest's side ---
     RequestResult request(std::string_view code, std::string_view name, std::string_view peer, Via via,
@@ -124,11 +131,18 @@ private:
         uint64_t atMs = 0;
     };
 
+    // Wrong codes of the last minute.
+    struct Tries {
+        size_t overall, peers;  // how many are allowed together, and how many senders are told apart
+        tv::FlatMap<std::string, std::vector<uint64_t>> byPeer;
+        std::vector<uint64_t> all;
+    };
+
     void advanceLocked(uint64_t now);
     void endLocked(End reason, uint64_t now);
     bool ticketMatchesLocked(std::string_view ticket) const;
-    int retryAfterLocked(const std::string& peer, uint64_t now);
-    void recordTryLocked(const std::string& peer, uint64_t now);
+    static int retryAfter(Tries& tries, const std::string& peer, uint64_t now);
+    static void recordTry(Tries& tries, const std::string& peer, uint64_t now);
     std::string randomHexLocked(size_t bytes);
     std::string randomCodeLocked();
 
@@ -145,8 +159,8 @@ private:
     std::string code_, window_, request_, ticket_, guest_, name_;
     Via via_ = Via::Lan;
     std::vector<Past> past_;
-    tv::FlatMap<std::string, std::vector<uint64_t>> triesByPeer_;
-    std::vector<uint64_t> tries_;
+    Tries lanTries_{kTriesOverall, 256, {}, {}};
+    Tries internetTries_{kInternetTriesOverall, 4096, {}, {}};
 };
 
 } // namespace tv::share

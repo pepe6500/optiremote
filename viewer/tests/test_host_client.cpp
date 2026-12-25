@@ -116,6 +116,8 @@ void password() {
     CHECK(origin == "http://127.0.0.1:" + std::to_string(host.port));
     CHECK(client.status(status, detail) == R::Ok);
 
+    CHECK(client.deviceMark().empty()); // this host gave none
+
     viewer::HostClient plain({false, "192.0.2.1", 7444}); // refused before anything is sent
     secret = L"secret";
     CHECK(plain.login(R::NeedPassword, secret, detail) == R::Refused && secret.empty());
@@ -318,6 +320,51 @@ void savedSecretsStayWhereTheyBelong() {
     CHECK(passwords == 1 && codes == 2 && body == "{\"password\":\"a password\"}" && typed.empty() && given.protectedKey.empty()); // and is not kept
 }
 
+// An internet host counts the guesses of a device it knows separately. The viewer has to bring back what it was given.
+void deviceMark() {
+    Running host;
+    std::string sent, statusCookie;
+    int issued = 0;
+    bool in = false;
+    const std::string mark(64, 'a'), second(64, 'b');
+    host.server.Get("/api/status", [&](const Req& r, Res& res) {
+        statusCookie += r.get_header_value("Cookie");
+        if (in) return res.set_content(kStatus, "application/json");
+        res.status = 401;
+        res.set_content(R"({"code":"password-required"})", "application/json");
+    });
+    host.server.Post("/api/auth/password", [&](const Req& r, Res& res) {
+        sent = r.get_header_value("Cookie");
+        in = r.body.find("right") != std::string::npos;
+        if (!in) { res.status = 401; return res.set_content("{}", "application/json"); }
+        res.cookies = {"other=" + std::string(700, 'x') + "; Path=/", "tr_pw=1; HttpOnly; Path=/", "tr_device=" + (issued++ ? second : mark) + "; HttpOnly; Path=/"};
+        res.set_content("{}", "application/json");
+    });
+    host.start();
+    std::string detail;
+    std::wstring typed = L"right";
+    {
+        viewer::HostClient client(host.address());
+        CHECK(client.login(R::NeedPassword, typed, detail) == R::Ok && sent.empty() && client.deviceMark() == mark);
+    }
+    in = false;
+    statusCookie.clear();
+    {
+        viewer::HostClient client(host.address()); // the viewer was started again
+        client.showDeviceMark(mark);
+        viewer::RemoteStatus status;
+        CHECK(client.status(status, detail) == R::NeedPassword && statusCookie == "tr_device=" + mark); // a mark signs nobody in
+        typed = L"wrong";
+        CHECK(client.login(R::NeedPassword, typed, detail) == R::Wrong && sent == "tr_device=" + mark && client.deviceMark() == mark);
+        typed = L"right";
+        CHECK(client.login(R::NeedPassword, typed, detail) == R::Ok && sent == "tr_device=" + mark && client.deviceMark() == second);
+    }
+    viewer::HostClient broken(host.address()); // nothing but a mark goes into the header
+    broken.showDeviceMark("x\r\nEvil: 1");
+    typed = L"right";
+    CHECK(broken.login(R::NeedPassword, typed, detail) == R::Ok && sent.empty());
+}
+
 void unreachable() {
     int port;
     { Running gone; gone.start(); port = gone.port; }
@@ -341,6 +388,7 @@ int main() {
     fromBeforeKeys();
     olderHost();
     savedSecretsStayWhereTheyBelong();
+    deviceMark();
     unreachable();
     std::puts("test_host_client passed");
 }

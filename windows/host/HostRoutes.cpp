@@ -6,6 +6,7 @@
 #include "VirtualDisplay.h"
 #include "WakeOnLAN.h"
 #include "WinFs.h"
+#include "internet/InternetGate.h"
 #include <objbase.h>
 #include <wincodec.h>
 #include <wrl/client.h>
@@ -165,7 +166,7 @@ void writeUpdateStatus(MutJsonVal out, const updater::RemoteSnapshot& s) {
     }
 }
 
-void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
+void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state, const internet::Gate* gate) {
     auto& test = state.test;
     auto& physicalModes = state.physicalModes;
     auto& web = state.web;
@@ -183,7 +184,7 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
     auto& lastSessionErrorAtMs = state.lastSessionErrorAtMs;
     auto& restorePending = state.restorePending;
     auto& idleSince = state.idleSince;
-    auto ownerOf = [isDirect](const Req& r) { return sessionOwner(r, isDirect); };
+    auto ownerOf = [isDirect, gate](const Req& r) { return gate ? gate->callerOf(r).id : sessionOwner(r, isDirect); };
     auto writeLanList = [](MutJsonVal arr, const std::vector<LanInterface>& lans) {
         for (const auto& iface : lans) {
             auto row = arr.pushObj();
@@ -715,7 +716,7 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
     });
     srv.Get("/api/displays/{id}/modes",displayModeRoute);
     srv.Post("/api/displays/{id}/mode",displayModeRoute);
-    registerSessionRoutes(srv, isDirect, state);
+    registerSessionRoutes(srv, isDirect, state, gate);
     srv.Get("/icon-180.png", [web](const Req&, Res& res){
         if (res.file(fs::join(web, L"icon-180.png"), "image/png")) return;
         auto png = cachedAppleTouchIconPng();
@@ -723,9 +724,9 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
         res.set_content(std::move(png), "image/png");
         res.set_header("Cache-Control", "public, max-age=86400");
     });
-    auto serveIndexHtml = [&, web, isDirect, buildStatusDoc](const Req& r, Res& res) {
+    auto serveIndexHtml = [&, web, isDirect, gate, buildStatusDoc](const Req& r, Res& res) {
         // The start page carries the host status inline, so it needs the password too.
-        const bool allowInline = isDirect ? !r.device.empty() : passwordSatisfied(state, r);
+        const bool allowInline = gate ? gate->isOwner(r) : isDirect ? !r.device.empty() : passwordSatisfied(state, r);
         if (allowInline && r.method == "GET") {
             std::string html = readSmallFile(fs::join(web, L"index.html"));
             auto pos = html.find("<script");

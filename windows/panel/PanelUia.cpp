@@ -6,8 +6,10 @@ namespace panel_ui {
 namespace {
 
 std::vector<int> visibleInteractiveIds() {
-    std::vector<int> ids{TabTailscale, TabDirect, WinMinBtn, WinCloseBtn, ShareBtn, ShareLockName, ShareEndBtn, Copy, TsOpenConsole,
-                         TsCopyAiBtn, DirPortPill, DirToggle, DirCopyAiBtn, DirCode, DirAddrCombo, DirCopyBtn, DirResetBtn, DirDevicesBtn};
+    std::vector<int> ids{TabTailscale, TabDirect, TabInternet, WinMinBtn, WinCloseBtn, ShareBtn, ShareLockName, ShareEndBtn, Copy, TsOpenConsole,
+                         TsCopyAiBtn, DirPortPill, DirToggle, DirCopyAiBtn, DirCode, DirAddrCombo, DirCopyBtn, DirResetBtn, DirDevicesBtn,
+                         NetToggle, NetSubtitle, NetTrouble, NetUrl, NetCertificate, NetHomeAddress, NetCopyBtn, NetSettings,
+                         NetRetry, NetPortsTitle, NetPortTcp, NetPortUdp, NetPortsHint, NetLoginsTitle, NetSignOut, NetLogins};
     for (int id = FirstPeer; id < int(controls.size()); ++id) ids.push_back(id);
     ids.insert(ids.end(), {FooterVersion, RemoteUnlock, Login});
     std::erase_if(ids, [](int id) { return id < 0 || id >= int(controls.size()) || !controls[id].visible; });
@@ -15,11 +17,11 @@ std::vector<int> visibleInteractiveIds() {
 }
 
 bool isTextId(int id) {
-    return id == DirCode || id == ShareLockName;
+    return id == DirCode || id == ShareLockName || isInternetText(id);
 }
 
 bool isToggleId(int id) {
-    return id == Login || id == RemoteUnlock || id == DirToggle;
+    return id == Login || id == RemoteUnlock || id == DirToggle || id == NetToggle;
 }
 
 int stablePeerRuntimeId(const std::wstring &dns) {
@@ -38,6 +40,12 @@ std::wstring automationIdFor(int id) {
     case ShareBtn:      return L"ShareBtn";
     case ShareLockName: return L"ShareLockName";
     case ShareEndBtn:   return L"ShareEndBtn";
+    case TabInternet:   return L"TabInternet";
+    case NetToggle:     return L"NetToggle";
+    case NetCopyBtn:    return L"NetCopyBtn";
+    case NetSettings:   return L"NetSettings";
+    case NetRetry:      return L"NetRetry";
+    case NetSignOut:    return L"NetSignOut";
     case Copy:          return L"Copy";
     case TsOpenConsole: return L"TsOpenConsole";
     case TsCopyAiBtn:   return L"TsCopyAiBtn";
@@ -69,6 +77,7 @@ std::wstring nameFor(int id) {
     case WinMinBtn:    return L"Minimize";
     case WinCloseBtn:  return L"Close";
     case DirToggle:    return T(tv::i18n::Key::DirectCardTitle);
+    case NetToggle:    return controls[NetTitle].text;
     case DirResetBtn:  return T(tv::i18n::Key::DirectRotateTooltip);
     case DirCode:      return T(tv::i18n::Key::DirectCodeLabel) + L": " + controls[DirCode].text;
     default: break;
@@ -85,7 +94,7 @@ std::wstring nameFor(int id) {
 }
 
 long controlTypeFor(int id) {
-    if (id == TabTailscale || id == TabDirect) return UIA_TabItemControlTypeId;
+    if (id == TabTailscale || id == TabDirect || id == TabInternet) return UIA_TabItemControlTypeId;
     if (isToggleId(id)) return UIA_CheckBoxControlTypeId;
     if (isTextId(id)) return UIA_TextControlTypeId;
     return UIA_ButtonControlTypeId;
@@ -444,6 +453,7 @@ public:
         if (id < 0) return UIA_E_ELEMENTNOTAVAILABLE;
         bool on = (id == Login)        ? model.login
                 : (id == RemoteUnlock) ? model.remoteUnlock
+                : (id == NetToggle)    ? model.internet.enabled
                                        : model.directEnabled;
         *pRetVal = on ? ToggleState_On : ToggleState_Off;
         return S_OK;
