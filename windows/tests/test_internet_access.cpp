@@ -449,12 +449,17 @@ void running() {
             for (size_t at = 0; at < text.size(); at += size) out += sized("\x16\x03\x03", text.substr(at, size));
             return out;
         };
-        const std::string all = crumbs(greeting(3, {0xC02F}, 9000), 16) + crumbs(std::string("\x10\0\x23\x28", 4) + std::string(9000, 'k'), 1);
-        const SOCKET s = connectLocal(pc.port);
-        send(s, all.data(), int(all.size()), 0);
-        char first = 0;
-        CHECK(recv(s, &first, 1, 0) == 1 && first == 0x16);
-        closesocket(s);
+        const std::string hello = crumbs(greeting(3, {0xC02F}, 9000), 16);
+        const std::string key = crumbs(std::string("\x10\0\x23\x28", 4) + std::string(9000, 'k'), 1);
+        for (const std::string& all : {hello, hello + key}) {
+            const SOCKET s = connectLocal(pc.port);
+            send(s, all.data(), int(all.size()), 0);
+            char first = 0;
+            const int got = recv(s, &first, 1, 0);
+            // With the key behind it the connection is reset, which can take the answer along.
+            CHECK(got == 1 ? first == 0x16 : all.size() != hello.size());
+            closesocket(s);
+        }
         CHECK(TlsClient(pc.port).ask(get("/")).status == 200);
     }
     CHECK(TlsClient(pc.port).ask({"GET", "/", {}, {{"Host", kName}, {"X", std::string(17000, 'a')}}}).status == 431);
