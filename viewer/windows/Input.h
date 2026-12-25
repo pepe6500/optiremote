@@ -21,6 +21,7 @@ protected:
 class Input final : KeySink {
 public:
     static constexpr UINT kToggleFullscreen = WM_APP + 20; // posted to the window
+    static constexpr UINT kToggleStats = WM_APP + 21;      // likewise
 
     void attach(HWND window) { window_ = window; }
     // nullptr when not connected. After it returns, the previous sender is no longer used.
@@ -43,6 +44,7 @@ private:
     void remoteKey(const char* code, bool down, bool repeat, uint8_t mods) override;
     void secureAttention() override;
     void toggleFullscreen() override;
+    void toggleStats() override;
     void releaseButtons();
     uint32_t nextSequence() { return ++sequence_ ? sequence_ : ++sequence_; } // 0 means "no number" to the host
 

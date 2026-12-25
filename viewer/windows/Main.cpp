@@ -89,8 +89,8 @@ bool onOwnDesktop() {
     return ok;
 }
 
-// The look of a static control. Empty if it could not be drawn.
-Label drawnLabel(const wchar_t* text, HFONT font, int width, int height) {
+// The look of a static control: one centred line, or several from the left. Empty if it could not be drawn.
+Label drawnLabel(const wchar_t* text, HFONT font, int width, int height, bool lines = false) {
     Label label;
     BITMAPINFO info{};
     info.bmiHeader = {sizeof(info.bmiHeader), width, -height, 1, 32, BI_RGB};
@@ -104,7 +104,8 @@ Label drawnLabel(const wchar_t* text, HFONT font, int width, int height) {
         FrameRect(dc, &r, GetSysColorBrush(COLOR_WINDOWFRAME));
         SetBkMode(dc, TRANSPARENT);
         SetTextColor(dc, GetSysColor(COLOR_BTNTEXT));
-        DrawTextW(dc, text, -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        if (lines) InflateRect(&r, -height / 8, -height / 8);
+        DrawTextW(dc, text, -1, &r, DT_NOPREFIX | (lines ? DT_LEFT : DT_CENTER | DT_VCENTER | DT_SINGLELINE));
         GdiFlush();
         const auto* p = static_cast<const uint32_t*>(bits);
         label.pixels.assign(p, p + size_t(width) * size_t(height));
@@ -117,6 +118,19 @@ Label drawnLabel(const wchar_t* text, HFONT font, int width, int height) {
     if (bitmap) DeleteObject(bitmap);
     if (dc) DeleteDC(dc);
     return label;
+}
+
+// As large as the text needs, but not narrower than minWidth, so that changing numbers do not resize it all the time.
+Label statsLabel(const std::wstring& text, HFONT font, int minWidth) {
+    RECT r{};
+    const HDC dc = CreateCompatibleDC(nullptr);
+    if (!dc) return {};
+    const HGDIOBJ old = SelectObject(dc, font);
+    DrawTextW(dc, text.c_str(), -1, &r, DT_CALCRECT | DT_NOPREFIX);
+    SelectObject(dc, old);
+    DeleteDC(dc);
+    const int height = r.bottom * 4 / 3 + 2, pad = height / 8;
+    return drawnLabel(text.c_str(), font, (std::max)(int(r.right) + 2 * pad + 2, minWidth), height, true);
 }
 
 // What was typed as the code or password: one copy, wiped with its last user.
@@ -145,8 +159,8 @@ public:
 private:
     static constexpr UINT kOutcome = WM_APP + 50, kUpdateLooked = WM_APP + 51;
     static_assert(kConnect == IDOK);
-    static constexpr UINT kMenuFullscreen = 0x1000, kMenuDisplay = 0x1010, kMenuAttention = 0x1020;
-    static constexpr UINT_PTR kTick = 1, kRetry = 2, kHint = 3;
+    static constexpr UINT kMenuFullscreen = 0x1000, kMenuDisplay = 0x1010, kMenuAttention = 0x1020, kMenuStats = 0x1030;
+    static constexpr UINT_PTR kTick = 1, kRetry = 2, kHint = 3, kStats = 4;
     static constexpr int kMaxRetries = 6;
 
     static LRESULT CALLBACK route(HWND h, UINT m, WPARAM w, LPARAM l);
@@ -159,6 +173,9 @@ private:
     void hint(const wchar_t* text);
     void drawHint();
     void endHint();
+    void toggleStats();
+    void startStats();
+    void drawStats(const StatsRates& rates);
 
     bool typedAddress(Address& out);
     void showAddress(const Address& address);
@@ -198,6 +215,8 @@ private:
     RemoteStatus status_;
     std::string sessionId_, displayId_;
     std::wstring hintText_;
+    bool statsOn_ = false;    // kept across connections, not across runs
+    StatsSample statsBefore_; // of stream_
     WINDOWPLACEMENT placement_{sizeof(placement_)};
     HCURSOR cursor_ = LoadCursorW(nullptr, IDC_ARROW);
     bool busy_ = false, fullscreen_ = false, ready_ = false, cursorDrawn_ = false, away_ = false, shown_ = false, h265Broken_ = false, closing_ = false;
@@ -259,6 +278,7 @@ bool App::createWindows() {
     const HMENU menu = GetSystemMenu(video_, FALSE);
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, kMenuFullscreen, tr(L"전체 화면\tCtrl+Alt+Shift+F", L"Full screen\tCtrl+Alt+Shift+F"));
+    AppendMenuW(menu, MF_STRING, kMenuStats, tr(L"성능 지표\tCtrl+Alt+Shift+S", L"Statistics\tCtrl+Alt+Shift+S"));
     AppendMenuW(menu, MF_STRING, kMenuDisplay, tr(L"다음 모니터", L"Next display"));
     AppendMenuW(menu, MF_STRING, kMenuAttention, tr(L"Ctrl+Alt+Del 보내기\tCtrl+Alt+End", L"Send Ctrl+Alt+Del\tCtrl+Alt+End"));
     input_.attach(video_);
@@ -406,6 +426,34 @@ void App::endHint() {
     if (stream_) stream_->setLabel({});
 }
 
+void App::toggleStats() {
+    statsOn_ = !statsOn_;
+    CheckMenuItem(GetSystemMenu(video_, FALSE), kMenuStats, MF_BYCOMMAND | (statsOn_ ? MF_CHECKED : MF_UNCHECKED));
+    if (statsOn_) {
+        SetTimer(video_, kStats, 1000, nullptr);
+        startStats();
+    } else {
+        KillTimer(video_, kStats);
+        if (stream_) {
+            stream_->measure(false);
+            stream_->setStats({});
+        }
+    }
+}
+
+// For a new stream, or when they are switched on: nothing counted before is compared with.
+void App::startStats() {
+    if (!stream_) return;
+    stream_->measure(true);
+    statsBefore_ = stream_->sample();
+    drawStats(statsRates(statsBefore_, statsBefore_));
+}
+
+void App::drawStats(const StatsRates& rates) {
+    const int dpi = int(GetDpiForWindow(video_));
+    stream_->setStats(statsLabel(statsText(rates, tr), font_, MulDiv(380, dpi, 96)));
+}
+
 void App::later(std::function<void()> work) {
     if (worker_.joinable()) worker_.join();
     worker_ = std::thread(std::move(work));
@@ -521,6 +569,7 @@ void App::finished(std::unique_ptr<Outcome> o) {
         displayId_ = status_.displays[o->display].id;
         say(L"");
         title();
+        if (statsOn_) startStats();
         return;
     }
     if (retries_ > 0 && (o->result == R::Unreachable || o->result == R::Limited)) return ended(Stream::Lost);
@@ -688,6 +737,7 @@ LRESULT App::videoMessage(UINT m, WPARAM w, LPARAM l) {
     case Stream::kCursorDrawn: if (ours) cursorDrawn_ = w != 0; return 0;
     case Stream::kNoAttention: if (ours) hint(tr(L"원격 PC에서 Ctrl+Alt+Del을 실행하지 못했습니다", L"The remote PC could not do Ctrl+Alt+Del")); return 0;
     case Input::kToggleFullscreen: setFullscreen(!fullscreen_); return 0;
+    case Input::kToggleStats: toggleStats(); return 0;
 
     case WM_KEYDOWN: case WM_KEYUP: case WM_SYSKEYDOWN: case WM_SYSKEYUP: case WM_CHAR: case WM_SYSCHAR: case WM_DEADCHAR: case WM_SYSDEADCHAR:
         if (input_.keyMessage(m, w, l)) return 0;
@@ -712,6 +762,7 @@ LRESULT App::videoMessage(UINT m, WPARAM w, LPARAM l) {
     case WM_EXITMENULOOP: input_.menuClosed(); break;
     case WM_SYSCOMMAND:
         if ((w & 0xFFF0) == kMenuFullscreen) { setFullscreen(!fullscreen_); return 0; }
+        if ((w & 0xFFF0) == kMenuStats) { toggleStats(); return 0; }
         if ((w & 0xFFF0) == kMenuDisplay) { nextDisplay(); return 0; }
         if ((w & 0xFFF0) == kMenuAttention) { input_.releaseAll(); if (stream_) stream_->secureAttention(); return 0; }
         if ((w & 0xFFF0) == SC_KEYMENU && l != L' ') return 0;
@@ -735,6 +786,12 @@ LRESULT App::videoMessage(UINT m, WPARAM w, LPARAM l) {
         if (w == kTick) { updateCapture(); if (hint_) drawHint(); }
         else if (w == kRetry) { KillTimer(video_, kRetry); if (!busy_) startConnect(); }
         else if (w == kHint) endHint();
+        else if (w == kStats && stream_) {
+            StatsSample now = stream_->sample();
+            const StatsRates rates = statsRates(statsBefore_, now);
+            statsBefore_ = std::move(now);
+            drawStats(rates);
+        }
         return 0;
     case WM_ERASEBKGND:
         if (!stream_ || !stream_->videoRect().right) FillRect(HDC(w), [&] { static RECT r; GetClientRect(video_, &r); return &r; }(), HBRUSH(GetStockObject(BLACK_BRUSH)));

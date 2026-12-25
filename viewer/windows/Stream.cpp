@@ -119,6 +119,30 @@ void Stream::setLabel(Label label) {
     if (changeEvent_) SetEvent(changeEvent_.get());
 }
 
+void Stream::setStats(Label stats) {
+    {
+        std::lock_guard lock(mutex_);
+        stats_ = std::move(stats);
+    }
+    restatted_ = true;
+    if (changeEvent_) SetEvent(changeEvent_.get());
+}
+
+void Stream::measure(bool on) {
+    std::lock_guard lock(mutex_);
+    measuring_ = on;
+    delaysUs_.clear();
+}
+
+StatsSample Stream::sample() {
+    tailrtc_viewer_stats_t s{};
+    if (rtc_) tailrtc_viewer_get_stats(rtc_, &s);
+    StatsSample out{tailrtc_viewer_now_us(), s.bytes_received, s.packets_recovered, s.frames_skipped, s.rtt_ms, s.codec == TAILRTC_CODEC_H265, {}};
+    std::lock_guard lock(mutex_);
+    out.delaysUs.swap(delaysUs_);
+    return out;
+}
+
 RECT Stream::videoRect() const {
     const uint64_t a = rectOrigin_, b = rectEnd_;
     return {LONG(a >> 32), LONG(uint32_t(a)), LONG(b >> 32), LONG(uint32_t(b))};
@@ -182,6 +206,13 @@ void Stream::videoLoop() {
     DXGI_FRAME_STATISTICS_MEDIA first{}, seen{};
     int failures = 0;
     bool redraw = false; // the last picture has to be drawn again
+    bool fresh = false;  // the pending picture has not been shown before
+    // New statistics go out with the next frame. If none is presented by statsDue, the last one is drawn again for them.
+    constexpr double kStatsWaitMs = 200;
+    bool statsShown = false, statsStale = false;
+    double statsDue = 0;
+    uint64_t presentCalled = 0;
+    presenter.beforePresentContext = &presentCalled;
 
     auto pollStatistics = [&] {
         DXGI_FRAME_STATISTICS_MEDIA s{};
@@ -204,6 +235,15 @@ void Stream::videoLoop() {
     };
     auto show = [&] {
         if (!presenter.show(pending, PresentMode::Queue, &err)) return false;
+        if (statsShown) {
+            if (fresh && measuring_ && pendingTimes.lastPacket && presentCalled >= pendingTimes.lastPacket) {
+                std::lock_guard lock(mutex_);
+                if (delaysUs_.size() < 4096) delaysUs_.push_back(uint32_t(presentCalled - pendingTimes.lastPacket));
+            }
+            statsStale = false;
+            statsDue = nowMs() + kStatsWaitMs;
+        }
+        fresh = false;
         const RECT r = presenter.videoRect();
         turn_ = presenter.turn();
         rectOrigin_ = pack(r.left, r.top);
@@ -232,7 +272,9 @@ void Stream::videoLoop() {
             due.QuadPart = -LONGLONG((std::max)(0.01, pacer.holdUntil() - nowMs()) * 10000);
             if (timer && SetWaitableTimer(timer.get(), &due, 0, nullptr, nullptr, FALSE)) handles[count++] = timer.get();
         }
-        const DWORD woke = WaitForMultipleObjects(count, handles, FALSE, count == 3 && pacer.hasFrame() ? 1 : INFINITE);
+        DWORD timeout = count == 3 && pacer.hasFrame() ? 1 : INFINITE;
+        if (timeout == INFINITE && statsStale && !pacer.waitingForDisplay()) timeout = DWORD((std::max)(0.0, statsDue - nowMs())) + 1;
+        const DWORD woke = WaitForMultipleObjects(count, handles, FALSE, timeout);
         if (woke == WAIT_OBJECT_0 || woke == WAIT_FAILED) break;
         if (woke == WAIT_OBJECT_0 + 3 && handles[3] == presenter.frameLatencyWaitable()) pacer.displayReady(nowMs());
         else if (pacer.waitingForDisplay() && WaitForSingleObject(presenter.frameLatencyWaitable(), 0) == WAIT_OBJECT_0) pacer.displayReady(nowMs());
@@ -244,6 +286,20 @@ void Stream::videoLoop() {
         if (relabelled_.exchange(false)) {
             std::lock_guard lock(mutex_);
             presenter.setLabel(label_);
+            redraw = true;
+        }
+        if (restatted_.exchange(false)) {
+            std::lock_guard lock(mutex_);
+            const bool shows = bool(stats_);
+            if (shows && statsShown) statsStale = true;
+            else redraw = true; // switched on or off: at once
+            statsShown = shows;
+            if (!shows) statsStale = false;
+            presenter.beforePresent = shows ? +[](void* at) { *static_cast<uint64_t*>(at) = tailrtc_viewer_now_us(); } : nullptr;
+            presenter.setStats(std::move(stats_));
+        }
+        if (statsStale && nowMs() >= statsDue) {
+            statsStale = false;
             redraw = true;
         }
         if (redraw && !pending.texture && last.texture && !pacer.waitingForDisplay()) { // at once, even if the picture stands still
@@ -266,6 +322,7 @@ void Stream::videoLoop() {
                 pending = picture;
                 pendingTimes = f.times;
                 pendingTimes.decoded = tailrtc_viewer_now_us();
+                fresh = true;
                 pacer.frameArrived();
             } else if (result != Decoder::Result::Nothing) {
                 tailrtc_viewer_request_keyframe(rtc_);
