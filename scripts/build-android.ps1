@@ -5,7 +5,8 @@ Tests and builds the Android app, then signs it with the release key of this PC.
 .DESCRIPTION
 The key lives outside the repository, in %LOCALAPPDATA%\OptiRemote-signing\android, and is made once.
 Its password is random and is stored next to it, encrypted with DPAPI for the current Windows user.
-Every later version has to be signed with the same key, or phones refuse the update. An existing key is never replaced.
+Every later version has to be signed with the same key, or phones refuse the update. An existing key is never replaced,
+and no new one is made while android\release-certificate.sha256 names the key of the apps that are already out.
 
 .EXAMPLE
 .\scripts\build-android.ps1
@@ -55,6 +56,8 @@ try {
     if (Test-Path -LiteralPath $secret) {
         $plain=[Security.Cryptography.ProtectedData]::Unprotect([IO.File]::ReadAllBytes($secret), $null, $scope)
         $env:OPTIREMOTE_KEY_PASSWORD=[Text.Encoding]::ASCII.GetString($plain)
+    } elseif (Test-Path -LiteralPath (Join-Path $project 'release-certificate.sha256')) {
+        throw "The release key is not in $KeyFolder. Restore it with scripts\sign-update.ps1 -Restore. A new key cannot update installed apps."
     } else {
         Write-Host "Making the release key in $KeyFolder"
         New-Item -ItemType Directory -Force -Path $KeyFolder | Out-Null

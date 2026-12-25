@@ -2,6 +2,12 @@ plugins {
     id("com.android.application")
 }
 
+/** 업데이트를 확인하는 공개 키. 윈도우 프로그램에 넣는 파일에서 읽어, 두 곳이 어긋나지 않게 한다. */
+val updateKey = Regex("0x([0-9a-f]{2})")
+    .findAll(providers.fileContents(layout.projectDirectory.file("../../windows/host/updater/UpdatePublicKey.inc")).asText.get())
+    .joinToString("") { it.groupValues[1] }
+    .also { check(it.length == 128) { "UpdatePublicKey.inc does not hold a 64-byte key" } }
+
 android {
     namespace = "io.github.pepe6500.optiremote"
     compileSdk {
@@ -15,16 +21,23 @@ android {
         // 37부터는 같은 와이파이의 PC에 접속할 때 새 권한(ACCESS_LOCAL_NETWORK)을 따로 물어야 한다.
         targetSdk = 36
         // 같은 앱 위에 새 버전을 설치하려면 versionCode가 커져야 한다. 0.5.0은 500, 1.2.3은 10203.
-        versionCode = 500
-        versionName = "0.5.0"
+        versionCode = 600
+        versionName = "0.6.0"
     }
 
     buildTypes {
         release {
+            buildConfigField("String", "UPDATE_KEY", "\"$updateKey\"")
+            buildConfigField("String", "UPDATE_DOWNLOADS", "\"https://github.com/pepe6500/optiremote/releases/download/\"")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
             // 서명은 scripts/build-android.ps1이 따로 한다. 키가 Gradle과 CI를 거치지 않게 하기 위해서다.
+        }
+        debug {
+            // 업데이트 시험은 -PupdateKey, -PupdateDownloads로 시험용 키와 서버를 준다. 주지 않으면 업데이트를 찾지 않는다.
+            buildConfigField("String", "UPDATE_KEY", "\"${providers.gradleProperty("updateKey").getOrElse("")}\"")
+            buildConfigField("String", "UPDATE_DOWNLOADS", "\"${providers.gradleProperty("updateDownloads").getOrElse("")}\"")
         }
     }
     buildFeatures {

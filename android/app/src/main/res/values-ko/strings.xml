@@ -12,6 +12,18 @@
     <string name="delete_explained">이 PC에 로그인한 상태도 함께 지웁니다. 다시 접속하려면 QR 코드나 접속 코드가 필요합니다.</string>
     <string name="cancel">취소</string>
 
+    <string name="update">업데이트</string>
+    <string name="update_found">새 버전이 나왔습니다: %1$s (%2$s)</string>
+    <string name="update_downloading">새 버전을 받는 중…</string>
+    <string name="update_ready">새 버전을 받아 두었습니다: %s</string>
+    <string name="update_installing">설치하는 중입니다. 앱이 닫히면 다시 여세요.</string>
+    <string name="update_not_downloaded">새 버전을 받지 못했습니다. 인터넷 연결을 확인하고 다시 누르세요.</string>
+    <string name="update_not_installed">설치하지 못했습니다. 다시 눌러 보세요.</string>
+    <string name="update_samsung">삼성 휴대폰에서 ‘보안 위험 자동 차단’이 켜져 있으면 업데이트가 막힙니다. 설정 → 보안 및 개인정보 보호에서 잠시 끄고, 업데이트한 뒤 다시 켜세요.</string>
+    <string name="update_allow">앱 설치 허용</string>
+    <string name="update_allow_explained">OptiRemote가 자기 새 버전을 설치하려면 처음 한 번 허용이 필요합니다. 다음 화면에서 ‘이 출처 허용’을 켜고 돌아오세요.</string>
+    <string name="update_open_settings">설정 열기</string>
+
     <string name="address_help">PC의 OptiRemote 창에서 LAN / VPN 탭에 나오는 주소와 접속 코드를 넣으세요.</string>
     <string name="address">PC 주소</string>
     <string name="code">접속 코드 (6글자)</string>
