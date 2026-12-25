@@ -2,6 +2,7 @@
 #include "media/GpuBoost.h"
 #include "media/TimerResolution.h"
 #include "Service.h"
+#include "share/GuestPolicy.h"
 #include "TailHTTP.h"
 #include <objbase.h>
 #include <algorithm>
@@ -44,12 +45,14 @@ bool Rtc::ensureHevcSupported() {
 }
 
 Session::Session(Rtc& rtc, Display display, int fps, int maxBitrate, bool showCursor,
-                 Input::InputSink inputSink, void* inputSinkCtx)
-    : rtc_(rtc), display_(std::move(display)), input_(display_.bounds, inputSink, inputSinkCtx),
+                 Input::InputSink inputSink, void* inputSinkCtx, std::shared_ptr<DesktopGuard> guard)
+    : rtc_(rtc), display_(std::move(display)), guard_(std::move(guard)),
+      input_(display_.bounds, inputSink, inputSinkCtx),
       fps_(fps), maxBitrate_(maxBitrate),
       maxBitrateLimit_(std::max(kMinBitrateBps, maxBitrate)),
       lastTargetBitrate_(std::min(kDefaultBweStartBps, std::max(kMinBitrateBps, maxBitrate))),
       displayId_(display_.id) {
+    if (guard_) input_.keepToUsersDesktop();
     double width = display_.bounds.right - display_.bounds.left;
     double height = display_.bounds.bottom - display_.bounds.top;
     stats->captureFps.store(fps, std::memory_order_relaxed);
@@ -150,12 +153,31 @@ void Session::onDataChannelOpenCb(void* ud, const char* label) {
     auto* self = static_cast<Session*>(ud);
     if (label && std::strcmp(label, "mouse") == 0) return;
     self->dcOpen_.store(true, std::memory_order_release);
+    if (self->guestPaused_.load(std::memory_order_acquire)) self->onGuestPaused(true);
+}
+
+void Session::onGuestPaused(bool paused) {
+    guestPaused_.store(paused, std::memory_order_release);
+    if (paused) input_.pause();
+    else input_.resume();
+    const uint8_t frame[2] = {share::kGuestPausedTag, paused ? uint8_t{1} : uint8_t{0}};
+    sendBinary(frame, sizeof(frame));
+}
+
+void Session::endWith(const std::string& message) {
+    closeSession();
+    sendMessage(message);
 }
 
 void Session::onDataChannelMessageCb(void* ud, const uint8_t* data, size_t len) {
     auto* self = static_cast<Session*>(ud);
     if (!data || len == 0 || self->closed_.load(std::memory_order_acquire)) return;
     self->peerEventCount_.fetch_add(1, std::memory_order_relaxed);
+    if (self->guard_) {
+        // Clipboard, Ctrl+Alt+Del and anything added later stop here.
+        if (!share::guestMaySend(data, len)) return;
+        if (share::isInputFrame(data, len) && !self->guard_->open()) return;
+    }
     if (data[0] >= 0x01 && data[0] <= 0x08) {
         GpuBoost::inputReceived();
         self->input_.receiveBinary(data, len);
@@ -231,7 +253,7 @@ void Session::startVideoLocked(VideoCodec codec, H264Profile h264Profile, Captur
             if (slen > 0) std::memcpy(frame.data() + 2, shape, slen);
             sendBinary(frame);
         },
-        hdr);
+        hdr, guard_, [this](bool paused) { onGuestPaused(paused); });
     std::lock_guard lock(videoMutex_);
     video_ = std::move(pipeline);
     if (hasTransportTarget_) {
@@ -464,11 +486,13 @@ void Session::displayChanged() {
 
 void Session::sendMessage(const std::string& text) {
     if (!transport_ || !dcOpen_.load(std::memory_order_acquire)) return;
+    if (guard_ && !share::guestMayReceive(reinterpret_cast<const uint8_t*>(text.data()), text.size())) return;
     tailrtc_send_datachannel(transport_, text.data(), text.size());
 }
 
 void Session::sendBinary(const uint8_t* data, size_t len) {
     if (!transport_ || !dcOpen_.load(std::memory_order_acquire) || !data || len == 0) return;
+    if (guard_ && !share::guestMayReceive(data, len)) return;
     tailrtc_send_datachannel_binary(transport_, data, len);
 }
 

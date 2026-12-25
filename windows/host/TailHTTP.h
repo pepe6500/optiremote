@@ -37,6 +37,8 @@ struct Request {
     int remote_port{};
     uint64_t contentLength{};
     Fields headers, params;
+    // Set by the pre-routing handler when the caller is a temporary-share guest; empty for everyone else.
+    mutable std::string guest;
     bool has_header(std::string_view key) const;
     std::string get_header_value(std::string_view key) const;
     bool has_param(const std::string& key) const { return params.contains(key); }
@@ -71,6 +73,7 @@ public:
     void Post(std::string path, Handler h) { routes.push_back({"POST", std::move(path), std::move(h), {}}); }
     void Post(std::string path, StreamHandler h) { routes.push_back({"POST", std::move(path), {}, std::move(h)}); }
     void set_pre_routing_handler(PreRoute h) { pre = std::move(h); }
+    template <class Fn> void eachRoute(Fn fn) const { for (const auto& r : routes) fn(r.method, r.path); }
     void mount(const std::wstring& path);
     int bind_to_any_port(const char* address) { return bind(address, 0); }
     bool bind_to_port(const char* address, int port) { return bind(address, port) > 0; }

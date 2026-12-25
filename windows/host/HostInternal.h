@@ -1,6 +1,8 @@
 #pragma once
 #include "DirectNetwork.h"
 #include "rtc/Session.h"
+#include "share/DesktopGuard.h"
+#include "share/Share.h"
 #include "Tailnet.h"
 #include "transfer/Transfer.h"
 #include "updater/Updater.h"
@@ -20,7 +22,12 @@
 namespace tv::host_detail {
 using Req = http::Request;
 using Res = http::Response;
-struct Active { std::string owner, hostIP, clientId; bool direct = false; std::shared_ptr<Session> session; };
+struct Active {
+    std::string owner, hostIP, clientId;
+    bool direct = false;
+    std::shared_ptr<Session> session;
+    std::string guest;  // which temporary-share guest it belongs to; empty for the owner's own sessions
+};
 using SessionMap = tv::FlatMap<std::string, Active>;
 struct AuthFailures {
     tv::FlatMap<std::string, std::vector<std::chrono::steady_clock::time_point>> byPeer;
@@ -56,6 +63,8 @@ struct HostState {
     SessionMap sessions;
     bool restorePending = false;
     std::optional<std::chrono::steady_clock::time_point> idleSince;
+    share::Share share;  // has its own lock; may be asked while `mutex` is held, never the other way round
+    std::shared_ptr<DesktopGuard> guestGuard = std::make_shared<DesktopGuard>();
     std::function<bool(const Req&)> local;
     std::function<bool(int, int)> tailscaleProxyVerifier;
     std::function<std::vector<Display>()> available;
@@ -105,6 +114,13 @@ void writeUpdateStatus(MutJsonVal out, const updater::RemoteSnapshot& s);
 JsonDoc parseBody(const std::string& text);
 std::string peerIP(const Req& req);
 std::string directPeerIP(const Req& req);
+// Whose session a request may touch. A guest never counts as the address it came from.
+inline std::string sessionOwner(const Req& r, bool isDirect) {
+    if (!r.guest.empty()) return "guest:" + r.guest;
+    return isDirect ? directPeerIP(r) : peerIP(r);
+}
+bool extractCookie(const Req& req, std::string_view name, std::string& out);
+bool checkBodyLimit(const Req& r, Res& res);
 bool isDirectCookieValid(const Req& req, const std::string& token);
 void registerTailnetAuth(http::Server& server, HostState& state);
 // True for this PC itself, or for a tailnet device that has entered the remote password.

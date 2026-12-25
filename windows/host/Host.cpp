@@ -6,6 +6,7 @@
 #include "Firewall.h"
 #include "Service.h"
 #include "SettingsStore.h"
+#include "share/ShareRoutes.h"
 #include "VirtualDisplay.h"
 #include "WinFs.h"
 #include <algorithm>
@@ -466,6 +467,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
 
     registerCommonRoutes(server, false, state);
     registerPasswordRoutes(server, state, !test);
+    registerShareRoutes(server, state);
     registerPeersRoute(server, state, progDisc, quitting, [&] {
         if (!test) updaterMgr.checkIfStale(resolvedLanguage(), skippedUpdateVersion());
     });
@@ -557,6 +559,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
         while (!stop.stop_requested() && !quitting) {
             Sleep(200);
             bool hasSessions = false;
+            tickShare(state);
             if (++ticks % 5 == 0) {
                 std::vector<std::shared_ptr<Session>> expired;
                 bool shouldRestore = false;
@@ -662,6 +665,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
     directMdns.stop();
     joinProgDisc();
     updaterMgr.setOnStateChanged(nullptr);
+    if (state.share.end(share::End::OwnerEnded)) tickShare(state);  // tells the guest it is over
     sessions.clear();
     if (state.physicalModes) restoreModes();
     return true;

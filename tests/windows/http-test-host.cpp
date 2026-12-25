@@ -1,4 +1,5 @@
 #include "Host.h"
+#include "SettingsStore.h"
 #include <windows.h>
 #include <roapi.h>
 #include <iostream>
@@ -11,6 +12,7 @@ int wmain(int argc, wchar_t** argv) {
     tv::HostTestOptions options;
     options.webDirOverride = argv[1];
     options.transferDirectory = argv[2];
+    tv::settings::useFolderForTest(argv[2]);
     if (argc == 4) options.localKeyPath = argv[3];
     options.listening = [](int port) { std::cout << port << std::endl; };
     std::thread input([&] { std::string line; std::getline(std::cin, line); quitting = true; });

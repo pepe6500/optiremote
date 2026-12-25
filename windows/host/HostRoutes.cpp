@@ -2,6 +2,7 @@
 #include "DisplayModes.h"
 #include "media/DesktopSync.h"
 #include "Service.h"
+#include "share/ShareRoutes.h"
 #include "VirtualDisplay.h"
 #include "WakeOnLAN.h"
 #include "WinFs.h"
@@ -182,7 +183,7 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
     auto& lastSessionErrorAtMs = state.lastSessionErrorAtMs;
     auto& restorePending = state.restorePending;
     auto& idleSince = state.idleSince;
-    auto ownerOf = [isDirect](const Req& r) { return isDirect ? directPeerIP(r) : peerIP(r); };
+    auto ownerOf = [isDirect](const Req& r) { return sessionOwner(r, isDirect); };
     auto writeLanList = [](MutJsonVal arr, const std::vector<LanInterface>& lans) {
         for (const auto& iface : lans) {
             auto row = arr.pushObj();
@@ -340,7 +341,11 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
             if (!childExit.at.empty()) payload.set("lastServiceChildExitAt", childExit.at);
         }
         writeUpdateStatus(payload.addObj("update"), updateSnap);
-        writeDirectStatus(payload.addObj("direct"), directCfgSnap, directErrSnap, hostLocal);
+        // The passcode, link and QR stay out of sight while a guest can look at this PC's windows.
+        const auto shareView = hostLocal ? state.share.view() : share::OwnerView{};
+        writeDirectStatus(payload.addObj("direct"), directCfgSnap, directErrSnap,
+                          hostLocal && shareView.phase != share::Phase::Active);
+        if (hostLocal) writeShareState(payload.addObj("share"), state, shareView);
         writeLanList(payload.addArr("lan"), localLans);
         if (!cachedPeers.empty()) {
             struct WakeableRow {
@@ -392,7 +397,8 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
         }
         return doc;
     };
-    srv.Get("/api/status", [buildStatusDoc](const Req& r, Res& res){
+    srv.Get("/api/status", [&state, buildStatusDoc](const Req& r, Res& res){
+        if (!r.guest.empty()) return reply(res, guestStatusDoc(state, r));
         auto doc = buildStatusDoc(r);
         reply(res, doc);
     });
@@ -479,6 +485,9 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
     });
     srv.Post("/api/update/install", [&, isDirect](const Req& r, Res& res) {
         const bool hostLocal = !isDirect && local(r);
+        if (state.share.busy()) {
+            return replyError(res, "This PC is being shared. Update after the share ends.", 409);
+        }
         bool relaunchPanel = false;
         unsigned long panelPid = 0;
         std::string manualLang;
@@ -713,7 +722,7 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
     auto serveIndexHtml = [&, web, isDirect, buildStatusDoc](const Req& r, Res& res) {
         // The start page carries the host status inline, so it needs the password too.
         bool allowInline = !isDirect && passwordSatisfied(state, r);
-        if (isDirect) {
+        if (isDirect && r.guest.empty()) {
             std::string tok;
             { std::lock_guard lock(mutex); tok = directCfg.token; }
             auto sc = res.headers.find("Set-Cookie");

@@ -15,6 +15,7 @@ namespace tv::settings {
 namespace {
 
 std::mutex gSettingsMutex;
+std::wstring gTestFolder;
 
 bool isRunningAsSystem() {
     SID_IDENTIFIER_AUTHORITY ntAuth = SECURITY_NT_AUTHORITY;
@@ -28,6 +29,7 @@ bool isRunningAsSystem() {
 }
 
 std::wstring knownFolderPath(REFKNOWNFOLDERID id, HANDLE token = nullptr) {
+    if (!gTestFolder.empty()) return fs::join(fs::join(gTestFolder, L"TailRemote"), L"settings.json");
     PWSTR p = nullptr;
     HRESULT hr = SHGetKnownFolderPath(id, 0, token, &p);
     if (FAILED(hr) || !p)
@@ -322,6 +324,8 @@ std::string readSettingsBytes(const std::wstring& primary) {
 }
 
 } // namespace
+
+void useFolderForTest(const std::wstring& folder) { gTestFolder = folder; }
 
 JsonDoc read() {
     std::lock_guard lock(gSettingsMutex);

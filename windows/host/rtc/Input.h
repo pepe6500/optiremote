@@ -15,7 +15,14 @@ public:
     void receiveBinary(const uint8_t* data, size_t len);
     void release();
     void close();
+    // For a temporary-share guest: never types or clicks on the lock screen or an administrator prompt.
+    void keepToUsersDesktop() { std::lock_guard lock(mutex_); usersDesktopOnly_ = true; }
+    // The owner has to answer such a screen: let go of what the guest was holding, and again
+    // afterwards, because an ordinary program cannot reach that screen to let go there.
+    void pause();
+    void resume();
 private:
+    bool joinUsersDesktop();
     void sendInputs(UINT count, INPUT* events);
     void mouse(DWORD flags, LONG x = 0, LONG y = 0, DWORD data = 0);
     void mouseButton(uint8_t button, bool down);
@@ -41,5 +48,9 @@ private:
     bool magnifyActive_ = false;
     bool magnifySynthCtrl_ = false;
     double magnifyAccum_ = 0.0;
+    bool usersDesktopOnly_ = false;
+    bool releasing_ = false;
+    uint64_t pausedKeys_[4]{};
+    uint8_t pausedButtons_ = 0;
 };
 }

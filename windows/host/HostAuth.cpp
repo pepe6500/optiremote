@@ -1,6 +1,7 @@
 #include <winsock2.h>
 #include "HostInternal.h"
 #include "SettingsStore.h"
+#include "share/ShareRoutes.h"
 #include "WinFs.h"
 #include <iphlpapi.h>
 #include <tlhelp32.h>
@@ -30,7 +31,7 @@ std::string peerIP(const Req& req) {
 std::string directPeerIP(const Req& req) {
     return req.remote_addr.empty() ? "unknown" : req.remote_addr;
 }
-static bool extractCookie(const Req& req, std::string_view name, std::string& out) {
+bool extractCookie(const Req& req, std::string_view name, std::string& out) {
     if (!req.has_header("Cookie")) return false;
     std::string header = req.get_header_value("Cookie");
     size_t pos = 0;
@@ -215,6 +216,8 @@ bool isLoopbackPeerSystemTailscaled(int clientPort, int serverPort) {
     return imageOk && isSystem;
 }
 
+} // namespace
+
 bool checkBodyLimit(const Req& r, Res& res) {
     if (r.method == "GET" || r.method == "HEAD" || r.path == "/api/files/upload") return true;
     if (r.has_header("Transfer-Encoding") && !trim(r.get_header_value("Transfer-Encoding")).empty()) {
@@ -229,6 +232,7 @@ bool checkBodyLimit(const Req& r, Res& res) {
     return true;
 }
 
+namespace {
 // Calls other hosts on the tailnet make without a person at the keyboard: finding
 // this PC, asking who controls whom, and relaying a Wake-on-LAN packet. None of
 // them shows the screen, sends input or touches files.
@@ -302,6 +306,9 @@ void registerTailnetAuth(http::Server& server, HostState& state) {
             return http::Server::HandlerResponse::Handled;
         }
         if (!checkBodyLimit(r, res)) {
+            return http::Server::HandlerResponse::Handled;
+        }
+        if (hostLocal && refuseWhileShared(state, r, res)) {
             return http::Server::HandlerResponse::Handled;
         }
         if (r.path.starts_with("/api/") && !reachableWithoutPassword(r) && !passwordSatisfied(state, r)) {
@@ -435,7 +442,9 @@ void registerDirectAuth(http::Server& srv, HostState& state) {
     auto& mutex = state.mutex;
     auto& directCfg = state.directCfg;
     auto& authFailures = state.authFailures;
-    srv.set_pre_routing_handler([&](const Req& r, Res& res) {
+    const GuestDoor guestDoor{false, false, directPeerIP};
+    registerGuestRoutes(srv, state, guestDoor);
+    srv.set_pre_routing_handler([&, guestDoor](const Req& r, Res& res) {
         DirectConfig cfgCopy;
         {
             std::lock_guard lock(mutex);
@@ -453,6 +462,11 @@ void registerDirectAuth(http::Server& srv, HostState& state) {
         const bool isHTTPS = false;
         const std::string origin = "http://" + host;
         const std::string peer = directPeerIP(r);
+        switch (admitGuest(state, r, res, guestDoor)) {
+        case GuestGate::Handled: return http::Server::HandlerResponse::Handled;
+        case GuestGate::Allowed: return http::Server::HandlerResponse::Unhandled;
+        case GuestGate::NotGuest: break;
+        }
 
         if (r.method == "GET" && (r.path.starts_with("/T/") || r.path.starts_with("/t/"))) {
             const std::string pathToken = r.path.substr(3);

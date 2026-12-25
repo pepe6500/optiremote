@@ -1,6 +1,7 @@
 #pragma once
 #include "media/CaptureFit.h"
 #include "media/Encoder.h"
+#include "share/DesktopGuard.h"
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
@@ -44,7 +45,9 @@ public:
                   std::function<void()> onFatalStop = {},
                   std::function<void(bool)> onCursorEmbedded = {},
                   std::function<void(const char*)> onCursorShape = {},
-                  bool hdr = false);
+                  bool hdr = false,
+                  std::shared_ptr<DesktopGuard> guard = nullptr,
+                  std::function<void(bool)> onPaused = {});
     ~VideoPipeline();
 
     void setTargetBitrate(int bps);
