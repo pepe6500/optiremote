@@ -455,6 +455,11 @@ void registerDirectAuth(http::Server& srv, HostState& state) {
     auto& mutex = state.mutex;
     auto& directCfg = state.directCfg;
     auto& authFailures = state.authFailures;
+    // One address may not take every connection there is. A browser opens six.
+    http::Limits limits;
+    limits.connections = 96;
+    limits.perAddress = 24;
+    srv.restrict(limits);
     const GuestDoor guestDoor{false, false, directPeerIP};
     registerGuestRoutes(srv, state, guestDoor);
     srv.set_pre_routing_handler([&, guestDoor](const Req& r, Res& res) {

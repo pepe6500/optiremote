@@ -28,8 +28,8 @@ inline constexpr size_t kTriesPerPeer = 5;
 inline constexpr size_t kTriesOverall = 60;
 inline constexpr uint64_t kTryWindowMs = 60 * 1000;
 // Wrong codes from the internet are counted apart, so nobody out there can hold up a guest at home.
-// The total is far above what the listener lets strangers send (Gate::limits(): 200 new connections in ten
-// seconds, 5 tries for each address), so flooding it with wrong codes does not hold up the real guest either.
+// With 5 tries for each address it takes 2,000 addresses, minute after minute, to use up the total and hold up the
+// real guest.
 // A code lives five minutes: at most 60,000 of 10^12 are tried, and the owner still has to approve.
 inline constexpr size_t kInternetTriesOverall = 10000;
 inline constexpr size_t kMaxNameChars = 40;

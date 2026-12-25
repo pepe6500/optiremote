@@ -150,6 +150,15 @@ void weakPasswords() {
         {"qlalfqjsgh1234", "password-common"}, {"비밀번호비밀번호비밀번호", "password-repeats"}, {"가나다라마바사아자차카타", "password-sequence"},
         {"myhome is my castle 77", "password-domain"}, {"I like MYH0ME very much", "password-domain"}, {"duckdns forever yours", "password-domain"},
         {"short one", "password-short"}, {"", "password-short"},
+        // Names and birthdays
+        {"jihoon19900101", "password-common"}, {"minsu19950312!", "password-common"}, {"LeeMinho1987!!", "password-common"},
+        {"KimMinSu950312", "password-common"}, {"minho.lee.1987!", "password-common"}, {"seoyeon 1990-03-12", "password-common"},
+        {"jihoon1.1.1990", "password-common"}, {"01011990jihoon", "password-common"}, {"JohnSmith1987!!", "password-common"},
+        {"M1nsu19950312!", "password-common"}, {"김민수1995년3월12일", "password-common"}, {"1990010119950312", "password-common"},
+        {"jihoon199001011", "password-common"},
+        // Digits that only look like a date in one place
+        {"839220174652", ""}, {"775920033816", ""}, {"tangerine 99999999 kettle", ""}, {"correct horse battery", ""}, {"blue kettle on 1987 moons", ""},
+        {"수박 먹는 고양이 세 마리", ""},
         {kPassword, ""}, {"another good password", ""}, {"a password for tests", ""}, {"kR7#vq2Lm9$x", ""}, {"839201746552", ""},
         {"고래가 달을 물고 가는 밤", ""}, {"tangerine umbrella 7", ""},
     };
@@ -181,10 +190,16 @@ void arrivals() {
     CHECK(of("198.51.100.7", 150, true) == 150);   // Someone signed in from there: a count of its own
     int crowd = 0;
     for (int i = 0; i < 1000; ++i) crowd += of("203.0.113." + std::to_string(i), 8);
-    CHECK(crowd == 600 - 208);                     // Never more than three times the total
+    CHECK(crowd == 2000 - 208);                    // Never more than ten times the total
     CHECK(of("198.51.100.7", 100, true) == 50);
     t += 10'000;
     CHECK(of("192.0.2.1", 1) == 1);
+    // A hundred addresses that stay quiet themselves do not shut out one more. 250 do, except where someone signed in.
+    t += 10'000;
+    for (int i = 0; i < 100; ++i) CHECK(of("203.0.113." + std::to_string(i), 8) == 8);
+    CHECK(of("192.0.2.50", 8) == 8);
+    for (int i = 0; i < 150; ++i) of("198.51.100." + std::to_string(i), 8);
+    CHECK(of("192.0.2.51", 1) == 0 && of("192.0.2.52", 1, true) == 1);
 }
 } // namespace
 

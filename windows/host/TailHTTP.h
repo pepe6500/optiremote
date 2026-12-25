@@ -101,7 +101,7 @@ struct Limits {
 class Arrivals {
 public:
     static constexpr uint64_t kSpanMs = 10'000;
-    static constexpr size_t kQuiet = 8, kStretch = 3;
+    static constexpr size_t kQuiet = 8, kStretch = 10;
     bool admit(const std::string& address, bool known, const Limits& limits, uint64_t nowMs);
 
 private:

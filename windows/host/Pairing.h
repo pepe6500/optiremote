@@ -17,6 +17,9 @@ namespace tv::pairing {
 inline constexpr size_t kMaxDevices = 20;
 inline constexpr int64_t kKeyLifeSeconds = 365LL * 24 * 3600;      // since the last use
 inline constexpr int64_t kOldCodeLifeSeconds = 30LL * 24 * 3600;
+inline constexpr size_t kOldCodeDevices = 10;  // in the list at a time that got their key for the old code
+// Guesses at a code, whatever addresses they come from: so many a minute, and after so many there is a new code.
+inline constexpr size_t kWrongCodesPerMinute = 60, kWrongTriesPerCode = 300;
 // How far a stored "last seen" may lag behind.
 inline constexpr int64_t kStoreEverySeconds = 3600;
 
@@ -26,6 +29,7 @@ struct Device {
     std::string name;
     int64_t firstSeen = 0, lastSeen = 0;  // seconds since 1970
     int64_t storedSeen = 0;               // the lastSeen on disk
+    bool byOldCode = false;               // got its key for the old code
 };
 
 struct Book {
@@ -56,6 +60,7 @@ struct State {
     // Taken before HostState::mutex, never while holding it.
     std::mutex changing;
     Book book;  // guarded by HostState::mutex, like the code in directCfg.token
+    size_t wrongTries = 0;  // at the code there is now; guarded by HostState::mutex
     // Empty: nothing is stored.
     std::function<bool(const std::string& code, const Book& book, std::string* err)> store;
     std::function<int64_t()> now;

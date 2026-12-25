@@ -14,6 +14,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <mutex>
 #include <optional>
@@ -35,8 +36,11 @@ struct Active {
 using SessionMap = tv::FlatMap<std::string, Active>;
 struct AuthFailures {
     tv::FlatMap<std::string, std::vector<std::chrono::steady_clock::time_point>> byPeer;
+    // Wrong six-character codes from everyone together, the oldest first. A key is no code and never counts here.
+    std::deque<std::chrono::steady_clock::time_point> codes;
     void clear() {
         byPeer.clear();
+        codes.clear();
     }
 };
 struct HostState {

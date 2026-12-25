@@ -340,6 +340,49 @@ void fromBeforeKeys() {
     }
 }
 
+// A browser that takes no cookies, or someone who read the old code, asks for the first page again and again.
+void theOldCodePushesNobodyOut() {
+    settingsWith(kOld);
+    const std::string viewer = "OptiRemoteViewer";
+    std::vector<std::string> owners, others;
+    {
+        Fixture f;
+        for (int i = 0; i < 8; ++i, ++f.now) owners.push_back(f.pair("Owner " + std::to_string(i)));
+        const auto mine = f.visit("GET", "/", kOld).cookie("tr_direct"); // the owner's own phone, by the old code
+        CHECK(mine.size() == 64);
+        owners.push_back(mine);
+        for (int i = 0; i < 60; ++i, ++f.now) {
+            const auto page = f.visit("GET", i % 2 ? "/" : "/api/status", kOld);
+            CHECK(i % 2 || page.status == 200);
+            if (const auto key = page.cookie("tr_direct"); !key.empty()) others.push_back(key);
+        }
+        CHECK(others.size() == pairing::kOldCodeDevices - 1 && f.book().devices.size() == 8 + pairing::kOldCodeDevices);
+        for (const auto& key : owners) CHECK(f.works(key));
+        CHECK(f.works(kOld)); // whoever still holds it goes on
+        const auto before = settingsText();
+        CHECK(f.visit("GET", "/api/status", kOld).status == 200 && settingsText() == before);
+        // So does a viewer that types it, and what it gets is no new key.
+        const auto typed = f.enter(kOld, {}, viewer);
+        CHECK(typed.status == 200 && typed.cookie("tr_direct") == kOld && f.book().devices.size() == 8 + pairing::kOldCodeDevices);
+    }
+    {
+        Fixture f; // still counted after a restart
+        CHECK(f.visit("GET", "/", kOld).cookie("tr_direct").empty());
+        // The owner clears one of them: one more may come.
+        CHECK(f.remove("{\"id\":\"" + f.idOf(others[0]) + "\"}"));
+        CHECK(f.visit("GET", "/", kOld).cookie("tr_direct").size() == 64 && f.visit("GET", "/", kOld).cookie("tr_direct").empty());
+    }
+    // A full list has no room for the old code, though nobody came by it. The code the PC shows still makes room.
+    settingsWith(kOld);
+    Fixture f;
+    owners.clear();
+    for (size_t i = 0; i < pairing::kMaxDevices; ++i, ++f.now) owners.push_back(f.pair("Owner " + std::to_string(i)));
+    CHECK(f.visit("GET", "/", kOld).cookie("tr_direct").empty() && f.enter(kOld, {}, viewer).status == 200);
+    for (const auto& key : owners) CHECK(f.works(key));
+    f.pair("One more");
+    CHECK(f.book().devices.size() == pairing::kMaxDevices);
+}
+
 void nothingCountsUntilItIsStored() {
     settingsWith("");
     Fixture f;
@@ -398,10 +441,97 @@ void guessesAreLimited() {
     const auto last = f.visit("GET", "/api/status", "WRONG1");
     CHECK(last.status == 429 && !last.header("Retry-After").empty());
     CHECK(f.enter(f.code()).status == 429);
-    // The right key has to wait as well, but the browser keeps it.
-    const auto wait = f.visit("GET", "/api/status", key);
-    CHECK(wait.status == 429 && wait.header("Set-Cookie").empty());
+    // A device from the same address goes on: nobody finds its key by trying.
+    CHECK(f.visit("GET", "/api/status", key).status == 200 && f.visit("GET", "/", key).cookie("tr_direct") == key);
+    CHECK(f.enter(f.code(), {}, kPhone, key).status == 429); // but may not try codes either
     CHECK(f.works(std::string()) == false && f.works(key));
+}
+
+// More addresses than are remembered one by one, each staying below its own limit.
+void guessesFromManyAddresses() {
+    settingsWith(kOld);
+    Fixture f;
+    const auto key = f.pair();
+    const auto from = [](int i) {
+        Req r;
+        r.method = "GET";
+        r.path = "/api/status";
+        r.remote_addr = "192.0." + std::to_string(i / 250) + "." + std::to_string(i % 250);
+        return r;
+    };
+    int address = 0;
+    const auto type = [&](const std::string& code) {
+        std::string got;
+        int wait = 0;
+        const auto result = pairDevice(f.state, from(++address), code, {}, got, wait);
+        CHECK((result == PairResult::Limited) == (wait > 0) && wait <= 60);
+        return result;
+    };
+    const auto show = [&](const std::string& cookie) { return checkDevice(f.state, from(++address), cookie, from(address).remote_addr); };
+
+    int tried = 0;
+    for (int i = 0; i < 1000; ++i) tried += type("WRONG1") == PairResult::Wrong;
+    CHECK(tried == pairing::kWrongCodesPerMinute);
+    CHECK(type(f.code()) == PairResult::Limited && f.code().size() == 6); // the right one as well, or it would tell
+    CHECK(show(kOld).retryAfter > 0);
+    CHECK(show(key).known && f.visit("GET", "/api/status", key).status == 200);
+    f.forgiveGuesses();
+
+    // The old code can be tried as a cookie, too.
+    tried = 0;
+    for (int i = 0; i < 1000; ++i) tried += show("WRONG1").wrong;
+    CHECK(tried == pairing::kWrongCodesPerMinute && show(kOld).retryAfter > 0 && type(f.code()) == PairResult::Limited);
+    f.forgiveGuesses();
+    // Keys that are no longer in the list are not guesses at a code.
+    for (int i = 0; i < 1000; ++i) CHECK(show(std::string(64, 'a')).wrong);
+    CHECK(show(kOld).known);
+
+    // Whoever goes on for minutes starts over with a new code. The devices do not notice.
+    const auto before = f.code();
+    int more = 0;
+    for (; f.code() == before && more < 1000; ++more) {
+        if (more % 50 == 0) f.forgiveGuesses();
+        CHECK(type("WRONG1") == PairResult::Wrong);
+    }
+    CHECK(more == pairing::kWrongTriesPerCode - pairing::kWrongCodesPerMinute);
+    const auto after = f.code();
+    f.forgiveGuesses();
+    CHECK(after.size() == 6 && settingsText().find(after) != std::string::npos);
+    CHECK(type(before) == PairResult::Wrong && f.code() == after && show(key).known && type(after) == PairResult::Ok);
+}
+
+// Someone who opens connections and says nothing keeps nobody else out.
+void oneAddressLeavesRoom() {
+    settingsWith("");
+    Fixture f;
+    const auto key = f.pair();
+    const std::string ask = "GET /api/device HTTP/1.1\r\nHost: pc\r\n\r\n";
+    std::vector<SOCKET> held;
+    for (const char* from : {"127.0.0.2", "127.0.0.3", "127.0.0.4"}) for (int i = 0; i < 100; ++i) {
+        const SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        sockaddr_in own{}, to{};
+        own.sin_family = to.sin_family = AF_INET;
+        inet_pton(AF_INET, from, &own.sin_addr);
+        to.sin_port = htons(static_cast<uint16_t>(f.directPort));
+        to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        CHECK(bind(s, reinterpret_cast<sockaddr*>(&own), sizeof(own)) == 0);
+        CHECK(connect(s, reinterpret_cast<sockaddr*>(&to), sizeof(to)) == 0);
+        held.push_back(s);
+        // More than a browser opens at once, from an address that is not the first to come.
+        if (i < 12) CHECK(::send(s, ask.data(), int(ask.size()), 0) == int(ask.size()));
+    }
+    size_t answered = 0;
+    for (size_t i = 0; i < held.size(); i += 100) for (size_t k = i; k < i + 12; ++k) {
+        char first[16];
+        DWORD ms = 10000;
+        setsockopt(held[k], SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&ms), sizeof(ms));
+        answered += recv(held[k], first, sizeof(first), 0) > 0;
+    }
+    CHECK(answered == 36);
+    CHECK(f.visit("GET", "/api/device", key).status == 200);
+    const std::string host = "127.0.0.1:" + std::to_string(f.directPort);
+    CHECK(send(f.directPort, "GET", "/api/device", host, {{"Cookie", "tr_direct=" + key}}, {}, "127.0.0.4").status == 0); // it has its share
+    for (const SOCKET s : held) closesocket(s);
 }
 
 void whatADeviceSees() {
@@ -452,9 +582,12 @@ int main() {
     aYearWithoutUse();
     removingADevice();
     fromBeforeKeys();
+    theOldCodePushesNobodyOut();
     nothingCountsUntilItIsStored();
     roomForTwenty();
     guessesAreLimited();
+    guessesFromManyAddresses();
+    oneAddressLeavesRoom();
     whatADeviceSees();
     namesTheOwnerKnows();
     aBrokenListIsReadSafely();

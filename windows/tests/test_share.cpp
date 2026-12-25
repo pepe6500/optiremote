@@ -256,7 +256,7 @@ void attemptsAreLimited() {
     Fixture n;
     n.create();
     const auto fromAway = [&](const char* code, const std::string& peer) { return n.share.request(code, "Ann", peer, Via::Internet, ticket); };
-    // More than the listener lets strangers send in a minute: 200 new connections in ten seconds, five tries for each address.
+    // Fewer than 2,000 addresses do not hold up the real guest.
     for (int i = 0; i < 1400 * 5; ++i) CHECK(fromAway("000000000000", "a" + std::to_string(i / 5)) == RequestResult::WrongCode);
     CHECK(fromAway(n.made.code.c_str(), "a7") == RequestResult::TooManyTries && fromAway("", "b") == RequestResult::WrongCode);
     CHECK(n.tryCode("000000000000", "192.0.2.50") == RequestResult::WrongCode);
