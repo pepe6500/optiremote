@@ -14,6 +14,18 @@
     <string name="delete_explained">This also signs you out of that PC. To connect again you will need the QR code or the access code.</string>
     <string name="cancel">Cancel</string>
 
+    <string name="update">Update</string>
+    <string name="update_found">A new version is out: %1$s (%2$s)</string>
+    <string name="update_downloading">Downloading the new version…</string>
+    <string name="update_ready">The new version is ready: %s</string>
+    <string name="update_installing">Installing. When the app closes, open it again.</string>
+    <string name="update_not_downloaded">The new version could not be downloaded. Check the internet connection and try again.</string>
+    <string name="update_not_installed">The new version could not be installed. Try again.</string>
+    <string name="update_samsung">On Samsung phones, updates are blocked while Auto Blocker is on. Turn it off for a moment in Settings → Security and privacy, update, and turn it on again.</string>
+    <string name="update_allow">Allow installing</string>
+    <string name="update_allow_explained">OptiRemote needs your permission once to install its own new versions. On the next screen, turn on “Allow from this source” and come back.</string>
+    <string name="update_open_settings">Open settings</string>
+
     <string name="address_help">Type the address and the access code shown in the LAN / VPN tab of the OptiRemote window on your PC.</string>
     <string name="address">PC address</string>
     <string name="address_example" translatable="false">192.168.0.10</string>

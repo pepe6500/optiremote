@@ -5,6 +5,11 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- QR 코드로 연결을 누를 때만 묻는다. -->
     <uses-permission android:name="android.permission.CAMERA" />
+    <!-- 자기 자신을 새 버전으로 바꿀 때만 쓴다. 설치는 사용자가 설정에서 허용해야 된다. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
+    <!-- 데이터 요금이 드는 연결인지 본다. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-feature
         android:name="android.hardware.camera"
         android:required="false" />
@@ -52,5 +57,9 @@
             android:launchMode="singleTop"
             android:theme="@style/App.Remote"
             android:windowSoftInputMode="adjustResize" />
+
+        <receiver
+            android:name=".UpdateReceiver"
+            android:exported="false" />
     </application>
 </manifest>
