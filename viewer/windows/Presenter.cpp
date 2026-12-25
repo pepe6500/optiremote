@@ -99,6 +99,7 @@ bool Presenter::resize(std::string* err) {
     width_ = desc.Width;
     height_ = desc.Height;
     labelTexture_.Reset();
+    statsTexture_.Reset();
     return true;
 }
 
@@ -159,21 +160,32 @@ void Presenter::setLabel(Label label) {
     labelTexture_.Reset();
 }
 
+void Presenter::setStats(Label stats) {
+    stats_ = std::move(stats);
+    statsTexture_.Reset();
+}
+
 // Whatever fails here, the video goes on without the label.
-void Presenter::drawLabel() {
-    if (!label_) return;
-    const int width = int(turn_ % 2 ? height_ : width_), height = int(turn_ % 2 ? width_ : height_);
-    const Box at = turned(placeLabel(label_.width, label_.height, width, height), width, height, turn_);
+void Presenter::copyLabel(const Label& label, ComPtr<ID3D11Texture2D>& texture, const Box& upright, int width, int height) {
+    const Box at = turned(upright, width, height, turn_);
     ComPtr<ID3D11Texture2D> back;
     if (at.right <= at.left || at.bottom <= at.top || FAILED(swap_->GetBuffer(0, IID_PPV_ARGS(&back)))) return;
-    if (!labelTexture_) {
-        const std::vector<uint32_t> pixels = turned(label_.pixels, label_.width, label_.height, turn_);
+    if (!texture) {
+        const std::vector<uint32_t> pixels = turned(label.pixels, label.width, label.height, turn_);
         const UINT w = UINT(at.right - at.left), h = UINT(at.bottom - at.top);
         const D3D11_TEXTURE2D_DESC desc{w, h, 1, 1, DXGI_FORMAT_B8G8R8A8_UNORM, {1, 0}, D3D11_USAGE_IMMUTABLE, D3D11_BIND_SHADER_RESOURCE, 0, 0};
         const D3D11_SUBRESOURCE_DATA data{pixels.data(), w * 4, 0};
-        if (FAILED(device_->CreateTexture2D(&desc, &data, &labelTexture_))) return;
+        if (FAILED(device_->CreateTexture2D(&desc, &data, &texture))) return;
     }
-    context_->CopySubresourceRegion(back.Get(), 0, UINT(at.left), UINT(at.top), 0, labelTexture_.Get(), 0, nullptr);
+    context_->CopySubresourceRegion(back.Get(), 0, UINT(at.left), UINT(at.top), 0, texture.Get(), 0, nullptr);
+}
+
+void Presenter::drawLabels() {
+    if (!label_ && !stats_) return;
+    const int width = int(turn_ % 2 ? height_ : width_), height = int(turn_ % 2 ? width_ : height_);
+    const Box notice = label_ ? placeLabel(label_.width, label_.height, width, height) : Box{};
+    if (label_) copyLabel(label_, labelTexture_, notice, width, height);
+    if (stats_) copyLabel(stats_, statsTexture_, placeStats(stats_.width, stats_.height, notice, width, height), width, height);
 }
 
 bool Presenter::draw(const DecodedFrame& frame, std::string* err) {
@@ -193,7 +205,7 @@ bool Presenter::draw(const DecodedFrame& frame, std::string* err) {
     stream.pInputSurface = inputs_[frame.slice].Get();
     if (FAILED(hr = videoContext_->VideoProcessorBlt(processor_.Get(), output_.Get(), 0, 1, &stream)))
         return fail(err, "VideoProcessorBlt", hr);
-    drawLabel();
+    drawLabels();
     return true;
 }
 

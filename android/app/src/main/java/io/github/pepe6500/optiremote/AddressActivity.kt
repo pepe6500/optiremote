@@ -22,7 +22,7 @@ class AddressActivity : ComponentActivity() {
         setContentView(R.layout.activity_address)
         findViewById<View>(R.id.root).keepClearOfBars()
         address.doAfterTextChanged { text ->
-            // Tailscale로는 코드가 아니라 원격 비밀번호로 로그인하고, 그것은 접속 페이지가 물어본다.
+            // Tailscale과 인터넷 주소로는 코드가 아니라 원격 비밀번호로 로그인하고, 그것은 접속 페이지가 물어본다.
             val https = Address.parse(text.toString())?.let { it.https && !Address.looksLikeBrokenIp(it.host) } == true
             findViewById<View>(R.id.code_part).visibility = if (https) View.GONE else View.VISIBLE
             findViewById<View>(R.id.password_later).visibility = if (https) View.VISIBLE else View.GONE

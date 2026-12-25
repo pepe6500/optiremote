@@ -67,12 +67,13 @@ bool swapViewer(HANDLE fresh, const std::wstring& exe) {
     return false;
 }
 
-UpdateResult updateViewer(const std::wstring& exe, const update::Cancel& cancel) {
+UpdateResult updateViewer(const std::wstring& exe, const update::Cancel& cancel, const std::function<void(const std::string&)>& found) {
     update::Release release;
     Failure failure = update::fetchRelease(update::kViewerZip, release, cancel);
     if (failure == Failure::Cancelled) return {UpdateResult::Cancelled};
     if (failure == Failure::Untrusted) return {UpdateResult::Refused};
     if (failure != Failure::None || !update::isNewerVersion(release.version, update::fileVersion(exe))) return {};
+    if (found) found(release.version);
 
     // The new file, next to exe. While it is open no other viewer can open it, so only one at a time gets past here.
     const std::wstring path = exe + L".update-new";

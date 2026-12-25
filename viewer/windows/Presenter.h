@@ -28,6 +28,7 @@ public:
     bool show(const DecodedFrame& frame, PresentMode mode, std::string* err);
     // Drawn over every frame from the next show() on, until an empty one is set.
     void setLabel(Label label);
+    void setStats(Label stats); // likewise, in a place of its own
     // Where the picture is in the window.
     RECT videoRect() const { return target_; }
     int turn() const { return turn_; }
@@ -45,7 +46,8 @@ private:
     int wantedTurn(const RECT& client) const;
     bool prepare(const DecodedFrame& frame, std::string* err);
     bool draw(const DecodedFrame& frame, std::string* err);
-    void drawLabel();
+    void drawLabels();
+    void copyLabel(const Label& label, ComPtr<ID3D11Texture2D>& texture, const Box& upright, int width, int height);
 
     ComPtr<ID3D11Device> device_;
     ComPtr<ID3D11DeviceContext> context_;
@@ -60,8 +62,8 @@ private:
     ID3D11Texture2D* inputTexture_ = nullptr;
     DecodedFrame prepared_{};
     HWND window_ = nullptr;
-    Label label_;
-    ComPtr<ID3D11Texture2D> labelTexture_; // label_ the way it goes into the buffer
+    Label label_, stats_;
+    ComPtr<ID3D11Texture2D> labelTexture_, statsTexture_; // the same the way they go into the buffer
     UINT width_ = 0, height_ = 0;          // of the buffer
     int turn_ = 0;                         // clockwise quarter turns of what is drawn into it
     RECT target_{};

@@ -5,6 +5,7 @@
 #include "SetupError.h"
 #include "SmallContainers.h"
 #include "WinFs.h"
+#include "internet/InternetAccess.h"
 #include <windows.h>
 #include <aclapi.h>
 #include <sddl.h>
@@ -591,6 +592,8 @@ bool performUninstall(std::wstring &errOut, uint32_t *codeOut) {
     }
     stopRunningInstances();
     tv::removeFirewallRules();
+    // The service has removed what belongs to its account. This is for a host that ran as the person signed in.
+    tv::internet::forgetInternetAccess(tv::internet::depsForThisPc());
 
     removeShortcuts(kShortcutName);
     removeShortcuts(kOldShortcutName);

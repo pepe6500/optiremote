@@ -484,6 +484,7 @@ int tailrtc_sctp_is_dc_open(const tailrtc_sctp_t *sctp);
 #define TAILRTC_MAX_PENDING_PEERS 8u
 #define TAILRTC_HISTORY_SLOTS 2048u
 #define TAILRTC_HISTORY_MASK  (TAILRTC_HISTORY_SLOTS - 1u)
+#define TAILRTC_RX_PER_TURN 64
 #define TAILRTC_AUDIO_RING_SLOTS 64u
 #define TAILRTC_AUDIO_RING_MASK  (TAILRTC_AUDIO_RING_SLOTS - 1u)
 #define TAILRTC_AUDIO_SLOT_MAX   TAILRTC_AUDIO_MAX_PAYLOAD
@@ -673,6 +674,8 @@ int tailrtc_fire_request_keyframe(tailrtc_t *rtc);
 uint32_t tailrtc_video_frame_packet_count(const tailrtc_rtp_sender_t *sender,
                                           const tailrtc_video_frame_t *frame);
 int tailrtc_transport_start_io(tailrtc_t *rtc);
+/* Handles packets that have arrived, at most TAILRTC_RX_PER_TURN of them. Returns how many. I/O thread only. */
+int tailrtc_receive_turn(tailrtc_t *rtc);
 
 /* Media TX/RX, pacer, NACK/RTX, RTCP (tailrtc_media.c) */
 int tailrtc_maybe_send_rtcp_sr(tailrtc_t *rtc);

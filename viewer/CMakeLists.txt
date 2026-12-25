@@ -44,6 +44,7 @@ endif()
 
 if(TAILREMOTE_BUILD_TESTS)
   tailrtc_add_viewer_test(test_viewer)
+  tailrtc_add_viewer_test(test_port_range)
   add_executable(test_viewer_core tests/test_viewer_core.cpp)
   target_link_libraries(test_viewer_core PRIVATE viewer_core)
   add_test(NAME test_viewer_core COMMAND test_viewer_core)

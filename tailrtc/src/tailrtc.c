@@ -190,8 +190,46 @@ void tailrtc_free_resources(tailrtc_t *rtc)
     free(rtc);
 }
 
+/* Returns 0 when bound, 1 when every port is taken, -1 on any other failure. */
+static int bind_in_range(tailrtc_t *rtc, uint32_t address, uint16_t first_port, uint16_t last_port)
+{
+    for (uint32_t port = first_port; port <= last_port; port++) {
+        rtc->sock = socket(AF_INET, SOCK_DGRAM, 0);
+        if (!tailrtc_sock_is_valid(rtc->sock)) {
+            return -1;
+        }
+#if defined(_WIN32)
+        int exclusive = 1;
+        (void)tailrtc_setsockopt(rtc->sock, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, &exclusive, sizeof(exclusive));
+#endif
+        struct sockaddr_in local;
+        memset(&local, 0, sizeof(local));
+        local.sin_family = AF_INET;
+        local.sin_addr.s_addr = htonl(address);
+        local.sin_port = htons((uint16_t)port);
+        if (bind(rtc->sock, (struct sockaddr *)&local, sizeof(local)) == 0) {
+            rtc->local_port = (uint16_t)port;
+            return 0;
+        }
+        tailrtc_sock_close(rtc->sock);
+        rtc->sock = TAILRTC_INVALID_SOCK;
+    }
+    return 1;
+}
+
 tailrtc_t *tailrtc_create(const tailrtc_config_t *config)
 {
+    return tailrtc_create_in_range(config, 0, 0, NULL);
+}
+
+tailrtc_t *tailrtc_create_in_range(const tailrtc_config_t *config,
+                                   uint16_t first_port,
+                                   uint16_t last_port,
+                                   int *ports_taken)
+{
+    if (ports_taken) {
+        *ports_taken = 0;
+    }
 #if defined(_WIN32)
     if (ensure_wsa_init() != 0) {
         return NULL;
@@ -267,7 +305,9 @@ tailrtc_t *tailrtc_create(const tailrtc_config_t *config)
     const uint32_t bind_v4 = INADDR_LOOPBACK;
 #else
     const uint32_t bind_v4 = INADDR_ANY;
-    rtc->sock = socket(AF_INET6, SOCK_DGRAM, 0);
+    if (first_port == 0) {
+        rtc->sock = socket(AF_INET6, SOCK_DGRAM, 0);
+    }
     if (tailrtc_sock_is_valid(rtc->sock)) {
         int v6only = 0;
         if (tailrtc_setsockopt(rtc->sock, IPPROTO_IPV6, IPV6_V6ONLY, &v6only, sizeof(v6only)) == 0) {
@@ -290,7 +330,16 @@ tailrtc_t *tailrtc_create(const tailrtc_config_t *config)
         }
     }
 #endif
-    if (!dual_stack) {
+    if (first_port != 0) {
+        const int bound = bind_in_range(rtc, bind_v4, first_port, last_port);
+        if (bound != 0) {
+            if (bound > 0 && ports_taken) {
+                *ports_taken = 1;
+            }
+            tailrtc_destroy(rtc);
+            return NULL;
+        }
+    } else if (!dual_stack) {
         rtc->sock = socket(AF_INET, SOCK_DGRAM, 0);
         if (!tailrtc_sock_is_valid(rtc->sock)) {
             tailrtc_destroy(rtc);

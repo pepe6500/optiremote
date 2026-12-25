@@ -27,7 +27,7 @@
     <string name="address_help">PC의 OptiRemote 창에서 LAN / VPN 탭에 나오는 주소와 접속 코드를 넣으세요.</string>
     <string name="address">PC 주소</string>
     <string name="code">접속 코드 (6글자)</string>
-    <string name="password_later">Tailscale 주소입니다. 원격 비밀번호는 다음 화면에서 물어보며, 앱은 비밀번호를 저장하지 않습니다.</string>
+    <string name="password_later">원격 비밀번호는 다음 화면에서 물어보며, 앱은 비밀번호를 저장하지 않습니다.</string>
     <string name="connect">연결</string>
 
     <string name="address_missing">PC 주소를 넣으세요.</string>
