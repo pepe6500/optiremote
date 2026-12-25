@@ -443,7 +443,8 @@ void running() {
             CHECK(false);
         }
     {
-        // A greeting in hundreds of records is understood, and a key in thousands of them ends one connection only.
+        // Greetings and keys cut into hundreds and thousands of records. Whether they are understood is up to Windows
+        // (11 does, Server 2025 does not). Either way it costs that one connection and nothing else.
         auto crumbs = [](const std::string& text, size_t size) {
             std::string out;
             for (size_t at = 0; at < text.size(); at += size) out += sized("\x16\x03\x03", text.substr(at, size));
@@ -451,13 +452,14 @@ void running() {
         };
         const std::string hello = crumbs(greeting(3, {0xC02F}, 9000), 16);
         const std::string key = crumbs(std::string("\x10\0\x23\x28", 4) + std::string(9000, 'k'), 1);
-        for (const std::string& all : {hello, hello + key}) {
+        for (const std::string& all : {hello, hello + key, key}) {
             const SOCKET s = connectLocal(pc.port);
             send(s, all.data(), int(all.size()), 0);
-            char first = 0;
-            const int got = recv(s, &first, 1, 0);
-            // With the key behind it the connection is reset, which can take the answer along.
-            CHECK(got == 1 ? first == 0x16 : all.size() != hello.size());
+            shutdown(s, SD_SEND);
+            char buffer[4096];
+            int n, total = 0;
+            while ((n = recv(s, buffer, sizeof(buffer), 0)) > 0) total += n;
+            CHECK(total < 65536);
             closesocket(s);
         }
         CHECK(TlsClient(pc.port).ask(get("/")).status == 200);
