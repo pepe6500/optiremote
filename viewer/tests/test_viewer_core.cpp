@@ -565,11 +565,38 @@ void updateMoments() {
     CHECK(restartCommand(L"C:\\x y\\v.exe", L"", false) == L"\"C:\\x y\\v.exe\"");
     CHECK(restartCommand(L"v.exe", L"http://desk:7444", false) == L"\"v.exe\" --resume \"http://desk:7444\"");
     CHECK(restartCommand(L"v.exe", L"http://desk:7444", true) == L"\"v.exe\" --address \"http://desk:7444\"");
+    CHECK(restartCommand(L"v.exe", L"", false, true) == L"\"v.exe\" --moved");
+
+    // Only that one argument, and nothing with it, makes the viewer the one that updates with more rights.
+    const wchar_t* alone[] = {L"v.exe", L"--apply-update"};
+    const wchar_t* more[] = {L"v.exe", L"--apply-update", L"C:\\other.exe"};
+    const wchar_t* other[] = {L"v.exe", L"--apply-updates"};
+    CHECK(isApplyCommand(2, alone) && !isApplyCommand(3, more) && !isApplyCommand(2, other) && !isApplyCommand(1, alone));
+    for (const unsigned kind : {0u, 1u, 10u}) {
+        unsigned got = 99;
+        unsigned long error = 99;
+        CHECK(readApplyExitCode(applyExitCode(kind, 5), got, error) && got == kind && error == 5);
+    }
+    for (const uint32_t code : {0u, 1u, 0xC0000005u, 0xC0000409u, 259u}) { // a program that just ends or crashes
+        unsigned got = 99;
+        unsigned long error = 99;
+        CHECK(!readApplyExitCode(code, got, error) && got == 99 && error == 99);
+    }
+
+    // What the window offers. Asking and being busy come first; the two ways out of a closed folder go together.
+    CHECK(updateOffer(true, true, true, true, true, true) == UpdateOffer::Ask);
+    CHECK(updateOffer(false, true, true, true, true, true) == UpdateOffer::None);
+    CHECK(updateOffer(false, false, true, true, true, true) == UpdateOffer::Restart);
+    CHECK(updateOffer(false, false, false, true, true, true) == UpdateOffer::OpenOther);
+    CHECK(updateOffer(false, false, false, false, true, true) == UpdateOffer::ElevateOrMove);
+    CHECK(updateOffer(false, false, false, false, true, false) == UpdateOffer::Elevate);
+    CHECK(updateOffer(false, false, false, false, false, true) == UpdateOffer::Move);
+    CHECK(updateOffer(false, false, false, false, false, false) == UpdateOffer::None);
 
     // A notice about a new version makes room for itself and its buttons, without covering anything.
     const ConnectLayout plain = connectLayout(true, 96);
     for (int buttons = 0; buttons <= 2; ++buttons) {
-        const ConnectLayout l = connectLayout(true, 96, true, buttons);
+        const ConnectLayout l = connectLayout(true, 96, 72, buttons);
         CHECK(l.height == plain.height + 72 + (buttons ? 36 : 0) && l.boxes.size() == plain.boxes.size() + size_t(buttons));
         for (const PartBox& a : l.boxes) {
             CHECK(a.y + a.h <= l.height && a.x + a.w <= l.width);
