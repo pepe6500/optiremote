@@ -13,6 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 const opt = Object.fromEntries(process.argv.slice(2).map((a) => a.replace(/^--/, '').split(/=(.*)/s).slice(0, 2)));
+const control = 'control' in opt;
 const chromeExe = opt.chrome ?? 'C:/Program Files/Google/Chrome/Application/chrome.exe';
 const NAME = 'myhome.duckdns.org', PASSWORD = 'a password for tests';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -121,7 +122,7 @@ async function guestVisit({ cdp, call, owner, ownerPort, firstUdpPort }) {
     const asked = await until('request', 5000, async () => { const s = await share(); return s.phase === 'requested' && s; });
     check(asked.via === 'internet' && asked.guestName === 'Visitor', 'the owner is asked, and told that it comes from the internet');
     check(await page.ask(`fetch('/api/status').then((r) => r.status)`) === 401, 'nothing is told before the owner answers');
-    if (opt.control !== undefined) {
+    if (control) {
       await sleep(35000);   // A stranger's connection ends after 30 seconds
       check((await share()).phase === 'requested' && await page.ask(`!${byId('guestCancel')}.hidden`), 'the guest still waits after 35 seconds');
     }
@@ -131,14 +132,20 @@ async function guestVisit({ cdp, call, owner, ownerPort, firstUdpPort }) {
     check(seen.address === '127.0.0.1' && seen.port !== ownerPort && seen.port >= firstUdpPort && seen.port < firstUdpPort + 4, `the guest sees the screen (${seen.size}, port ${seen.port})`);
     check(await page.ask(`Promise.all(['/api/clipboard', '/api/device', '/api/share', '/api/internet'].map((p) => fetch(p).then((r) => r.json()))).then((all) => all.every((r) => r.code === 'guest-not-allowed'))`), 'but gets nothing else');
     check((await call('/api/internet')).status === 423 && (await call('/api/internet', { signOutEveryone: true })).status === 423, 'the settings of this PC are locked meanwhile');
-    if (opt.control !== undefined) {
-      const box = await page.ask(`(({ left, top, width, height }) => ({ left, top, width, height }))(${byId('screen')}.getBoundingClientRect())`);
+    if (control) {
+      // The picture keeps its shape, so there may be empty bands beside it.
+      const box = await page.ask(`((v, r) => {
+        const scale = Math.min(r.width / v.videoWidth, r.height / v.videoHeight);
+        const width = v.videoWidth * scale, height = v.videoHeight * scale;
+        return { left: r.left + (r.width - width) / 2, top: r.top + (r.height - height) / 2, width, height };
+      })(${byId('screen')}, ${byId('screen')}.getBoundingClientRect())`);
       for (const at of [0.3, 0.7]) {
         await until(`mouse at ${at}`, 10000, async () => {
           for (const nudge of [0.02, 0]) await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: box.left + box.width * (at + nudge), y: box.top + box.height * (at + nudge) });
           await sleep(200);
           const now = cursor();
-          return Math.abs(now.x - at) < 0.05 && Math.abs(now.y - at) < 0.05;
+          if (Math.abs(now.x - at) < 0.05 && Math.abs(now.y - at) < 0.05) return true;
+          throw new Error(`it is at ${now.x.toFixed(2)}, ${now.y.toFixed(2)}`);
         });
       }
       check(true, 'the guest moves the mouse');
@@ -221,5 +228,5 @@ try { await run(); } catch (e) { failed = true; console.error(`FAIL ${e.message}
 for (const c of children) if (c.exitCode === null) c.kill();
 await sleep(500);
 try { rmSync(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch { /* The browser may still hold a file */ }
-console.log(`${failed ? 'failed' : 'passed'} in ${((Date.now() - begun) / 1000).toFixed(1)} s`);
+console.log(`${failed ? 'failed' : 'passed'} ${control ? 'with' : 'without'} control in ${((Date.now() - begun) / 1000).toFixed(1)} s`);
 process.exit(failed ? 1 : 0);
