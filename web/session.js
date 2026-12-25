@@ -99,6 +99,7 @@ export function initSession({
   getHost,
   getDisplay,
   getPrefs,
+  getRemoteSpeaker = () => true,
   refreshSound,
   scheduleHide,
   onFirstFrame,
@@ -376,6 +377,10 @@ export function initSession({
           await onDisplayConfigChanged();
           return;
         }
+        if (data === 'speaker-stays') {
+          getTransfer?.()?.showToast(t('panel.remoteSpeakerStays'), 6000);
+          return;
+        }
         if (data === 'share-ended') {
           onShareEnded();
           return;
@@ -623,6 +628,7 @@ export function initSession({
         showCursor: false,
         clientId: getClientId(),
       };
+      if (host.speaker && !getRemoteSpeaker()) request.speaker = false;
       if (prefs.dataSaver) request.maxBitrateMbps = 3;
       if (prefs.codec !== 'auto') request.codec = prefs.codec;
       if (preferHdr) {

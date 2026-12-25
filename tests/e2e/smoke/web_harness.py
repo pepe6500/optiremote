@@ -312,6 +312,8 @@ class SmokeHTTPHandler(http.server.SimpleHTTPRequestHandler):
             self.offer_requests.append(body)
             self._send_json({"sessionID": "smoke-1", "sdp": ""})
             return
+        if path.endswith("/speaker"):
+            self.race_hooks.setdefault("speaker", []).append((path, body))
         if path.startswith("/api/displays/") and path.endswith("/mode"):
             post_gate = self.race_hooks.get("mode_post_gate")
             if post_gate is not None and not post_gate.is_set():
@@ -489,6 +491,81 @@ def run_swap_ctrl_cmd_check(
               }
               localStorage.removeItem('tailremote.swapCtrlCmd');
             })()""",
+            session_id,
+        )
+
+
+def run_remote_speaker_check(
+    cdp: Any,
+    session_id: str,
+    status_state: dict[str, Any],
+    offer_requests: list[dict[str, Any]],
+    speaker_requests: list[tuple[str, dict[str, Any]]],
+    wait_until: Any,
+) -> None:
+    """Sound on the remote PC too: told at once, kept for the next connection, and absent where the host cannot."""
+    status_state["platform"] = "windows"
+    status_state["speaker"] = True
+    status_state["displays"] = [
+        {
+            "id": "speaker-1",
+            "name": "Speaker Display",
+            "width": 1920,
+            "height": 1080,
+            "pixelWidth": 1920,
+            "pixelHeight": 1080,
+            "primary": True,
+            "isVirtual": False,
+        }
+    ]
+
+    def connect() -> dict[str, Any]:
+        before = len(offer_requests)
+        cdp.evaluate("document.getElementById('reconnect').click()", session_id)
+        wait_until(lambda: len(offer_requests) > before, "Timed out waiting for an offer to a host with speakers")
+        cdp.evaluate("fetch('/api/config', { cache: 'no-store' }).then(() => true)", session_id)
+        return offer_requests[-1]
+
+    def switch(on: bool | None) -> dict[str, Any] | None:
+        return cdp.evaluate(
+            """((on) => {
+              const panel = document.getElementById('panel');
+              if (panel.open) panel.close();
+              document.getElementById('qualityButton').click();
+              const field = [...document.querySelectorAll('#panel .field')].find((f) => f.textContent.includes('Sound on the remote PC too'));
+              if (!field) return null;
+              const [off, yes] = field.querySelectorAll('button');
+              if (on !== null) (on ? yes : off).click();
+              return { off: off.getAttribute('aria-pressed'), on: yes.getAttribute('aria-pressed'), stored: localStorage.getItem('tailremote.remoteSpeaker') };
+            })(%s)"""
+            % json.dumps(on),
+            session_id,
+        )
+
+    try:
+        cdp.evaluate("localStorage.removeItem('tailremote.remoteSpeaker')", session_id)
+        first = connect()
+        if "speaker" in first or switch(None) != {"off": "false", "on": "true", "stored": None}:
+            raise RuntimeError(f"The remote speakers should play unless told otherwise: {first!r}")
+        speaker_requests.clear()
+        for on in (False, True, False):
+            shown = switch(on)
+            if shown != {"off": "false" if on else "true", "on": "true" if on else "false", "stored": "1" if on else "0"}:
+                raise RuntimeError(f"Unexpected remote speaker switch: {shown!r}")
+        wait_until(lambda: len(speaker_requests) == 3, lambda: f"Expected three speaker requests: {speaker_requests!r}")
+        if speaker_requests != [("/api/sessions/smoke-1/speaker", {"on": on}) for on in (False, True, False)]:
+            raise RuntimeError(f"Unexpected speaker requests: {speaker_requests!r}")
+        kept = connect()
+        if kept.get("speaker") is not False:
+            raise RuntimeError(f"The next connection forgot the remote speakers: {kept!r}")
+        status_state.pop("speaker")
+        older = connect()
+        if "speaker" in older or switch(None) is not None:
+            raise RuntimeError(f"A host that cannot silence its speakers was asked to: {older!r}")
+    finally:
+        status_state.pop("speaker", None)
+        cdp.evaluate(
+            "localStorage.removeItem('tailremote.remoteSpeaker'); document.getElementById('panel').open && document.getElementById('panel').close()",
             session_id,
         )
 

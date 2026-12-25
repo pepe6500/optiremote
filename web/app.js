@@ -64,6 +64,34 @@ function startViewer() {
     swapCtrlCmd = localStorage.getItem('tailremote.swapCtrlCmd') === '1';
   } catch {}
   const getSwapCtrlCmd = () => swapCtrlCmd;
+  // Whether the remote PC plays its sound on its own speakers too. A page belongs to one host, so this does as well.
+  let remoteSpeaker = true;
+  try {
+    remoteSpeaker = localStorage.getItem('tailremote.remoteSpeaker') !== '0';
+  } catch {}
+  const getRemoteSpeaker = () => remoteSpeaker;
+  const keepRemoteSpeaker = (on) => {
+    remoteSpeaker = on;
+    try {
+      localStorage.setItem('tailremote.remoteSpeaker', on ? '1' : '0');
+    } catch {}
+  };
+  const tellSpeaker = (target) => api('/api/sessions/' + encodeURIComponent(target.id) + '/speaker', 'POST', { on: remoteSpeaker });
+  // Resolves to what holds after that. A session without sound cannot silence the host: it learns with its sound.
+  const setRemoteSpeaker = async (on) => {
+    const current = getCurrent();
+    keepRemoteSpeaker(on);
+    if (!current?.id || !current.audio) return on;
+    try {
+      await tellSpeaker(current);
+    } catch {
+      if (current === getCurrent() && remoteSpeaker === on) {
+        keepRemoteSpeaker(!on);
+        transfer.showToast(t('panel.remoteSpeakerFailed'), 5000);
+      }
+    }
+    return remoteSpeaker;
+  };
   const setSwapCtrlCmd = (enabled) => {
     swapCtrlCmd = Boolean(enabled);
     try {
@@ -178,6 +206,7 @@ function startViewer() {
         if (getCurrent() !== activeSession) return;
         await activeSession.pc.setRemoteDescription({ type: 'answer', sdp: answer.sdp });
         activeSession.audio = true;
+        if (host?.speaker && !remoteSpeaker) tellSpeaker(activeSession).catch(() => {});
       }
       const playbackError = await playing;
       if (playbackError) throw playbackError;
@@ -482,6 +511,7 @@ function startViewer() {
     getHost,
     getDisplay,
     getPrefs,
+    getRemoteSpeaker,
     refreshSound,
     scheduleHide,
     onFirstFrame: () => {
@@ -638,6 +668,8 @@ function startViewer() {
     getPrefs,
     getSwapCtrlCmd,
     setSwapCtrlCmd,
+    getRemoteSpeaker,
+    setRemoteSpeaker,
     getCurrent,
     save,
     streamMode,

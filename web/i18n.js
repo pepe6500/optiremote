@@ -1,4 +1,4 @@
-export const I18N_VERSION = 'b1c398d978ad';
+export const I18N_VERSION = '0f9bb4a69910';
 
 export const SUPPORTED_LOCALES = [
   'en',
@@ -110,6 +110,9 @@ const EN_DICT = {
   "panel.dataSaver": "Data Saver",
   "panel.streamModeDesc": "Sharp image with best smoothness when possible. Data Saver uses less bandwidth.",
   "panel.statsHud": "Stats HUD",
+  "panel.remoteSpeaker": "Sound on the remote PC too",
+  "panel.remoteSpeakerFailed": "Could not change the remote PC's speakers",
+  "panel.remoteSpeakerStays": "This remote PC cannot silence its speakers, so they stay as they are",
   "panel.off": "Off",
   "panel.on": "On",
   "panel.sendCad": "Send Ctrl+Alt+Del",

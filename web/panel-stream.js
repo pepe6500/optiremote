@@ -63,6 +63,8 @@ export function renderStreamPanel({
   getPrefs,
   getSwapCtrlCmd,
   setSwapCtrlCmd,
+  getRemoteSpeaker,
+  setRemoteSpeaker,
   getCurrent,
   save,
   codecName,
@@ -107,6 +109,13 @@ export function renderStreamPanel({
       refreshHud();
     },
   );
+  if (getHost()?.speaker && !getHost().guest) {
+    const speakerRow = segmentedField(content, t('panel.remoteSpeaker'), [['off', t('panel.off')], ['on', t('panel.on')]],
+      getRemoteSpeaker() ? 'on' : 'off', async (v) => {
+        const on = await setRemoteSpeaker(v === 'on');
+        speakerRow.querySelectorAll('button').forEach((button, i) => button.setAttribute('aria-pressed', String(on === (i === 1))));
+      });
+  }
   if (getHost()?.platform === 'windows' && !getHost().guest) {
     const cadBtn = el('button', t('panel.sendCad'), 'panelActionBtn');
     cadBtn.type = 'button';
