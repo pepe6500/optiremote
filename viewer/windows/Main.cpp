@@ -2,6 +2,7 @@
 #include "../core/ConnectLayout.h"
 #include "../core/RecentHosts.h"
 #include "../core/StreamChoice.h"
+#include "../core/UpdatePolicy.h"
 #include "Input.h"
 #include "SignIn.h"
 #include "Stream.h"
@@ -28,6 +29,7 @@ const wchar_t* tr(const wchar_t* ko, const wchar_t* en) {
 struct Options {
     std::wstring address, display;
     bool fullscreen = false, h264 = true, h265 = true;
+    bool resume = false; // the address is from before an update: closing the session does not end the program
     int fps = 0;
 };
 
@@ -39,6 +41,7 @@ Options readOptions() {
         const std::wstring_view a = args[i];
         auto value = [&] { return i + 1 < n ? std::wstring(args[++i]) : std::wstring(); };
         if (a == L"--address") o.address = value();          // a code or password is never taken from here:
+        else if (a == L"--resume") { o.address = value(); o.resume = true; }
         else if (a == L"--display") o.display = value();     // other programs can read a command line
         else if (a == L"--fps") o.fps = _wtoi(value().c_str());
         else if (a == L"--codec") { const auto c = value(); o.h264 = c != L"h265"; o.h265 = c != L"h264"; }
@@ -157,10 +160,10 @@ public:
     int run();
 
 private:
-    static constexpr UINT kOutcome = WM_APP + 50, kUpdateLooked = WM_APP + 51;
+    static constexpr UINT kOutcome = WM_APP + 50, kUpdateLooked = WM_APP + 51, kUpdateFound = WM_APP + 52;
     static_assert(kConnect == IDOK);
     static constexpr UINT kMenuFullscreen = 0x1000, kMenuDisplay = 0x1010, kMenuAttention = 0x1020, kMenuStats = 0x1030;
-    static constexpr UINT_PTR kTick = 1, kRetry = 2, kHint = 3, kStats = 4;
+    static constexpr UINT_PTR kTick = 1, kRetry = 2, kHint = 3, kStats = 4, kUpdateWait = 5;
     static constexpr int kMaxRetries = 6;
 
     static LRESULT CALLBACK route(HWND h, UINT m, WPARAM w, LPARAM l);
@@ -168,7 +171,10 @@ private:
     LRESULT videoMessage(UINT m, WPARAM w, LPARAM l);
     bool createWindows();
     void layoutDialog();
-    void say(const std::wstring& text) { SetWindowTextW(GetDlgItem(dialog_, kStatus), text.c_str()); }
+    void say(const std::wstring& text) { message_ = text; showStatus(); }
+    void showStatus();
+    std::wstring updateNotice() const;
+    int updateButtons() const;
     void title(const wchar_t* state = nullptr);
     void hint(const wchar_t* text);
     void drawHint();
@@ -185,6 +191,10 @@ private:
     void removeRecent();
 
     void startFromDialog();
+    void connectTyped();
+    void updateAndConnect();
+    void updateOrNot(int button);
+    void restart(const std::wstring& address);
     void startConnect(std::shared_ptr<Secret> typed = std::make_shared<Secret>(), Saved saved = {});
     void keepKey(const SignIn& in);
     void finished(std::unique_ptr<Outcome> outcome);
@@ -192,7 +202,9 @@ private:
     void dropStream();
     void backToDialog(const std::wstring& message, bool askSecret = false);
     void later(std::function<void()> work);
-    void lookForUpdate();
+    void lookForUpdate(UpdateMoment moment);
+    bool fetchedAlready();
+    void updateFound();
     void updateLooked();
     bool updateStopped() const { return GetTickCount64() >= updateUntil_; }
 
@@ -226,7 +238,19 @@ private:
     std::thread updater_;
     std::atomic<ULONGLONG> updateUntil_ = 0; // a time in GetTickCount64(); 0 stops the updater
     UpdateResult update_;                    // written by updater_
-    bool updateDone_ = false;
+    std::string found_;                      // likewise, before it posts kUpdateFound
+    bool updateDone_ = false;                // the last look was not cut short
+    // What the connect window is doing about a new version before a session.
+    enum class Gate { None, Waiting, Asking, Updating } gate_ = Gate::None;
+    const std::string running_ = tv::update::fileVersion(exe_); // exe_ may become newer than this process
+    std::string newer_;                                         // a version that is newer than running_
+    UpdateResult::Kind failure_ = UpdateResult::Nothing;        // why newer_ could not be had
+    bool fetched_ = false;                                      // exe_ is newer_: it only takes a restart
+    std::optional<uint64_t> checkedAt_;
+    std::atomic<bool> urgent_ = false; // the user waits for the download
+    std::wstring message_;             // the status without what concerns a new version
+    std::wstring resumeAt_;                // the address to come back to after the download that is waited for
+    std::optional<std::wstring> restart_; // set only by restart(): the address to start the new version with, or empty
     static App* app_;
 };
 App* App::app_ = nullptr;
@@ -264,6 +288,8 @@ bool App::createWindows() {
         {L"EDIT", L"", WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL | ES_PASSWORD, kSecret},
         {L"BUTTON", tr(L"접속", L"Connect"), WS_TABSTOP | BS_DEFPUSHBUTTON, IDOK},
         {L"STATIC", L"", 0, kStatus},
+        {L"BUTTON", L"", WS_TABSTOP, kUpdateYes},
+        {L"BUTTON", L"", WS_TABSTOP, kUpdateNo},
         {L"STATIC", tr(L"Lewis Orton의 TailRemote를 바탕으로 만들었습니다(AGPL-3.0). 공식 TailRemote가 아니며, 보증은 없습니다.",
                        L"Based on TailRemote by Lewis Orton (AGPL-3.0). Not the official TailRemote. No warranty."), WS_DISABLED, kNotice},
     };
@@ -290,7 +316,13 @@ bool App::createWindows() {
 void App::layoutDialog() {
     const UINT dpi = GetDpiForWindow(dialog_);
     const bool recent = !recent_.list().empty();
-    const ConnectLayout layout = connectLayout(recent, int(dpi));
+    const std::wstring notice = updateNotice();
+    const int buttons = updateButtons();
+    const ConnectLayout layout = connectLayout(recent, int(dpi), !notice.empty(), buttons);
+    SetDlgItemTextW(dialog_, kUpdateYes, gate_ == Gate::Asking ? tr(L"업데이트하고 접속", L"Update and connect") : tr(L"다시 시작", L"Restart"));
+    SetDlgItemTextW(dialog_, kUpdateNo, tr(L"그냥 접속", L"Just connect"));
+    ShowWindow(GetDlgItem(dialog_, kUpdateYes), buttons ? SW_SHOWNA : SW_HIDE);
+    ShowWindow(GetDlgItem(dialog_, kUpdateNo), buttons == 2 ? SW_SHOWNA : SW_HIDE);
     NONCLIENTMETRICSW metrics{sizeof(metrics)};
     SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0, dpi);
     const HFONT old = font_;
@@ -322,6 +354,33 @@ void App::layoutDialog() {
     GetMonitorInfoW(MonitorFromWindow(dialog_, MONITOR_DEFAULTTONEAREST), &info);
     if (const LONG lowest = info.rcWork.bottom - (r.bottom - r.top); at.top > lowest) at.top = (std::max)(info.rcWork.top, lowest); // the list makes it taller
     SetWindowPos(dialog_, nullptr, at.left, at.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+// What there is to say about a new version. Empty if nothing.
+std::wstring App::updateNotice() const {
+    const std::wstring version = widen(newer_);
+    if (gate_ == Gate::Asking) return tr(L"새 버전 ", L"Version ") + version + tr(L"이 있습니다.", L" is available.");
+    if (gate_ == Gate::Updating) return tr(L"새 버전 ", L"Downloading version ") + version + tr(L"을 받는 중입니다...", L"...");
+    if (fetched_) return tr(L"새 버전 ", L"Version ") + version + tr(L"을 받았습니다.", L" has been downloaded.");
+    if (failure_ == UpdateResult::CannotWrite)
+        return tr(L"새 버전(", L"There is a new version (") + version + tr(L")이 있지만 이 폴더에 쓸 수 없습니다. 여기서 받아 주세요.\n", L"), but this folder cannot be written to. Get it here:\n") +
+               widen(tv::update::kReleasePage);
+    if (failure_ == UpdateResult::Refused)
+        return tr(L"새 버전의 서명이나 정보가 맞지 않아 설치하지 않았습니다. 지금 버전은 그대로입니다.", L"The signature or the information of the new version is wrong, so it was not installed. This version is unchanged.");
+    if (failure_ == UpdateResult::Damaged)
+        return tr(L"새 버전을 끝까지 받지 못했거나 받은 파일이 원본과 달라 설치하지 않았습니다. 지금 버전은 그대로입니다.", L"The new version did not arrive whole or differs from the original, so it was not installed. This version is unchanged.");
+    return {};
+}
+
+int App::updateButtons() const {
+    if (gate_ == Gate::Asking) return 2;
+    return fetched_ && !busy_ && gate_ == Gate::None ? 1 : 0;
+}
+
+void App::showStatus() {
+    const std::wstring notice = updateNotice();
+    SetWindowTextW(GetDlgItem(dialog_, kStatus), (message_ + (message_.empty() || notice.empty() ? L"" : L"\n") + notice).c_str());
+    layoutDialog();
 }
 
 bool App::typedAddress(Address& out) {
@@ -459,35 +518,143 @@ void App::later(std::function<void()> work) {
     worker_ = std::thread(std::move(work));
 }
 
+// Another viewer, or an earlier look, may have put a newer one in our place already.
+bool App::fetchedAlready() {
+    const std::string there = tv::update::fileVersion(exe_);
+    if (!tv::update::isNewerVersion(there, running_)) return false;
+    newer_ = there;
+    fetched_ = true;
+    failure_ = UpdateResult::Nothing;
+    return true;
+}
+
 // Only while the connect window waits for the user. Connecting stops it, and it starts again when that window is back.
-void App::lookForUpdate() {
+void App::lookForUpdate(UpdateMoment moment) {
+    if (!updateCheckDue(moment, checkedAt_, GetTickCount64())) return;
+    // Once exe_ is newer there is nothing more this process can put in its place.
+    if (fetched_ || fetchedAlready()) return showStatus();
     updateUntil_ = ULLONG_MAX;
-    if (updateDone_ || updater_.joinable()) return;
+    if (updater_.joinable()) return;
     updater_ = std::thread([this] {
-        SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
-        update_ = updateViewer(exe_, [this] { return updateStopped(); });
+        update_ = updateViewer(exe_, [this] { return updateStopped(); }, [this](const std::string& version) {
+            found_ = version;
+            PostMessageW(video_, kUpdateFound, 0, 0);
+            // The answer was wanted soon; the download should be in nobody's way.
+            if (!urgent_) SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
+        });
         PostMessageW(video_, kUpdateLooked, 0, 0);
     });
+}
+
+void App::updateFound() {
+    if (newer_ != found_) failure_ = UpdateResult::Nothing;
+    newer_ = found_;
+    checkedAt_ = GetTickCount64();
+    if (gate_ != Gate::Waiting) return;
+    KillTimer(video_, kUpdateWait);
+    if (failure_ != UpdateResult::Nothing) { // it could not be had before, and the reason is on show
+        gate_ = Gate::None;
+        return connectTyped();
+    }
+    gate_ = Gate::Asking;
+    EnableWindow(GetDlgItem(dialog_, IDOK), TRUE);
+    say(L"");
 }
 
 void App::updateLooked() {
     updater_.join();
     updateDone_ = update_.kind != UpdateResult::Cancelled;
-    if (!updateDone_) { if (updateUntil_) lookForUpdate(); return; }
-    if (busy_ || !IsWindowVisible(dialog_) || GetWindowTextLengthW(GetDlgItem(dialog_, kStatus))) return; // that is more important
-    if (update_.kind == UpdateResult::CannotWrite)
-        say(tr(L"새 버전(", L"There is a new version (") + widen(update_.version) + tr(L")이 있지만 이 폴더에 쓸 수 없습니다. 여기서 받아 주세요.\n", L"), but this folder cannot be written to. Get it here:\n") +
-            widen(tv::update::kReleasePage));
-    else if (update_.kind == UpdateResult::Refused)
-        say(tr(L"새 버전의 서명이나 정보가 맞지 않아 설치하지 않았습니다. 지금 버전은 그대로입니다.", L"The signature or the information of the new version is wrong, so it was not installed. This version is unchanged."));
-    else if (update_.kind == UpdateResult::Damaged)
-        say(tr(L"새 버전을 끝까지 받지 못했거나 받은 파일이 원본과 달라 설치하지 않았습니다. 지금 버전은 그대로입니다.", L"The new version did not arrive whole or differs from the original, so it was not installed. This version is unchanged."));
+    if (!updateDone_) {
+        if (updateUntil_) lookForUpdate(UpdateMoment::Return);
+        if (gate_ == Gate::Updating && fetched_) restart(resumeAt_);
+        return;
+    }
+    checkedAt_ = GetTickCount64();
+    if (update_.kind == UpdateResult::Ready) {
+        newer_ = update_.version;
+        fetched_ = true;
+        failure_ = UpdateResult::Nothing;
+    } else if (!fetchedAlready() && update_.kind != UpdateResult::Nothing) {
+        failure_ = update_.kind;
+        if (!update_.version.empty()) newer_ = update_.version;
+    }
+    if (gate_ == Gate::Waiting) { // no newer version, or no way to tell
+        KillTimer(video_, kUpdateWait);
+        gate_ = Gate::None;
+        return connectTyped();
+    }
+    if (gate_ == Gate::Updating) {
+        if (fetched_) return restart(resumeAt_);
+        gate_ = Gate::None;
+        EnableWindow(GetDlgItem(dialog_, IDOK), TRUE);
+        if (failure_ == UpdateResult::Nothing) newer_.clear(); // ask again after the next look
+        return say(tr(L"업데이트하지 못했습니다. 접속을 누르면 지금 버전으로 접속합니다.", L"Could not update. Press Connect to go on with this version."));
+    }
+    if (gate_ == Gate::Asking && failure_ != UpdateResult::Nothing) { // no use asking any more
+        gate_ = Gate::None;
+        return say(tr(L"접속을 누르면 지금 버전으로 접속합니다.", L"Press Connect to go on with this version."));
+    }
+    showStatus();
 }
 
+// The user asked for a session: first see to a new version.
 void App::startFromDialog() {
-    if (busy_) return;
+    if (busy_ || gate_ == Gate::Waiting || gate_ == Gate::Updating) return;
     Address address;
     if (!typedAddress(address)) return say(tr(L"주소를 확인해 주세요.", L"Check the address."));
+    if (gate_ == Gate::Asking) { // Connect once more means as it is
+        gate_ = Gate::None;
+        return connectTyped();
+    }
+    fetchedAlready();
+    switch (beforeConnect(!newer_.empty() && failure_ == UpdateResult::Nothing, checkedAt_, GetTickCount64())) {
+    case BeforeConnect::Connect: return connectTyped();
+    case BeforeConnect::Ask:
+        gate_ = Gate::Asking;
+        return say(L"");
+    case BeforeConnect::Look:
+        gate_ = Gate::Waiting;
+        EnableWindow(GetDlgItem(dialog_, IDOK), FALSE);
+        say(tr(L"새 버전을 확인하는 중...", L"Looking for a new version..."));
+        SetTimer(video_, kUpdateWait, kUpdateWaitMs, nullptr);
+        return lookForUpdate(UpdateMoment::Connect);
+    }
+}
+
+// The new version comes back to the address, and to nothing else of what was typed.
+void App::updateAndConnect() {
+    Address address;
+    if (!typedAddress(address)) return say(tr(L"주소를 확인해 주세요.", L"Check the address."));
+    const std::wstring to = widen(address.full());
+    if (fetched_ || fetchedAlready()) return restart(to);
+    resumeAt_ = to;
+    gate_ = Gate::Updating;
+    urgent_ = true;
+    EnableWindow(GetDlgItem(dialog_, IDOK), FALSE);
+    say(L"");
+    lookForUpdate(UpdateMoment::Return);
+}
+
+void App::updateOrNot(int button) {
+    if (gate_ == Gate::Asking) {
+        if (button == kUpdateYes) return updateAndConnect();
+        gate_ = Gate::None;
+        connectTyped();
+    } else if (button == kUpdateYes && fetched_ && !busy_ && gate_ == Gate::None) restart({});
+}
+
+// run() starts the new version once everything of this one is put away.
+void App::restart(const std::wstring& address) {
+    restart_ = address;
+    DestroyWindow(video_);
+}
+
+void App::connectTyped() {
+    Address address;
+    if (!typedAddress(address)) {
+        EnableWindow(GetDlgItem(dialog_, IDOK), TRUE);
+        return say(tr(L"주소를 확인해 주세요.", L"Check the address."));
+    }
     if (!client_ || client_->address() != address) {
         client_ = std::make_shared<HostClient>(address);
         protectedKey_.clear();
@@ -508,7 +675,9 @@ void App::startFromDialog() {
 // What was saved comes only from startFromDialog: reconnecting by itself must not repeat a code that may be wrong.
 void App::startConnect(std::shared_ptr<Secret> typed, Saved saved) {
     busy_ = true;
+    gate_ = Gate::None;
     updateUntil_ = 0;
+    urgent_ = false;
     say(tr(L"접속하는 중...", L"Connecting..."));
     EnableWindow(GetDlgItem(dialog_, IDOK), FALSE);
     const double localHz = refreshRateOf(video_);
@@ -626,6 +795,7 @@ void App::backToDialog(const std::wstring& message, bool askSecret) {
     if (fullscreen_) setFullscreen(false);
     ShowWindow(video_, SW_HIDE);
     shown_ = false;
+    gate_ = Gate::None;
     say(message);
     showAddress(client_->address()); // the message is about this one, and so is a code typed now
     if (IsIconic(dialog_)) ShowWindow(dialog_, SW_RESTORE);
@@ -634,7 +804,7 @@ void App::backToDialog(const std::wstring& message, bool askSecret) {
     SetForegroundWindow(dialog_);
     const bool listed = SendDlgItemMessageW(dialog_, kRecent, LB_GETCURSEL, 0, 0) != LB_ERR;
     SetFocus(GetDlgItem(dialog_, listed && !askSecret ? kRecent : kSecret));
-    lookForUpdate();
+    lookForUpdate(UpdateMoment::Return);
 }
 
 void App::setFullscreen(bool on) {
@@ -689,7 +859,11 @@ LRESULT App::dialogMessage(UINT m, WPARAM w, LPARAM l) {
         if (LOWORD(w) == IDOK) startFromDialog();
         else if (LOWORD(w) == IDCANCEL) DestroyWindow(video_);
         else if (LOWORD(w) == kRemove) removeRecent();
-        else if (w == MAKEWPARAM(kAddress, EN_CHANGE)) matchRecent();
+        else if (LOWORD(w) == kUpdateYes || LOWORD(w) == kUpdateNo) updateOrNot(LOWORD(w));
+        else if (w == MAKEWPARAM(kAddress, EN_CHANGE)) {
+            matchRecent();
+            if (gate_ == Gate::Asking) { gate_ = Gate::None; showStatus(); } // the question was about another one
+        }
         else if (w == MAKEWPARAM(kRecent, LBN_SELCHANGE)) pickRecent(int(SendDlgItemMessageW(dialog_, kRecent, LB_GETCURSEL, 0, 0)));
         else if (w == MAKEWPARAM(kRecent, LBN_DBLCLK)) startFromDialog();
         return 0;
@@ -714,6 +888,7 @@ LRESULT App::videoMessage(UINT m, WPARAM w, LPARAM l) {
     switch (m) {
     case kOutcome: finished(std::unique_ptr<Outcome>(reinterpret_cast<Outcome*>(l))); return 0;
     case kUpdateLooked: updateLooked(); return 0;
+    case kUpdateFound: updateFound(); return 0;
     case Stream::kReady: {
         if (!ours) return 0;
         const bool first = !shown_;
@@ -788,7 +963,18 @@ LRESULT App::videoMessage(UINT m, WPARAM w, LPARAM l) {
         break;
     case WM_TIMER:
         if (w == kTick) { updateCapture(); if (hint_) drawHint(); }
-        else if (w == kRetry) { KillTimer(video_, kRetry); if (!busy_) startConnect(); }
+        else if (w == kRetry) {
+            KillTimer(video_, kRetry);
+            lookForUpdate(UpdateMoment::Reconnect); // never does: a session comes first
+            if (!busy_) startConnect();
+        }
+        else if (w == kUpdateWait) { // no answer in time
+            KillTimer(video_, kUpdateWait);
+            if (gate_ != Gate::Waiting) return 0;
+            gate_ = Gate::None;
+            checkedAt_ = GetTickCount64(); // or every session would wait while there is no answer
+            connectTyped();
+        }
         else if (w == kHint) endHint();
         else if (w == kStats && stream_) {
             StatsSample now = stream_->sample();
@@ -801,7 +987,7 @@ LRESULT App::videoMessage(UINT m, WPARAM w, LPARAM l) {
         if (!stream_ || !stream_->videoRect().right) FillRect(HDC(w), [&] { static RECT r; GetClientRect(video_, &r); return &r; }(), HBRUSH(GetStockObject(BLACK_BRUSH)));
         return 1;
     case WM_CLOSE:
-        if (!options_.address.empty() || busy_) { DestroyWindow(video_); return 0; }
+        if ((!options_.address.empty() && !options_.resume) || busy_) { DestroyWindow(video_); return 0; }
         dropStream();
         later([client = client_, id = std::exchange(sessionId_, {})] { client->end(id); });
         backToDialog(L"");
@@ -824,7 +1010,7 @@ int App::run() {
     if (!options_.address.empty()) startFromDialog();
     else {
         SetFocus(GetDlgItem(dialog_, recent_.list().empty() ? kAddress : kRecent));
-        lookForUpdate();
+        lookForUpdate(UpdateMoment::Start);
     }
     MSG m;
     while (GetMessageW(&m, nullptr, 0, 0) > 0) {
@@ -845,7 +1031,19 @@ int App::run() {
         updater_.join();
         updateDone_ = update_.kind != UpdateResult::Cancelled;
     }
-    if (!updateDone_) updateViewer(exe_, [this] { return updateStopped(); });
+    if (restart_) {
+        std::wstring command = restartCommand(exe_, *restart_, !options_.address.empty() && !options_.resume);
+        STARTUPINFOW si{sizeof(si)};
+        PROCESS_INFORMATION pi{};
+        if (!CreateProcessW(exe_.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
+            MessageBoxW(nullptr, tr(L"다시 시작하지 못했습니다. 프로그램을 직접 실행해 주세요.", L"Could not restart. Start the program yourself."), L"OptiRemote", MB_OK | MB_ICONWARNING);
+            return 1;
+        }
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        return 0;
+    }
+    if (!updateDone_ && !fetched_) updateViewer(exe_, [this] { return updateStopped(); });
     return 0;
 }
 
