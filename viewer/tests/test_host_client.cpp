@@ -436,8 +436,54 @@ void duringASession() {
     CHECK(nobody.setClipboard("no") == 0 && nobody.clipboard(text) == 0);
 }
 
+// Sizes of displays, and a virtual one.
+void otherSizes() {
+    Running host;
+    std::string asked;
+    int refuse = 0;
+    const std::string row = R"("name":"Virtual Display","pixelWidth":2560,"pixelHeight":1440,"refreshRate":60,"isVirtual":true,"canRestore":false)";
+    auto answer = [&](const char* method, const std::string& json) {
+        return [&, method, json](const Req& r, Res& res) {
+            asked = method + (" " + r.path + r.body) + " " + r.segment;
+            if (refuse) res.status = refuse;
+            res.set_content(refuse ? R"({"error":"No.","code":"vdd-not-installed"})" : json, "application/json");
+        };
+    };
+    host.server.Get("/api/status", answer("GET", R"({"name":"PC","displayModes":true,"virtualDisplays":true,"virtualDisplayDriverInstalled":true,"codecs":[],"displays":[)"
+                                                 R"({"id":"\\\\.\\DISPLAY1","pixelWidth":1920,"pixelHeight":1080,"primary":true,"canRestore":true},{"id":"v 1",)" + row + "}]}"));
+    host.server.Get("/api/displays/{id}/modes", answer("GET", R"([{"width":1920,"height":1080},{"width":1280,"height":720},{"width":0,"height":5},7])"));
+    host.server.Post("/api/displays/{id}/mode", answer("POST", "{\"id\":\"v2\",\"reconnectRequired\":true," + row + "}"));
+    host.server.Post("/api/displays", answer("POST", "{\"id\":\"v2\"," + row + "}"));
+    host.server.Delete("/api/displays/{id}", [&](const Req& r, Res& res) { asked = "DELETE " + r.segment; res.status = refuse ? refuse : 204; });
+    host.start();
+    viewer::HostClient client(host.address());
+    viewer::RemoteStatus status;
+    std::string detail;
+    CHECK(client.status(status, detail) == R::Ok && status.displayModes && status.virtualDisplays && status.virtualDriver && status.displays.size() == 2);
+    CHECK(status.displays[0].canRestore && !status.displays[0].isVirtual && status.displays[1].isVirtual && status.displays[1].height == 1440);
+    using Size = viewer::HostClient::Size;
+    std::vector<Size> sizes{{1, 1}};
+    const std::string id = status.displays[0].id; // of a Windows host: with backslashes
+    CHECK(client.displaySizes(id, sizes) == 200 && sizes == (std::vector<Size>{{1920, 1080}, {1280, 720}}) && asked.ends_with(" " + id));
+    viewer::RemoteDisplay now;
+    bool reconnect = false;
+    CHECK(client.resizeDisplay("v 1", "abc", {2560, 1440}, now, reconnect) == 200 && reconnect && now.id == "v2" && now.width == 2560 && now.isVirtual);
+    CHECK(asked.find(R"({"width":2560,"height":1440,"sessionID":"abc"} v 1)") != std::string::npos);
+    CHECK(client.resizeDisplay(id, "abc", {}, now, reconnect) == 200 && asked.find(R"({"restore":true,"sessionID":"abc"})") != std::string::npos);
+    viewer::RemoteDisplay added;
+    CHECK(client.addVirtualDisplay({1280, 800}, added) == 200 && added.id == "v2" && asked.find(R"(/api/displays{"width":1280,"height":800})") != std::string::npos);
+    CHECK(client.removeVirtualDisplay(id) == 204 && asked == "DELETE " + id);
+    for (const int code : {404, 412, 422}) {
+        refuse = code;
+        added = {};
+        CHECK(client.addVirtualDisplay({1280, 800}, added) == code && added.id.empty() && client.removeVirtualDisplay("v2") == code);
+        CHECK(client.resizeDisplay("v2", "abc", {1280, 720}, now, reconnect) == code && client.displaySizes("v2", sizes) == code && sizes.empty());
+    }
+}
+
 int main() {
     duringASession();
+    otherSizes();
     directNetwork();
     password();
     savedSecrets();

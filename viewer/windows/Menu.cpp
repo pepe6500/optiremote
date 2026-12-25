@@ -1,5 +1,7 @@
 #include "Menu.h"
 
+#include <algorithm>
+
 namespace viewer {
 
 void fillMenu(HMENU menu, const MenuState& s, const wchar_t* (*tr)(const wchar_t*, const wchar_t*)) {
@@ -45,6 +47,19 @@ void fillMenu(HMENU menu, const MenuState& s, const wchar_t* (*tr)(const wchar_t
             add(view, kMenuDisplay + UINT(i) * 0x10, name, i == s.display, true, true);
         }
     }
+    if (s.resizable) {
+        const HMENU sizes = CreatePopupMenu();
+        const auto text = [](MenuState::Size size) { return std::to_wstring(size.width) + L"x" + std::to_wstring(size.height); };
+        const bool fits = s.isVirtual || std::find(s.sizes.begin(), s.sizes.end(), s.here) != s.sizes.end();
+        add(sizes, kMenuSizeHere, tr(L"이 PC의 화면과 같게 (", L"Same as this PC's screen (") + text(s.here) + L")", s.size == s.here, fits && !s.changing);
+        add(sizes, kMenuSizeBefore, tr(L"원래 해상도로", L"Back to the original"), false, s.canRestore && !s.changing);
+        if (!s.sizes.empty()) line(sizes);
+        for (size_t i = 0; i < s.sizes.size() && i < kMaxMenuSizes; ++i) add(sizes, kMenuSize + UINT(i) * 0x10, text(s.sizes[i]), s.sizes[i] == s.size, !s.changing, true);
+        line(view);
+        AppendMenuW(view, MF_POPUP, UINT_PTR(sizes), tr(L"원격 화면 해상도", L"Remote resolution"));
+    }
+    if (s.canAdd) add(view, kMenuAddDisplay, tr(L"가상 디스플레이 추가...", L"Add a virtual display..."), false, !s.changing);
+    if (s.canRemove) add(view, kMenuRemoveDisplay, tr(L"가상 디스플레이 제거...", L"Remove the virtual display..."), false, !s.changing && s.displays.size() > 1);
     AppendMenuW(menu, MF_POPUP, UINT_PTR(view), tr(L"화면 설정", L"Display"));
     add(menu, kMenuStats, tr(L"성능 지표\tCtrl+Alt+Shift+S", L"Statistics\tCtrl+Alt+Shift+S"), s.stats);
     add(menu, kMenuFullscreen, tr(L"전체 화면\tCtrl+Alt+Shift+F", L"Full screen\tCtrl+Alt+Shift+F"), s.fullscreen);

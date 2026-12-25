@@ -203,6 +203,7 @@ void Stream::onMessage(const uint8_t* data, size_t size) {
         const std::string_view text(reinterpret_cast<const char*>(data), size);
         if (text == "session-replaced" || text == "direction-switched") ended(Replaced);
         else if (text == "speaker-stays") post(kSpeakerStays);
+        else if (text == "display-configuration-changed") post(kDisplays);
         return;
     }
     if (data[0] == 0x10 && size >= 2) post(kCursorDrawn, data[1] != 0);

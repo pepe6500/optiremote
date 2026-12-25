@@ -34,6 +34,7 @@ public:
     static constexpr UINT kNoAttention = WM_APP + 5; // the host could not do Ctrl+Alt+Del
     static constexpr UINT kClipboard = WM_APP + 6;   // the remote clipboard changed. wParam: 1 if takeClipboard() has the text, 0 if it is to be asked for
     static constexpr UINT kSpeakerStays = WM_APP + 7; // the host cannot silence its loudspeakers without silencing what it sends
+    static constexpr UINT kDisplays = WM_APP + 8; // the host's displays are other ones, or have another size
     enum End { Lost, Replaced, DecoderFailed };
 
     explicit Stream(HWND window) : window_(window) {}

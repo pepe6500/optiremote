@@ -86,6 +86,13 @@ double refreshRateOf(HWND window) {
     return mode.dmDisplayFrequency > 1 ? mode.dmDisplayFrequency : 60;
 }
 
+// Of the screen the window is on, in pixels.
+HostClient::Size screenSize(HWND window) {
+    MONITORINFO info{sizeof(info)};
+    GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTOPRIMARY), &info);
+    return {int(info.rcMonitor.right - info.rcMonitor.left), int(info.rcMonitor.bottom - info.rcMonitor.top)};
+}
+
 // False on the lock screen, the Ctrl+Alt+Del screen and a UAC prompt, where no key release reaches us.
 bool onOwnDesktop() {
     HDESK desk = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
@@ -229,11 +236,19 @@ private:
     };
     void reconnect(const Before& before);
     void revert();
-    void toWindow(std::function<void()> work);
+    static void toWindow(HWND window, std::function<void()> work);
     void ask(std::function<int(HostClient&, const std::string& session)> request, std::function<void(bool ok)> done);
     void negotiateSound();
     void changeMode();
     void changeSpeaker();
+    bool confirm(const std::wstring& question);
+    void changeDisplays(std::function<int(HostClient&, const std::string& session)> request, std::function<void(int status)> done);
+    void resizeDisplay(HostClient::Size size);
+    void addDisplay();
+    void removeDisplay();
+    void showDisplay(const std::string& id);
+    void lookAtDisplays();
+    void lookAtSizes();
     void clipboardSent(ClipboardLink::Problem problem);
     void clipboardHint();
     void pan();
@@ -261,7 +276,9 @@ private:
     Settings settings_ = loadSettings(settingsFile_);
     std::optional<Before> undo_; // while connecting again because of a choice in the menu
     HMENU sessionMenu_ = nullptr; // in the system menu
-    bool menuOpen_ = false;
+    bool menuOpen_ = false; // or a question
+    bool displaysBusy_ = false;            // changeDisplays() has not come back
+    std::vector<HostClient::Size> sizes_;  // that the display shown can have, once known
     std::atomic<unsigned> connection_ = 0; // counts them, so that an answer meant for an earlier one is noticed
     std::shared_ptr<HostClient> side_;     // for requests while the video goes on, on requests_
     bool soundAsked_ = false, soundBusy_ = false; // what the host was asked last, and whether its answer is still to come
@@ -269,7 +286,7 @@ private:
     ClipboardLink::Problem clipboardProblem_ = ClipboardLink::Problem::None;
     ULONGLONG clipboardSince_ = 0; // when it began to be sent
     POINT scroll_{}; // of a picture shown pixel for pixel
-    ClipboardLink clipboard_{windowsClipboard(), [this](std::function<void()> work) { toWindow(std::move(work)); },
+    ClipboardLink clipboard_{windowsClipboard(), [this](std::function<void()> work) { toWindow(video_, std::move(work)); },
                              {[this] { clipboardSince_ = GetTickCount64(); input_.holdPastes(); }, [this](ClipboardLink::Problem p) { clipboardSent(p); }, [this] { input_.refusePaste(false); }}};
     Worker requests_;
 
@@ -801,6 +818,7 @@ void App::finished(std::unique_ptr<Outcome> o) {
         side_ = client_->another();
         soundAsked_ = o->sound;
         speakerStays_ = false;
+        sizes_.clear();
         say(L"");
         title();
         if (statsOn_) startStats();
@@ -933,8 +951,20 @@ MenuState App::menuState() const {
     for (size_t i = 0; i < status_.displays.size(); ++i) {
         const RemoteDisplay& d = status_.displays[i];
         s.displays.push_back(widen(d.name) + L" (" + std::to_wstring(d.width) + L"x" + std::to_wstring(d.height) + L")");
-        if (d.id == displayId_) s.display = i;
+        if (d.id == displayId_) {
+            s.display = i;
+            s.size = {d.width, d.height};
+            s.canRestore = d.canRestore;
+            s.isVirtual = d.isVirtual;
+        }
+        s.canRemove |= d.isVirtual;
     }
+    s.canRemove &= status_.virtualDisplays;
+    s.canAdd = status_.virtualDisplays && !s.canRemove; // the host has one at most
+    s.resizable = status_.displayModes;
+    s.here = screenSize(video_);
+    s.sizes = sizes_;
+    s.changing = displaysBusy_ || !ready_;
     return s;
 }
 
@@ -965,6 +995,14 @@ void App::command(UINT id) {
     if (id == kMenuStats) return toggleStats();
     if (id == kMenuAttention) { input_.releaseAll(); if (stream_) stream_->secureAttention(); return; }
     if (id == kMenuDisconnect) { PostMessageW(video_, WM_CLOSE, 0, 0); return; }
+    if (id == kMenuSizeHere) return resizeDisplay(screenSize(video_));
+    if (id == kMenuSizeBefore) return resizeDisplay({});
+    if (id == kMenuAddDisplay) return addDisplay();
+    if (id == kMenuRemoveDisplay) return removeDisplay();
+    if (id >= kMenuSize) {
+        if (const size_t i = (id - kMenuSize) / 0x10; i < sizes_.size()) resizeDisplay(sizes_[i]);
+        return;
+    }
     if (id == kMenuSound) s.sound = !s.sound;
     else if (id == kMenuRemoteSpeaker) s.remoteSpeaker = !s.remoteSpeaker;
     else if (id == kMenuClipboard) s.clipboard = !s.clipboard;
@@ -1008,9 +1046,9 @@ void App::revert() {
     startConnect();
 }
 
-void App::toWindow(std::function<void()> work) {
+void App::toWindow(HWND window, std::function<void()> work) {
     auto* message = new std::function<void()>(std::move(work));
-    if (!PostMessageW(video_, kRun, 0, reinterpret_cast<LPARAM>(message))) delete message;
+    if (!PostMessageW(window, kRun, 0, reinterpret_cast<LPARAM>(message))) delete message;
 }
 
 // done runs on the window's thread, unless the connection is another one by then.
@@ -1019,7 +1057,7 @@ void App::ask(std::function<int(HostClient&, const std::string&)> request, std::
     requests_.run([this, host = side_, id = sessionId_, connection = connection_.load(), request = std::move(request), done = std::move(done)] {
         if (connection != connection_) return;
         const int status = request(*host, id);
-        toWindow([this, connection, status, done] { if (connection == connection_) done(status >= 200 && status < 300); });
+        toWindow(video_, [this, connection, status, done] { if (connection == connection_) done(status >= 200 && status < 300); });
     });
 }
 
@@ -1064,6 +1102,97 @@ void App::changeSpeaker() {
         saveSettings(settingsFile_, settings_);
         hint(tr(L"원격 PC의 스피커 설정을 바꾸지 못했습니다", L"Could not change the remote PC's speakers"));
     });
+}
+
+bool App::confirm(const std::wstring& question) {
+    if (menuOpen_) return false;
+    menuOpen_ = true;
+    updateCapture(); // the question needs the keyboard, as the menu does
+    input_.releaseAll();
+    const bool yes = MessageBoxW(video_, question.c_str(), L"OptiRemote", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES;
+    menuOpen_ = false;
+    input_.menuClosed();
+    updateCapture();
+    return yes && ready_;
+}
+
+// This can take the host minutes, if it has a driver to fetch. Nobody waits for the thread: when the viewer is closed
+// meanwhile, the host finishes alone. The connection may be another one when done is called, or none.
+void App::changeDisplays(std::function<int(HostClient&, const std::string&)> request, std::function<void(int)> done) {
+    if (displaysBusy_ || busy_ || !ready_) return;
+    displaysBusy_ = true;
+    std::thread([this, window = video_, host = std::shared_ptr<HostClient>(client_->another(300000)), id = sessionId_, request = std::move(request), done = std::move(done)] {
+        const int status = request(*host, id);
+        toWindow(window, [this, host, status, done] {
+            displaysBusy_ = false;
+            if (!closing_ && client_->address() == host->address()) done(status);
+        });
+    }).detach();
+}
+
+void App::resizeDisplay(HostClient::Size size) {
+    auto now = std::make_shared<RemoteDisplay>();
+    auto again = std::make_shared<bool>(false);
+    changeDisplays([size, now, again, display = displayId_](HostClient& host, const std::string& session) { return host.resizeDisplay(display, session, size, *now, *again); },
+                   [this, now, again, display = displayId_](int status) {
+        if (status != 200)
+            return hint(status == 400 || status == 422 ? tr(L"원격 화면이 그 해상도를 지원하지 않습니다", L"The remote display does not support that resolution")
+                                                       : tr(L"원격 화면의 해상도를 바꾸지 못했습니다", L"Could not change the remote resolution"));
+        for (RemoteDisplay& d : status_.displays) if (d.id == display) d = *now;
+        if (displayId_ != display) return;
+        if (*again) return showDisplay(now->id);
+        displayId_ = now->id;
+        changeMode(); // the frame rate may be another one at this size
+    });
+}
+
+void App::addDisplay() {
+    std::wstring question = tr(L"원격 PC에 가상 디스플레이를 추가할까요?\n\n원격 PC의 화면 배치가 바뀌고, 이 창은 추가한 화면으로 옮겨 갑니다.",
+                               L"Add a virtual display to the remote PC?\n\nThe arrangement of its displays changes, and this window goes to the new one.");
+    if (!status_.virtualDriver)
+        question += tr(L"\n\n원격 PC에 드라이버가 없어 내려받아 설치합니다. 몇 분 걸릴 수 있습니다.",
+                       L"\n\nThe remote PC has no driver for it, so it downloads and installs one. That may take minutes.");
+    if (!confirm(question)) return;
+    auto added = std::make_shared<RemoteDisplay>();
+    hint(tr(L"가상 디스플레이를 추가하는 중입니다", L"Adding a virtual display"));
+    changeDisplays([added, size = screenSize(video_)](HostClient& host, const std::string&) { return host.addVirtualDisplay(size, *added); }, [this, added](int status) {
+        if (status == 200) return showDisplay(added->id);
+        hint(status == 412 ? tr(L"원격 PC의 OptiRemote 창에서 가상 디스플레이를 먼저 설치해 주세요", L"Install the virtual display in the remote PC's OptiRemote window first")
+                           : tr(L"가상 디스플레이를 추가하지 못했습니다", L"Could not add a virtual display"));
+    });
+}
+
+void App::removeDisplay() {
+    std::string id;
+    for (const RemoteDisplay& d : status_.displays) if (d.isVirtual) id = d.id;
+    if (id.empty() || !confirm(tr(L"원격 PC의 가상 디스플레이를 제거할까요?\n\n그 화면에 있던 창은 다른 화면으로 옮겨집니다.",
+                                  L"Remove the remote PC's virtual display?\n\nThe windows on it move to another display."))) return;
+    changeDisplays([id](HostClient& host, const std::string&) { return host.removeVirtualDisplay(id); }, [this, id](int status) {
+        if (status < 200 || status >= 300) return hint(tr(L"가상 디스플레이를 제거하지 못했습니다", L"Could not remove the virtual display"));
+        if (displayId_ == id) showDisplay({}); // the main one
+        else lookAtDisplays();
+    });
+}
+
+// If the connection has just been lost, the next one shows it.
+void App::showDisplay(const std::string& id) {
+    const Before before{settings_, displayId_};
+    displayId_ = id;
+    reconnect(before);
+}
+
+void App::lookAtDisplays() {
+    auto status = std::make_shared<RemoteStatus>();
+    ask([status](HostClient& host, const std::string&) { std::string detail; return host.status(*status, detail) == HostClient::Result::Ok ? 200 : 0; }, [this, status](bool ok) {
+        if (ok) status_.displays = std::move(status->displays);
+        lookAtSizes();
+    });
+}
+
+void App::lookAtSizes() {
+    if (!status_.displayModes) return;
+    auto sizes = std::make_shared<std::vector<HostClient::Size>>();
+    ask([sizes, display = displayId_](HostClient& host, const std::string&) { return host.displaySizes(display, *sizes); }, [this, sizes](bool) { sizes_ = std::move(*sizes); });
 }
 
 void App::clipboardSent(ClipboardLink::Problem problem) {
@@ -1169,6 +1298,7 @@ LRESULT App::videoMessage(UINT m, WPARAM w, LPARAM l) {
         updateCapture();
         stream_->setSound(settings_.sound); // it may have been switched while connecting
         negotiateSound();
+        lookAtSizes();
         if (first && client_->address() == streamAddress_) {
             recent_.remember(streamAddress_, status_.name, protectedKey_, time(nullptr));
             if (const std::string& mark = client_->deviceMark(); !mark.empty()) recent_.keepMark(streamAddress_, protectSecret(streamAddress_, widen(mark)));
@@ -1184,6 +1314,7 @@ LRESULT App::videoMessage(UINT m, WPARAM w, LPARAM l) {
         speakerStays_ = true;
         hint(tr(L"이 원격 PC는 스피커를 조용하게 할 수 없어 그대로 둡니다", L"This remote PC cannot silence its speakers, so they stay as they are"));
         return 0;
+    case Stream::kDisplays: if (ours) lookAtDisplays(); return 0;
     case Stream::kClipboard:
         if (!ours) return 0;
         if (!w) clipboard_.remoteChanged(std::nullopt, GetTickCount64());
@@ -1229,7 +1360,7 @@ LRESULT App::videoMessage(UINT m, WPARAM w, LPARAM l) {
         break;
     case WM_EXITMENULOOP: input_.menuClosed(); break;
     case WM_SYSCOMMAND:
-        if ((w & 0xFFF0) >= kMenuFullscreen && (w & 0xFFF0) < kMenuDisplay + 0x10 * kMaxMenuDisplays) { command(UINT(w & 0xFFF0)); return 0; }
+        if ((w & 0xFFF0) >= kMenuFullscreen && (w & 0xFFF0) < kMenuEnd) { command(UINT(w & 0xFFF0)); return 0; }
         if ((w & 0xFFF0) == SC_KEYMENU && l != L' ') return 0;
         break;
     case WM_SIZE:

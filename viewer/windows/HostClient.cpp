@@ -156,6 +156,34 @@ HostClient::Result HostClient::failure(const Reply& reply, std::string& detail) 
     return code == "password-required" ? Result::NeedPassword : code == "password-not-set" ? Result::PasswordNotSet : Result::NeedCode;
 }
 
+namespace {
+
+RemoteDisplay readDisplay(tv::JsonVal v) {
+    RemoteDisplay d;
+    d.id = v.str("id");
+    d.name = v.str("name", d.id);
+    d.width = v.i32("pixelWidth");
+    d.height = v.i32("pixelHeight");
+    d.refreshRate = v.num("refreshRate");
+    d.primary = v.boolean("primary");
+    d.isVirtual = v.boolean("isVirtual");
+    d.canRestore = v.boolean("canRestore");
+    return d;
+}
+
+std::string displayPath(const std::string& id) {
+    std::string path = "/api/displays/";
+    for (const char c : id) {
+        if ((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) { path += c; continue; }
+        char hex[4];
+        std::snprintf(hex, sizeof(hex), "%%%02X", static_cast<unsigned char>(c));
+        path += hex;
+    }
+    return path;
+}
+
+} // namespace
+
 HostClient::Result HostClient::status(RemoteStatus& out, std::string& detail) {
     const Reply reply = request(L"GET", "/api/status", nullptr);
     if (reply.status != 200) return failure(reply, detail);
@@ -164,15 +192,12 @@ HostClient::Result HostClient::status(RemoteStatus& out, std::string& detail) {
     out = {};
     out.name = doc.root().str("name");
     out.speaker = doc.root().boolean("speaker");
+    out.displayModes = doc.root().boolean("displayModes");
+    out.virtualDisplays = doc.root().boolean("virtualDisplays");
+    out.virtualDriver = doc.root().boolean("virtualDisplayDriverInstalled");
     doc["codecs"].forEachArray([&](tv::JsonVal v) { out.h265 |= v.str() == "H265"; });
     doc["displays"].forEachArray([&](tv::JsonVal v) {
-        RemoteDisplay d;
-        d.id = v.str("id");
-        d.name = v.str("name", d.id);
-        d.width = v.i32("pixelWidth");
-        d.height = v.i32("pixelHeight");
-        d.refreshRate = v.num("refreshRate");
-        d.primary = v.boolean("primary");
+        RemoteDisplay d = readDisplay(v);
         if (!d.id.empty()) out.displays.push_back(std::move(d));
     });
     return Result::Ok;
@@ -228,10 +253,10 @@ void HostClient::end(const std::string& sessionId) {
     if (!sessionId.empty()) request(L"DELETE", "/api/sessions/" + sessionId, nullptr);
 }
 
-std::unique_ptr<HostClient> HostClient::another() const {
+std::unique_ptr<HostClient> HostClient::another(int milliseconds) const {
     auto other = std::make_unique<HostClient>(address_);
     other->cookies_ = cookies_;
-    if (other->session_) WinHttpSetTimeouts(other->session_.get(), 5000, 5000, 5000, 5000);
+    if (other->session_) WinHttpSetTimeouts(other->session_.get(), 5000, 5000, 5000, milliseconds);
     return other;
 }
 
@@ -250,6 +275,43 @@ int HostClient::changeStream(const std::string& sessionId, const std::string& js
 int HostClient::setSpeaker(const std::string& sessionId, bool on) {
     const std::string body = on ? "{\"on\":true}" : "{\"on\":false}";
     return request(L"POST", "/api/sessions/" + sessionId + "/speaker", &body).status;
+}
+
+int HostClient::displaySizes(const std::string& displayId, std::vector<Size>& sizes) {
+    const Reply reply = request(L"GET", displayPath(displayId) + "/modes", nullptr);
+    sizes.clear();
+    if (reply.status != 200) return reply.status;
+    const auto doc = tv::JsonDoc::parse(reply.body);
+    if (doc.isArray()) doc.root().forEachArray([&](tv::JsonVal v) {
+        const Size size{v.i32("width"), v.i32("height")};
+        if (size.width > 0 && size.height > 0) sizes.push_back(size);
+    });
+    return reply.status;
+}
+
+int HostClient::resizeDisplay(const std::string& displayId, const std::string& sessionId, Size size, RemoteDisplay& now, bool& reconnect) {
+    const std::string body = (size == Size{} ? std::string("{\"restore\":true") : "{\"width\":" + std::to_string(size.width) + ",\"height\":" + std::to_string(size.height)) +
+                             ",\"sessionID\":" + jsonString(sessionId) + "}";
+    const Reply reply = request(L"POST", displayPath(displayId) + "/mode", &body);
+    if (reply.status != 200) return reply.status;
+    const auto doc = tv::JsonDoc::parse(reply.body);
+    if (!doc.isObject()) return 0;
+    now = readDisplay(doc.root());
+    reconnect = doc.root().boolean("reconnectRequired");
+    return now.id.empty() ? 0 : reply.status;
+}
+
+int HostClient::addVirtualDisplay(Size size, RemoteDisplay& added) {
+    const std::string body = "{\"width\":" + std::to_string(size.width) + ",\"height\":" + std::to_string(size.height) + "}";
+    const Reply reply = request(L"POST", "/api/displays", &body);
+    if (reply.status != 200) return reply.status;
+    const auto doc = tv::JsonDoc::parse(reply.body);
+    if (doc.isObject()) added = readDisplay(doc.root());
+    return added.id.empty() ? 0 : reply.status;
+}
+
+int HostClient::removeVirtualDisplay(const std::string& displayId) {
+    return request(L"DELETE", displayPath(displayId), nullptr).status;
 }
 
 int HostClient::clipboard(std::string& text) {
